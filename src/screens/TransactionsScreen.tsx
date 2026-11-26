@@ -21,10 +21,12 @@ import { formatCurrency, acceptMoneyEdit, canSuggestLoanPaymentSplit, formatEdit
 import {
   classifyCategoryDirection,
   calculateTransactionBalanceDelta,
+  isNonSpendingTransferCategory,
   isPaidOffAccountArchived,
   type LedgerTransaction,
   type TransactionCategory,
 } from '../finance/ledger';
+import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
 import { makeMoney, moneyFromMajor, moneyToMajor, parseMoney, addMoney, type Money } from '../finance/money';
 import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { resolveRecurringBillDate, type RecurringBill } from '../finance/recurring-bills';
@@ -103,6 +105,16 @@ const formatTransactionCategoryLabel = (category: TransactionCategory): string =
     case 'debit_bill':
     case 'debit_spending':
       return 'Debit';
+    case 'transfer':
+      return 'Transfer';
+    case 'cash_deposit':
+      return 'Deposit';
+    case 'cash_withdrawal':
+      return 'Cash Withdrawal';
+    case 'goal_contribution':
+      return 'Goal Contribution';
+    case 'goal_withdrawal':
+      return 'Goal Withdrawal';
     default:
       return String(category).replace(/_/g, ' ');
   }
@@ -126,11 +138,14 @@ const CATEGORY_CHOICES: { label: string; category: TransactionCategory; isDebt: 
   { label: 'Interest', category: 'interest', isDebt: true },
   { label: 'Fee', category: 'fee', isDebt: true },
   { label: 'Refund', category: 'refund', isDebt: true },
+  { label: 'Transfer', category: 'transfer', isDebt: false },
 ];
 
 const EMPTY_TRANSACTIONS: LedgerTransaction[] = [];
 const EMPTY_BILLS: RecurringBill[] = [];
 const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
+const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 
 const TYPE_FILTER_OPTIONS: readonly {
   key: HistoryTransactionTypeFilter;
@@ -140,6 +155,7 @@ const TYPE_FILTER_OPTIONS: readonly {
   { key: 'payments', label: 'Payments', categories: ['payment'] },
   { key: 'bills', label: 'Bills', categories: ['debit_bill', 'subscription', 'utilities'] },
   { key: 'purchases', label: 'Purchases', categories: ['purchase', 'debit_spending'] },
+  { key: 'transfers', label: 'Transfers & Goals', categories: ['transfer', 'cash_deposit', 'cash_withdrawal', 'goal_contribution', 'goal_withdrawal'] },
   { key: 'interest_fees', label: 'Interest & fees', categories: ['interest', 'fee', 'annual_fee'] },
   { key: 'refunds_adjustments', label: 'Refunds & adj.', categories: ['refund', 'credit_adjustment', 'balance_adjustment', 'interest_adjustment'] },
 ];
@@ -153,6 +169,8 @@ type AccountQuickGroup = { key: AccountQuickGroupKey; label: string; options: Ac
 const TransactionHistoryRow = memo(function TransactionHistoryRow({
   tx,
   targetDebt,
+  cashAccountById,
+  savingsGoalById,
   identifiedBillName,
   linkedDebtName,
   currencySymbol,
@@ -165,6 +183,8 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
 }: {
   tx: LedgerTransaction;
   targetDebt: DebtItem | undefined;
+  cashAccountById: Map<string, CashAccount>;
+  savingsGoalById: Map<string, SavingsGoal>;
   identifiedBillName: string | undefined;
   linkedDebtName: string | undefined;
   currencySymbol: string;
@@ -177,9 +197,16 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
 }) {
   const { isInspire, palette } = useNativeAppearance();
   const dir = classifyCategoryDirection(tx.category);
-  const accountLabel = tx.accountId === null
-    ? linkedDebtName ?? identifiedBillName ?? 'Checking'
-    : targetDebt?.name || 'Debt Account';
+  const fromCashName = tx.cashAccountId ? cashAccountById.get(tx.cashAccountId)?.name : undefined;
+  const toCashName = tx.toCashAccountId ? cashAccountById.get(tx.toCashAccountId)?.name : undefined;
+  const goalName = tx.savingsGoalId ? savingsGoalById.get(tx.savingsGoalId)?.name : undefined;
+  const accountLabel = tx.category === 'transfer'
+    ? (fromCashName && toCashName ? `${fromCashName} → ${toCashName}` : 'Internal Transfer')
+    : tx.category === 'goal_contribution' || tx.category === 'goal_withdrawal'
+      ? (goalName ?? 'Savings Goal')
+      : tx.accountId === null
+        ? fromCashName ?? linkedDebtName ?? identifiedBillName ?? 'Checking'
+        : targetDebt?.name || 'Debt Account';
   const isPayment = dir === 'decrease_debt';
   const isCharge = dir === 'increase_debt';
   const isPaymentLikePayee = isPayment && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
@@ -708,6 +735,8 @@ const ScheduledSegment = memo(function ScheduledSegment({
 export const TransactionsScreen = memo(function TransactionsScreen({
   userId,
   debts,
+  cashAccounts = EMPTY_CASH_ACCOUNTS,
+  savingsGoals = EMPTY_SAVINGS_GOALS,
   mortgageEscrowByDebtId = {},
   transactions = EMPTY_TRANSACTIONS,
   currencySymbol = '$',
@@ -740,6 +769,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   initialSection?: string;
   onEditDismiss?: () => void;
   debts: DebtItem[];
+  cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   mortgageEscrowByDebtId?: Record<string, number>;
   transactions?: LedgerTransaction[];
   currencySymbol?: string;
@@ -1065,13 +1096,31 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 
   const categoryDropdownOptions = useMemo<readonly DropdownOption<number>[]>(
     () =>
-      CATEGORY_CHOICES.map((c, idx) => ({
-        value: idx,
-        label: c.label,
-        subtitle: c.isDebt ? 'Debt account transaction' : 'Checking cashflow ($0 debt)',
-        icon: c.category === 'payment' ? 'check' : (c.isDebt ? 'creditCard' : 'calendar'),
-      })),
-    [],
+      CATEGORY_CHOICES.flatMap((c, idx) =>
+        c.category === 'transfer' && cashAccounts.length < 2
+          ? []
+          : [{
+              value: idx,
+              label: c.label,
+              subtitle:
+                c.category === 'transfer'
+                  ? 'Internal move between cash/savings accounts (excluded from spending)'
+                  : c.isDebt
+                    ? 'Debt account transaction'
+                    : 'Checking cashflow ($0 debt)',
+              icon: c.category === 'transfer' ? 'reset' : c.category === 'payment' ? 'check' : (c.isDebt ? 'creditCard' : 'calendar'),
+            }],
+      ),
+    [cashAccounts.length],
+  );
+
+  const cashAccountById = useMemo(
+    () => new Map(cashAccounts.map(acc => [acc.id, acc])),
+    [cashAccounts],
+  );
+  const savingsGoalById = useMemo(
+    () => new Map(savingsGoals.map(goal => [goal.id, goal])),
+    [savingsGoals],
   );
 
   const debtAccountDropdownOptions = useMemo<readonly DropdownOption<string>[]>(
@@ -1305,6 +1354,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   const addTransactionModal = canEdit && showAddForm ? (
     <AddTransactionModal
       debts={debts}
+      cashAccounts={cashAccounts}
       transactions={transactions}
       loanBillPairs={loanBillPairs}
       mortgageEscrowByDebtId={mortgageEscrowByDebtId}
@@ -1614,6 +1664,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
                     key={tx.id}
                     tx={tx}
                     targetDebt={targetDebt}
+                    cashAccountById={cashAccountById}
+                    savingsGoalById={savingsGoalById}
                     identifiedBillName={identifiedBillName}
                     linkedDebtName={linkedDebtName}
                     currencySymbol={currencySymbol}
@@ -2147,6 +2199,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 
 const AddTransactionModal = memo(function AddTransactionModal({
   debts,
+  cashAccounts = EMPTY_CASH_ACCOUNTS,
   transactions,
   loanBillPairs,
   mortgageEscrowByDebtId,
@@ -2168,6 +2221,7 @@ const AddTransactionModal = memo(function AddTransactionModal({
   onClose,
 }: {
   debts: DebtItem[];
+  cashAccounts?: CashAccount[];
   transactions: readonly LedgerTransaction[];
   loanBillPairs: Readonly<Record<string, string>>;
   mortgageEscrowByDebtId: Record<string, number>;
@@ -2197,6 +2251,8 @@ const AddTransactionModal = memo(function AddTransactionModal({
   const [categoryManuallyPicked, setCategoryManuallyPicked] = useState(false);
   const [rememberedMatchLabel, setRememberedMatchLabel] = useState('');
   const [newAccountId, setNewAccountId] = useState(debts[0]?.id ?? '');
+  const [newCashAccountId, setNewCashAccountId] = useState('');
+  const [newToCashAccountId, setNewToCashAccountId] = useState('');
   const [newDate, setNewDate] = useState(() => currentHouseholdDate(householdTimeZone));
   const [newAppliesToDate, setNewAppliesToDate] = useState('');
   const [newPrincipal, setNewPrincipal] = useState('');
@@ -2257,13 +2313,33 @@ const AddTransactionModal = memo(function AddTransactionModal({
 
     const catOption = CATEGORY_CHOICES[newCategoryIdx];
     let accountId: string | null = null;
+    let cashAccountId: string | null = null;
+    let toCashAccountId: string | null = null;
 
-    if (catOption.isDebt) {
+    if (catOption.category === 'transfer') {
+      if (cashAccounts.length < 2) {
+        setFormError('Add at least 2 cash or savings accounts to record a transfer.');
+        return;
+      }
+      const fromId = newCashAccountId || cashAccounts[0].id;
+      const toId = newToCashAccountId || cashAccounts.find(a => a.id !== fromId)?.id || '';
+      if (!fromId || !toId || fromId === toId) {
+        setFormError('Choose two different cash accounts for this transfer.');
+        return;
+      }
+      cashAccountId = fromId;
+      toCashAccountId = toId;
+    } else if (catOption.isDebt) {
       if (!selectedDebt) {
         setFormError(debts.length === 0 ? 'Please add a debt account on the Debt tab first' : 'Select a debt account for this transaction');
         return;
       }
       accountId = selectedDebt.id;
+      if (catOption.category === 'payment' && newCashAccountId) {
+        cashAccountId = newCashAccountId;
+      }
+    } else if (catOption.category === 'debit_spending' && newCashAccountId) {
+      cashAccountId = newCashAccountId;
     }
 
     savingTxRef.current = true;
@@ -2278,14 +2354,25 @@ const AddTransactionModal = memo(function AddTransactionModal({
       const escrowAmount = newEscrow.trim() ? parseMoney(newEscrow.trim(), currencyCode) : null;
       const feeAmount = newFee.trim() ? parseMoney(newFee.trim(), currencyCode) : null;
 
+      const fromAccName = cashAccountId ? cashAccounts.find(a => a.id === cashAccountId)?.name : undefined;
+      const toAccName = toCashAccountId ? cashAccounts.find(a => a.id === toCashAccountId)?.name : undefined;
+      const defaultPayee =
+        catOption.category === 'transfer' && fromAccName && toAccName
+          ? `Transfer: ${fromAccName} → ${toAccName}`
+          : catOption.category === 'payment'
+            ? 'Payment'
+            : catOption.label;
+
       const tx: LedgerTransaction = {
         id: `tx:${Crypto.randomUUID()}`,
         accountId,
+        cashAccountId,
+        toCashAccountId,
         date: actualDate,
         appliesToDate,
         amount: moneyAmount,
         category: catOption.category,
-        payee: newPayee.trim() || (catOption.category === 'payment' ? 'Payment' : catOption.label),
+        payee: newPayee.trim() || defaultPayee,
         memo: newNote.trim() || undefined,
         source: 'manual',
         reconciled: false,
@@ -2358,7 +2445,7 @@ const AddTransactionModal = memo(function AddTransactionModal({
         )}
 
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-          {(debts.length > 0 ? [0, 1, 2] : [0]).map(idx => {
+          {(debts.length > 0 ? [0, 1, 2, ...(cashAccounts.length >= 2 ? [8] : [])] : (cashAccounts.length >= 2 ? [0, 8] : [0])).map(idx => {
             const choice = CATEGORY_CHOICES[idx];
             if (!choice) return null;
             const active = newCategoryIdx === idx;
@@ -2369,6 +2456,13 @@ const AddTransactionModal = memo(function AddTransactionModal({
                 accessibilityState={{ selected: active }}
                 onPress={() => {
                   setNewCategoryIdx(idx);
+                  if (choice.category === 'transfer' && cashAccounts.length >= 2) {
+                    const fromId = newCashAccountId || cashAccounts[0].id;
+                    setNewCashAccountId(fromId);
+                    if (!newToCashAccountId || newToCashAccountId === fromId) {
+                      setNewToCashAccountId(cashAccounts.find(a => a.id !== fromId)?.id ?? '');
+                    }
+                  }
                   setCategoryManuallyPicked(true);
                   setRememberedMatchLabel('');
                 }}
@@ -2405,7 +2499,44 @@ const AddTransactionModal = memo(function AddTransactionModal({
             </View>
           </Pressable>
 
-          {CATEGORY_CHOICES[newCategoryIdx].isDebt && debts.length > 0 ? (
+          {CATEGORY_CHOICES[newCategoryIdx].category === 'transfer' && cashAccounts.length >= 2 ? (
+            <>
+              <View style={{ height: 1, backgroundColor: palette.border }} />
+              <View style={{ paddingVertical: 8, gap: 6 }}>
+                <SelectDropdown
+                  label="From account *"
+                  sheetTitle="Transfer from cash account"
+                  value={newCashAccountId || cashAccounts[0].id}
+                  options={cashAccounts.map(acc => ({
+                    value: acc.id,
+                    label: acc.name,
+                    subtitle: `Balance ${formatCurrency(acc.balance, currencySymbol)}`,
+                    icon: 'cash',
+                  }))}
+                  onSelect={value => {
+                    setNewCashAccountId(value);
+                    if ((newToCashAccountId || cashAccounts[1].id) === value) {
+                      setNewToCashAccountId(cashAccounts.find(a => a.id !== value)?.id ?? '');
+                    }
+                  }}
+                />
+                <SelectDropdown
+                  label="To account *"
+                  sheetTitle="Transfer to cash account"
+                  value={newToCashAccountId || cashAccounts.find(a => a.id !== (newCashAccountId || cashAccounts[0].id))?.id || ''}
+                  options={cashAccounts
+                    .filter(acc => acc.id !== (newCashAccountId || cashAccounts[0].id))
+                    .map(acc => ({
+                      value: acc.id,
+                      label: acc.name,
+                      subtitle: `Balance ${formatCurrency(acc.balance, currencySymbol)}`,
+                      icon: 'cash',
+                    }))}
+                  onSelect={setNewToCashAccountId}
+                />
+              </View>
+            </>
+          ) : CATEGORY_CHOICES[newCategoryIdx].isDebt && debts.length > 0 ? (
             <>
               <View style={{ height: 1, backgroundColor: palette.border }} />
               <Pressable
@@ -2570,6 +2701,23 @@ const AddTransactionModal = memo(function AddTransactionModal({
             <View style={{ gap: 10 }}>
               <Text style={ui.small}>Note (optional)</Text>
               <TextInput accessibilityLabel="Note" placeholder="Note" placeholderTextColor={palette.muted} value={newNote} onChangeText={setNewNote} style={[ui.input, { backgroundColor: palette.surface, borderColor: palette.inputBorder, color: palette.text }]} />
+              {(CATEGORY_CHOICES[newCategoryIdx].category === 'debit_spending' || CATEGORY_CHOICES[newCategoryIdx].category === 'payment') && cashAccounts.length > 0 ? (
+                <SelectDropdown
+                  label="Paid from cash account (optional)"
+                  sheetTitle="Select funding cash account"
+                  value={newCashAccountId}
+                  options={[
+                    { value: '', label: 'Do not link a cash account', subtitle: 'Record without updating a checking/cash balance' },
+                    ...cashAccounts.map(acc => ({
+                      value: acc.id,
+                      label: acc.name,
+                      subtitle: `Balance ${formatCurrency(acc.balance, currencySymbol)}`,
+                      icon: 'cash' as const,
+                    })),
+                  ]}
+                  onSelect={setNewCashAccountId}
+                />
+              ) : null}
               {['purchase', 'debit_spending'].includes(CATEGORY_CHOICES[newCategoryIdx].category) ? <View style={{ gap: 8 }}>
                 <Pressable disabled={!!splitRemaining} onPress={() => setSplitEnabled(value => !value)}><Text style={{ color: palette.brand }}>{splitEnabled ? 'Remove split' : '+ Split'}</Text></Pressable>
                 {splitEnabled ? splitParts.map((part, index) => <View key={index} style={{ gap: 5 }}>
@@ -2892,12 +3040,13 @@ const EditTransactionModal = memo(function EditTransactionModal({
   const [savingEdit, setSavingEdit] = useState(false);
   const savingEditRef = useRef(false);
 
-  const editCatOption = editCategoryIdx >= 0
+  const isInternalFlow = isNonSpendingTransferCategory(tx.category);
+  const editCatOption = !isInternalFlow && editCategoryIdx >= 0
     ? CATEGORY_CHOICES[editCategoryIdx]
     : {
         label: formatTransactionCategoryLabel(tx.category),
         category: tx.category,
-        isDebt: tx.category !== 'debit_bill' && tx.category !== 'debit_spending',
+        isDebt: classifyCategoryDirection(tx.category) !== 'cash_only',
       };
   const targetEditDebt = editAccountId ? debtById.get(editAccountId) : undefined;
   const editCurrentBal = targetEditDebt ? targetEditDebt.balance : 0;
@@ -2967,6 +3116,9 @@ const EditTransactionModal = memo(function EditTransactionModal({
       const updatedTx: LedgerTransaction = {
         ...tx,
         accountId: editCatOption.isDebt ? editAccountId : null,
+        cashAccountId: tx.cashAccountId ?? null,
+        toCashAccountId: tx.toCashAccountId ?? null,
+        savingsGoalId: tx.savingsGoalId ?? null,
         date: actualDate,
         amount: moneyAmount,
         category: editCatOption.category,
@@ -3100,15 +3252,15 @@ const EditTransactionModal = memo(function EditTransactionModal({
         <View style={groupedCardStyle}>
           <Pressable
             accessibilityRole="button"
-            disabled={!canEdit}
+            disabled={!canEdit || isInternalFlow}
             accessibilityLabel={`Category: ${editCatOption.label}`}
-            onPress={() => setEditPicker('category')}
+            onPress={() => { if (!isInternalFlow) setEditPicker('category'); }}
             style={[rowStyle, rowBorderStyle]}
           >
             <Text style={[ui.text, { color: palette.muted }]}>Category *</Text>
             <View style={[ui.row, { gap: 6, alignItems: 'center', flexShrink: 1 }]}>
               <Text numberOfLines={1} style={[ui.text, { color: palette.text, fontWeight: '600' }]}>{editCatOption.label}</Text>
-              {canEdit ? <AppIcon name="chevronDown" size={14} color={palette.muted} /> : null}
+              {canEdit && !isInternalFlow ? <AppIcon name="chevronDown" size={14} color={palette.muted} /> : null}
             </View>
           </Pressable>
 

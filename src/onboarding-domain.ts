@@ -139,6 +139,7 @@ export function categoryDebts(debts: readonly DebtItem[], category: string): Deb
 export type PayoffStrategy = 'snowball' | 'avalanche' | 'custom';
 export type PromoRateTerms = { promoApr: number; promoEndDate: DateOnly; postPromoApr: number };
 export type IrregularBillSchedule = { frequency: 'monthly' | 'quarterly' | 'semiannual' | 'annual'; nextDueDate?: DateOnly };
+export type VariableCategoryRolloverSetting = boolean | { enabled: boolean; startMonth?: string };
 
 export type NotificationPreferences = {
   upcomingReminders: boolean;
@@ -189,6 +190,7 @@ export type UserOnboardingData = {
   customPayoffOrder?: string[];
   minimumModeByDebtId?: Record<string, 'manual' | 'auto'>;
   variableCategoryCaps?: Record<string, number>;
+  variableCategoryRollovers?: Record<string, VariableCategoryRolloverSetting>;
   irregularBillScheduleByBillId?: Record<string, IrregularBillSchedule>;
   extraMonthlyPayment: number;
   // Onboarding Step 5 (Notifications)

@@ -11,7 +11,9 @@ import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHoriz
 import { HeroGradient } from '../components/HeroGradient';
 import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
-import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, defaultFirstPaymentDate, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type DebtCategory, type DebtItem, type LoanBillPairing, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
+import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, defaultFirstPaymentDate, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
+import { CashAccountsSection } from '../components/CashAccountsSection';
+import type { CashAccount } from '../finance/cash-accounts';
 import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { getObligationCycle, type ObligationSchedules } from '../finance/obligation-schedule';
 import { addMoney, moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
@@ -106,7 +108,8 @@ function getAccountReductionDisplay(
 }
 
 type AccountFilter = AccountsCategoryFilter;
-const accountFilterOrder: AccountFilter[] = ['All', 'Credit Cards', 'Personal Loans', 'Auto', 'Home', 'Paid Off'];
+const accountFilterOrder: AccountFilter[] = ['All', 'Cash & Assets', 'Credit Cards', 'Personal Loans', 'Auto', 'Home', 'Paid Off'];
+const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_ARCHIVED_DEBT_IDS: readonly string[] = [];
 function AccountBalanceTrack({ percent }: { percent: number }) {
   const { isInspire, palette } = useNativeAppearance();
@@ -322,9 +325,19 @@ export const DebtScreen = memo(function DebtScreen({
   onSelectTransaction,
   promoTermsByDebtId, onSavePromoTerms, customPayoffOrder, onCustomPayoffOrder,
   minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount,
+  cashAccounts = EMPTY_CASH_ACCOUNTS,
+  irregularBillScheduleByBillId,
+  onUpsertCashAccount,
+  onDeleteCashAccount,
+  onReconcileCashAccount,
 }: {
   debts: DebtItem[];
   archivedPaidOffDebtIds?: readonly string[];
+  cashAccounts?: CashAccount[];
+  irregularBillScheduleByBillId?: Readonly<Record<string, IrregularBillSchedule>>;
+  onUpsertCashAccount?: (account: CashAccount) => Promise<unknown>;
+  onDeleteCashAccount?: (accountId: string) => Promise<unknown>;
+  onReconcileCashAccount?: (account: CashAccount, verifiedBalance: number, note?: string) => Promise<unknown>;
   plan: PayoffPlanResult;
   currencySymbol: string;
   editor: ReactNode;
@@ -680,22 +693,34 @@ export const DebtScreen = memo(function DebtScreen({
   const archivedAccounts = useMemo(() => debts.filter(item => isPaidOffAccountArchived(item, archivedPaidOffDebtIds)), [debts, archivedPaidOffDebtIds]);
   const categoryAccounts = useMemo<Record<AccountFilter, DebtItem[]>>(() => ({
     All: activeAccounts,
+    'Cash & Assets': [],
     'Credit Cards': activeAccounts.filter(item => item.category === 'Credit card'),
     'Personal Loans': activeAccounts.filter(isPersonalLoan),
     Auto: activeAccounts.filter(item => item.category === 'Auto loan'),
     Home: activeAccounts.filter(item => item.category === 'Mortgage'),
     'Paid Off': archivedAccounts,
   }), [activeAccounts, archivedAccounts]);
-  const visibleFilters = useMemo(() => accountFilterOrder.filter(value => value === 'All'
-    || categoryAccounts[value].length > 0), [categoryAccounts]);
+  const filteredCashAccounts = useMemo(() => {
+    if (filter !== 'All' && filter !== 'Cash & Assets') return EMPTY_CASH_ACCOUNTS;
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) return cashAccounts;
+    return cashAccounts.filter(acc =>
+      acc.name.toLowerCase().includes(normalizedQuery) ||
+      (acc.institution?.toLowerCase().includes(normalizedQuery) ?? false),
+    );
+  }, [cashAccounts, filter, query]);
+  const visibleFilters = useMemo(() => accountFilterOrder.filter(value =>
+    value === 'All' ||
+    (value === 'Cash & Assets' ? cashAccounts.length > 0 : categoryAccounts[value].length > 0),
+  ), [categoryAccounts, cashAccounts.length]);
   useEffect(() => {
     if (!visibleFilters.includes(filter) && visibleFilters.length > 0) {
-      setFilter(activeAccounts.length > 0 ? 'All' : archivedAccounts.length > 0 ? 'Paid Off' : 'All');
+      setFilter(activeAccounts.length > 0 || cashAccounts.length > 0 ? 'All' : archivedAccounts.length > 0 ? 'Paid Off' : 'All');
       // Clear the local input when its selected category disappears.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setQuery('');
     }
-  }, [filter, activeAccounts.length, archivedAccounts.length, visibleFilters]);
+  }, [filter, activeAccounts.length, cashAccounts.length, archivedAccounts.length, visibleFilters]);
   const activeScoped = useMemo(
     () => categoryAccounts[filter].filter(item => !isPaidOffAccountArchived(item, archivedPaidOffDebtIds)),
     [categoryAccounts, filter, archivedPaidOffDebtIds],
@@ -1121,7 +1146,7 @@ export const DebtScreen = memo(function DebtScreen({
 
   const filterOptions = visibleFilters.map(value => ({
     value,
-    label: value === 'All' ? `All (${activeAccounts.length})` : value,
+    label: value === 'All' ? `All (${activeAccounts.length + cashAccounts.length})` : value === 'Cash & Assets' ? `Cash & Assets (${cashAccounts.length})` : value,
   }));
 
   const parsedReconcile = parseMoneyInput(reconcileInput, currencyCode, true);
@@ -1265,9 +1290,27 @@ export const DebtScreen = memo(function DebtScreen({
         </SwipeProtectedHorizontalArea>
       </View>
       {!!error && !editor && !editorOpen && !selected && <Text accessibilityRole="alert" style={ui.text}>{error}</Text>}
-      {visible.length === 0 && <View style={{ paddingVertical: 24, paddingHorizontal: 16, gap: 4 }}>
+      {(filter === 'All' || filter === 'Cash & Assets') && onUpsertCashAccount && onDeleteCashAccount && onReconcileCashAccount ? (
+        <CashAccountsSection
+          cashAccounts={filteredCashAccounts}
+          debts={debts}
+          recurringBills={recurringBills}
+          loanBillPairingByDebtId={loanBillPairings}
+          archivedPaidOffDebtIds={archivedPaidOffDebtIds}
+          irregularBillScheduleByBillId={irregularBillScheduleByBillId}
+          currencyCode={currencyCode}
+          currencySymbol={currencySymbol}
+          canEdit={canEdit}
+          showSummaryCard={filter === 'All' && !query.trim()}
+          showAccountsList={filter === 'Cash & Assets' || filteredCashAccounts.length > 0}
+          onUpsertCashAccount={onUpsertCashAccount}
+          onDeleteCashAccount={onDeleteCashAccount}
+          onReconcileCashAccount={onReconcileCashAccount}
+        />
+      ) : null}
+      {filter !== 'Cash & Assets' && visible.length === 0 && filteredCashAccounts.length === 0 && <View style={{ paddingVertical: 24, paddingHorizontal: 16, gap: 4 }}>
         <Text style={ui.heading}>{query ? 'No matching accounts' : debts.length === 0 ? 'No debt accounts yet' : 'No accounts in this category'}</Text>
-        <Text style={ui.small}>{query ? 'Try a different search.' : debts.length === 0 ? 'Tap + to add a debt account and start tracking your payoff progress.' : 'Try another category or tap + to add an account.'}</Text>
+        <Text style={ui.small}>{query ? 'Try a different search.' : debts.length === 0 ? 'Tap + to add a debt account, or add a cash or asset account above.' : 'Try another category or tap + to add an account.'}</Text>
       </View>}
       {visibleGroups.filter(group => group.items.length > 0).map((group, groupIndex) => {
         const groupItems = group.items;

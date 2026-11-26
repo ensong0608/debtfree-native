@@ -394,7 +394,12 @@ export function summarizeMonthlyExpenses(params: {
       tx.category === 'refund' ||
       tx.category === 'credit_adjustment' ||
       tx.category === 'balance_adjustment' ||
-      tx.category === 'interest_adjustment'
+      tx.category === 'interest_adjustment' ||
+      tx.category === 'transfer' ||
+      tx.category === 'cash_deposit' ||
+      tx.category === 'cash_withdrawal' ||
+      tx.category === 'goal_contribution' ||
+      tx.category === 'goal_withdrawal'
     ) {
       return false;
     }
@@ -692,9 +697,246 @@ export function calculateBillMonthlyReserve(amount: Money, frequency: BillFreque
   return multiplyMoneyRatio(amount, 1n, periods[frequency]);
 }
 
-export function calculateSafeExtraToday(params: { remainingMonthlyCashflow: number; unsettled14dObligations: number; variableCapOverage?: number; currencyCode: string }): { safeExtraAmount: number; status: 'surplus' | 'tight' | 'deficit' } {
-  const values = [params.remainingMonthlyCashflow, params.unsettled14dObligations, params.variableCapOverage ?? 0];
-  if (values.some(value => !Number.isFinite(value)) || values[1] < 0 || values[2] < 0) throw new RangeError('Invalid cashflow values');
-  const net = addMoney(addMoney(moneyFromMajor(values[0], params.currencyCode), moneyFromMajor(-values[1], params.currencyCode)), moneyFromMajor(-values[2], params.currencyCode)).minorUnits;
+export function calculateSafeExtraToday(params: {
+  remainingMonthlyCashflow: number;
+  unsettled14dObligations: number;
+  variableCapOverage?: number;
+  goalContributions?: number;
+  currencyCode: string;
+}): { safeExtraAmount: number; status: 'surplus' | 'tight' | 'deficit' } {
+  const values = [
+    params.remainingMonthlyCashflow,
+    params.unsettled14dObligations,
+    params.variableCapOverage ?? 0,
+    params.goalContributions ?? 0,
+  ];
+  if (values.some(value => !Number.isFinite(value)) || values[1] < 0 || values[2] < 0 || values[3] < 0) {
+    throw new RangeError('Invalid cashflow values');
+  }
+  const net = addMoney(
+    addMoney(
+      addMoney(moneyFromMajor(values[0], params.currencyCode), moneyFromMajor(-values[1], params.currencyCode)),
+      moneyFromMajor(-values[2], params.currencyCode),
+    ),
+    moneyFromMajor(-values[3], params.currencyCode),
+  ).minorUnits;
   return { safeExtraAmount: moneyToMajor(makeMoney(params.currencyCode, Math.max(0, net))), status: net > 0 ? 'surplus' : net === 0 ? 'tight' : 'deficit' };
+}
+
+export type VariableCategoryRolloverInput = boolean | Readonly<{ enabled: boolean; startMonth?: string }>;
+
+export type CategoryRolloverSummary = Readonly<{
+  categoryKey: string;
+  baseCap: number;
+  carryover: number;
+  effectiveCap: number;
+  rolloverEnabled: boolean;
+  startMonth: string;
+}>;
+
+function addMonths(month: string, delta: number): string {
+  const [yStr, mStr] = month.split('-');
+  const total = Number(yStr) * 12 + (Number(mStr) - 1) + delta;
+  const year = Math.floor(total / 12);
+  const mon = (total % 12 + 12) % 12 + 1;
+  return `${String(year).padStart(4, '0')}-${String(mon).padStart(2, '0')}`;
+}
+
+export function resolveCategoryRolloverSetting(
+  raw: VariableCategoryRolloverInput | undefined,
+): { enabled: boolean; startMonth?: string } {
+  if (raw === true) return { enabled: true };
+  if (!raw || typeof raw !== 'object') return { enabled: false };
+  return {
+    enabled: raw.enabled === true,
+    startMonth: typeof raw.startMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.startMonth) ? raw.startMonth : undefined,
+  };
+}
+
+/**
+ * Deterministic month-to-month carryover for opted-in variable spending caps.
+ * Unused positive cap balance rolls forward from startMonth; overspends floor carryover at 0.
+ */
+export function calculateMonthlyCategoryRollovers(params: {
+  targetMonth: string;
+  variableCategoryCaps?: Readonly<Record<string, number>>;
+  variableCategoryRollovers?: Readonly<Record<string, VariableCategoryRolloverInput>>;
+  transactions: readonly LedgerTransaction[];
+  debts?: readonly ExpenseDebtInput[];
+  recurringBills?: readonly RecurringBill[];
+  loanBillPairingByDebtId?: LoanBillPairingMap;
+  customCategoryLabelsByBillId?: Readonly<Record<string, string>>;
+  archivedPaidOffDebtIds?: readonly string[];
+  historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
+  currencyCode: string;
+}): Record<string, CategoryRolloverSummary> {
+  const { targetMonth, variableCategoryCaps = {}, variableCategoryRollovers = {}, currencyCode } = params;
+  getCurrency(currencyCode);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetMonth)) return {};
+
+  const txsByMonth = new Map<string, LedgerTransaction[]>();
+  let fallbackStartMonth = targetMonth;
+  for (const tx of params.transactions) {
+    if (tx.deletedAt !== null) continue;
+    const txMonth = tx.date.slice(0, 7);
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(txMonth)) {
+      const bucket = txsByMonth.get(txMonth);
+      if (bucket) bucket.push(tx);
+      else txsByMonth.set(txMonth, [tx]);
+      if (!tx.isPending && tx.source !== 'reconciliation' && txMonth >= '1900-01' && txMonth <= targetMonth && txMonth < fallbackStartMonth) {
+        fallbackStartMonth = txMonth;
+      }
+    }
+  }
+
+  const activeConfigs: { categoryKey: string; baseCap: number; startMonth: string }[] = [];
+  const result: Record<string, CategoryRolloverSummary> = {};
+
+  for (const [categoryKey, rawCap] of Object.entries(variableCategoryCaps)) {
+    if (!Number.isFinite(rawCap) || rawCap <= 0) continue;
+    const baseCap = roundedAmount(rawCap, currencyCode);
+    const resolved = resolveCategoryRolloverSetting(variableCategoryRollovers[categoryKey]);
+    if (!resolved.enabled) {
+      result[categoryKey] = {
+        categoryKey,
+        baseCap,
+        carryover: 0,
+        effectiveCap: baseCap,
+        rolloverEnabled: false,
+        startMonth: resolved.startMonth ?? targetMonth,
+      };
+      continue;
+    }
+    const rawStart = resolved.startMonth ?? fallbackStartMonth;
+    const startMonth = rawStart < '1900-01' ? '1900-01' : rawStart;
+    activeConfigs.push({ categoryKey, baseCap, startMonth });
+    result[categoryKey] = {
+      categoryKey,
+      baseCap,
+      carryover: 0,
+      effectiveCap: baseCap,
+      rolloverEnabled: true,
+      startMonth,
+    };
+  }
+
+  if (activeConfigs.length === 0) return result;
+
+  const earliestStart = activeConfigs.reduce(
+    (min, cfg) => (cfg.startMonth < min ? cfg.startMonth : min),
+    targetMonth,
+  );
+  if (earliestStart >= targetMonth) return result;
+
+  const carryByKey = new Map<string, number>();
+  for (const cfg of activeConfigs) carryByKey.set(cfg.categoryKey, 0);
+
+  let cursor = earliestStart;
+  while (cursor < targetMonth) {
+    const monthTxs = txsByMonth.get(cursor) ?? [];
+    const spentByKey = monthTxs.length === 0
+      ? new Map<string, number>()
+      : new Map(
+          summarizeMonthlyExpenses({
+            month: cursor,
+            currencyCode,
+            transactions: monthTxs,
+            debts: params.debts,
+            recurringBills: params.recurringBills,
+            loanBillPairingByDebtId: params.loanBillPairingByDebtId,
+            customCategoryLabelsByBillId: params.customCategoryLabelsByBillId,
+            archivedPaidOffDebtIds: params.archivedPaidOffDebtIds,
+            historicalBillIdsByDebtId: params.historicalBillIdsByDebtId,
+          }).categories.map(item => [item.categoryKey, item.amount]),
+        );
+    for (const cfg of activeConfigs) {
+      if (cursor < cfg.startMonth) continue;
+      const priorCarry = carryByKey.get(cfg.categoryKey) ?? 0;
+      const spent = spentByKey.get(cfg.categoryKey) ?? 0;
+      const nextCarry = roundedAmount(Math.max(0, priorCarry + cfg.baseCap - spent), currencyCode);
+      carryByKey.set(cfg.categoryKey, nextCarry);
+    }
+    cursor = addMonths(cursor, 1);
+  }
+
+  for (const cfg of activeConfigs) {
+    const carryover = carryByKey.get(cfg.categoryKey) ?? 0;
+    result[cfg.categoryKey] = {
+      categoryKey: cfg.categoryKey,
+      baseCap: cfg.baseCap,
+      carryover,
+      effectiveCap: roundedAmount(cfg.baseCap + carryover, currencyCode),
+      rolloverEnabled: true,
+      startMonth: cfg.startMonth,
+    };
+  }
+  return result;
+}
+
+export type SafeToSpendSummary = Readonly<{
+  income: number;
+  billsAndDebt: number;
+  incrementalCaps: number;
+  goalContributions: number;
+  capOverage: number;
+  safeToSpend: number;
+  status: 'surplus' | 'tight' | 'deficit';
+}>;
+
+/**
+ * Planned Safe to Spend = Income - Bills & Debt - Incremental Spending Caps - Goal Contributions (- cap overage).
+ * Incremental Spending Caps avoids double-counting recurring bills already included in a capped category.
+ */
+export function calculateSafeToSpendSummary(params: {
+  monthlyIncome: number;
+  billsAndDebtCommitments: number;
+  categoryCommitmentsByKey?: Readonly<Record<string, number>>;
+  variableCategoryCaps?: Readonly<Record<string, number>>;
+  rolloverSummaries?: Readonly<Record<string, CategoryRolloverSummary>>;
+  actualSpendingByKey?: Readonly<Record<string, number>>;
+  goalContributionsTotal?: number;
+  currencyCode: string;
+}): SafeToSpendSummary {
+  const {
+    monthlyIncome,
+    billsAndDebtCommitments,
+    categoryCommitmentsByKey = {},
+    variableCategoryCaps = {},
+    rolloverSummaries = {},
+    actualSpendingByKey = {},
+    goalContributionsTotal = 0,
+    currencyCode,
+  } = params;
+  getCurrency(currencyCode);
+
+  let incrementalCapsMinor = 0;
+  let capOverageMinor = 0;
+  for (const [key, rawCap] of Object.entries(variableCategoryCaps)) {
+    if (!Number.isFinite(rawCap) || rawCap <= 0) continue;
+    const baseCap = roundedAmount(rawCap, currencyCode);
+    const committedInCat = roundedAmount(Math.max(0, categoryCommitmentsByKey[key] ?? 0), currencyCode);
+    const incremental = Math.max(0, baseCap - committedInCat);
+    incrementalCapsMinor += moneyFromMajor(incremental, currencyCode).minorUnits;
+
+    const effectiveCap = rolloverSummaries[key]?.effectiveCap ?? baseCap;
+    const spent = roundedAmount(Math.max(0, actualSpendingByKey[key] ?? 0), currencyCode);
+    if (spent > effectiveCap) {
+      capOverageMinor += moneyFromMajor(roundedAmount(spent - effectiveCap, currencyCode), currencyCode).minorUnits;
+    }
+  }
+
+  const income = moneyFromMajor(roundedAmount(Math.max(0, monthlyIncome), currencyCode), currencyCode);
+  const bills = moneyFromMajor(roundedAmount(Math.max(0, billsAndDebtCommitments), currencyCode), currencyCode);
+  const goals = moneyFromMajor(roundedAmount(Math.max(0, goalContributionsTotal), currencyCode), currencyCode);
+  const netMinor = income.minorUnits - bills.minorUnits - incrementalCapsMinor - goals.minorUnits - capOverageMinor;
+
+  return {
+    income: moneyToMajor(income),
+    billsAndDebt: moneyToMajor(bills),
+    incrementalCaps: moneyToMajor(makeMoney(currencyCode, incrementalCapsMinor)),
+    goalContributions: moneyToMajor(goals),
+    capOverage: moneyToMajor(makeMoney(currencyCode, capOverageMinor)),
+    safeToSpend: moneyToMajor(makeMoney(currencyCode, Math.max(0, netMinor))),
+    status: netMinor > 0 ? 'surplus' : netMinor === 0 ? 'tight' : 'deficit',
+  };
 }

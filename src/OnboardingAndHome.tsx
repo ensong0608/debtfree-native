@@ -66,7 +66,13 @@ import {
   executeRecordBillPayment,
   executeAddRecurringBill,
   executeDeleteRecurringBill,
+  executeUpsertCashAccount,
+  executeDeleteCashAccount,
+  executeReconcileCashAccount,
+  executeUpsertSavingsGoal,
+  executeDeleteSavingsGoal,
 } from './finance/finance-commands';
+import type { CashAccount, SavingsGoal } from './finance/cash-accounts';
 import { type LedgerTransaction, type ReconciliationAnchor } from './finance/ledger';
 import { transactionHasBillId } from './finance/bill-identity';
 import { createRecurringBillDeletionPreview, type RecurringBill } from './finance/recurring-bills';
@@ -351,6 +357,8 @@ function DebtFreeFlowContent({
     }
     return [];
   });
+  const [cashAccounts, setCashAccounts] = useState<CashAccount[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [verifiedFinanceScope, setVerifiedFinanceScope] = useState('');
   const [reloadFeedback, setReloadFeedback] = useState<{
     kind: 'success' | 'warning' | 'error';
@@ -415,6 +423,8 @@ function DebtFreeFlowContent({
       setTransactions([]);
       setRecurringBills([]);
       setReconciliationAnchors([]);
+      setCashAccounts([]);
+      setSavingsGoals([]);
     }
   }
 
@@ -449,10 +459,14 @@ function DebtFreeFlowContent({
           if (records.transactions.length > 0) setTransactions(records.transactions);
           if (records.recurringBills.length > 0) setRecurringBills(records.recurringBills);
           if (records.reconciliationAnchors.length > 0) setReconciliationAnchors(records.reconciliationAnchors);
+          if (records.cashAccounts) setCashAccounts(records.cashAccounts);
+          if (records.savingsGoals) setSavingsGoals(records.savingsGoals);
         } else {
           setTransactions(records.transactions);
           setRecurringBills(records.recurringBills);
           setReconciliationAnchors(records.reconciliationAnchors);
+          setCashAccounts(records.cashAccounts ?? []);
+          setSavingsGoals(records.savingsGoals ?? []);
         }
       }
     }).catch(() => {
@@ -532,6 +546,8 @@ function DebtFreeFlowContent({
         setTransactions(records.transactions);
         setRecurringBills(records.recurringBills);
         setReconciliationAnchors(records.reconciliationAnchors);
+        setCashAccounts(records.cashAccounts ?? []);
+        setSavingsGoals(records.savingsGoals ?? []);
       }
       const completeSnapshot = records.snapshotStatus === 'authoritative' && settingsError === null;
       setVerifiedFinanceScope(completeSnapshot ? `${session?.user?.id ?? 'offline'}:${refreshedData.userId}:${refreshedData.householdId}:${resolveCurrencyOption(refreshedData).code}` : '');
@@ -779,8 +795,12 @@ function DebtFreeFlowContent({
         transaction: tx,
         currentTransactions: transactions,
         currencyCode,
+        currentCashAccounts: cashAccounts,
+        currentSavingsGoals: savingsGoals,
       });
       setTransactions(res.transactions);
+      if (res.updatedCashAccounts) setCashAccounts(res.updatedCashAccounts);
+      if (res.updatedSavingsGoals) setSavingsGoals(res.updatedSavingsGoals);
       if (res.updatedOnboardingData) {
         onUpdateOnboardingData(res.updatedOnboardingData);
       }
@@ -848,8 +868,12 @@ function DebtFreeFlowContent({
         transaction: tx,
         currentTransactions: transactions,
         currencyCode,
+        currentCashAccounts: cashAccounts,
+        currentSavingsGoals: savingsGoals,
       });
       setTransactions(res.transactions);
+      if (res.updatedCashAccounts) setCashAccounts(res.updatedCashAccounts);
+      if (res.updatedSavingsGoals) setSavingsGoals(res.updatedSavingsGoals);
       if (res.updatedOnboardingData) {
         onUpdateOnboardingData(res.updatedOnboardingData);
       }
@@ -870,8 +894,12 @@ function DebtFreeFlowContent({
         transactionId: txId,
         currentTransactions: transactions,
         currencyCode,
+        currentCashAccounts: cashAccounts,
+        currentSavingsGoals: savingsGoals,
       });
       setTransactions(res.transactions);
+      if (res.updatedCashAccounts) setCashAccounts(res.updatedCashAccounts);
+      if (res.updatedSavingsGoals) setSavingsGoals(res.updatedSavingsGoals);
       if (res.updatedOnboardingData) {
         onUpdateOnboardingData(res.updatedOnboardingData);
       }
@@ -879,6 +907,99 @@ function DebtFreeFlowContent({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to delete transaction.';
       setLocalError(msg);
+      throw err;
+    }
+  };
+
+  const handleUpsertCashAccount = async (account: CashAccount) => {
+    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    try {
+      const res = await executeUpsertCashAccount({
+        session,
+        onboardingData,
+        account,
+        currentCashAccounts: cashAccounts,
+        currencyCode,
+      });
+      setCashAccounts(res.cashAccounts);
+      return res.account;
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to save cash account.');
+      throw err;
+    }
+  };
+
+  const handleDeleteCashAccount = async (accountId: string) => {
+    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    try {
+      const res = await executeDeleteCashAccount({
+        session,
+        onboardingData,
+        accountId,
+        currentCashAccounts: cashAccounts,
+        currencyCode,
+      });
+      setCashAccounts(res.cashAccounts);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to delete cash account.');
+      throw err;
+    }
+  };
+
+  const handleReconcileCashAccount = async (account: CashAccount, verifiedBalance: number, note?: string) => {
+    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    try {
+      const res = await executeReconcileCashAccount({
+        session,
+        onboardingData,
+        account,
+        verifiedBalance,
+        note,
+        currencyCode,
+        currentCashAccounts: cashAccounts,
+        currentTransactions: transactions,
+        householdTimeZone: onboardingData.householdTimeZone,
+      });
+      setCashAccounts(res.cashAccounts);
+      setTransactions(res.transactions);
+      return res.account;
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to reconcile cash account.');
+      throw err;
+    }
+  };
+
+  const handleUpsertSavingsGoal = async (goal: SavingsGoal) => {
+    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    try {
+      const res = await executeUpsertSavingsGoal({
+        session,
+        onboardingData,
+        goal,
+        currentSavingsGoals: savingsGoals,
+        currencyCode,
+      });
+      setSavingsGoals(res.savingsGoals);
+      return res.goal;
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to save savings goal.');
+      throw err;
+    }
+  };
+
+  const handleDeleteSavingsGoal = async (goalId: string) => {
+    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    try {
+      const res = await executeDeleteSavingsGoal({
+        session,
+        onboardingData,
+        goalId,
+        currentSavingsGoals: savingsGoals,
+        currencyCode,
+      });
+      setSavingsGoals(res.savingsGoals);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to delete savings goal.');
       throw err;
     }
   };
@@ -3039,6 +3160,8 @@ function DebtFreeFlowContent({
       transactions={transactions}
       recurringBills={recurringBills}
       reconciliationAnchors={reconciliationAnchors}
+      cashAccounts={cashAccounts}
+      savingsGoals={savingsGoals}
       currencyCode={currencyCode}
       currencySymbol={currencySymbol}
       onSignOut={onSignOut}
@@ -3054,9 +3177,16 @@ function DebtFreeFlowContent({
       onAddRecurringBill={handleAddRecurringBill}
       onDeleteRecurringBill={handleDeleteRecurringBill}
       onSaveObligationSchedule={handleSaveObligationSchedule}
+      onUpsertCashAccount={handleUpsertCashAccount}
+      onDeleteCashAccount={handleDeleteCashAccount}
+      onReconcileCashAccount={handleReconcileCashAccount}
+      onUpsertSavingsGoal={handleUpsertSavingsGoal}
+      onDeleteSavingsGoal={handleDeleteSavingsGoal}
       onUpdateTransactions={setTransactions}
       onUpdateRecurringBills={setRecurringBills}
       onUpdateReconciliationAnchors={setReconciliationAnchors}
+      onUpdateCashAccounts={setCashAccounts}
+      onUpdateSavingsGoals={setSavingsGoals}
       authBusy={authBusy}
       onReload={handleReloadAppData}
       reloading={reloading}

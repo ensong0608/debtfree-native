@@ -49,6 +49,7 @@ import { buildTransactionsCsv } from '../finance/csv';
 import { createChunkedStorage } from '../secure-chunks';
 import type { LedgerTransaction, ReconciliationAnchor } from '../finance/ledger';
 import type { RecurringBill } from '../finance/recurring-bills';
+import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
 import type { HouseholdPendingCommand } from '../finance/pending-journal';
 import {
   canEditHousehold,
@@ -236,6 +237,8 @@ export type SettingsScreenProps = {
   transactions: LedgerTransaction[];
   recurringBills: RecurringBill[];
   reconciliationAnchors: ReconciliationAnchor[];
+  cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   currencyCode: string;
   currencySymbol: string;
   authBusy?: boolean;
@@ -244,6 +247,8 @@ export type SettingsScreenProps = {
   onUpdateTransactions?: (next: LedgerTransaction[]) => void;
   onUpdateRecurringBills?: (next: RecurringBill[]) => void;
   onUpdateReconciliationAnchors?: (next: ReconciliationAnchor[]) => void;
+  onUpdateCashAccounts?: (next: CashAccount[]) => void;
+  onUpdateSavingsGoals?: (next: SavingsGoal[]) => void;
   onSignOut: () => void | Promise<void>;
   onDeleteAccount?: () => Promise<void>;
   accountDeletionEnabled?: boolean;
@@ -263,6 +268,8 @@ export function SettingsScreen({
   transactions,
   recurringBills,
   reconciliationAnchors,
+  cashAccounts = [],
+  savingsGoals = [],
   currencyCode,
   currencySymbol,
   authBusy = false,
@@ -271,6 +278,8 @@ export function SettingsScreen({
   onUpdateTransactions,
   onUpdateRecurringBills,
   onUpdateReconciliationAnchors,
+  onUpdateCashAccounts,
+  onUpdateSavingsGoals,
   onSignOut,
   onDeleteAccount,
   accountDeletionEnabled = false,
@@ -412,8 +421,25 @@ export function SettingsScreen({
     if (verified.householdId !== current.householdId || JSON.stringify(verified) !== JSON.stringify(onboardingData)) throw new Error('Current settings or debts differ from the verified household. Refresh and resolve local changes first.');
     const records = await loadFinanceRecords({ session, userId: current.userId, currency: currencyCode, householdContext: current.householdContext });
     if (records.syncStatus !== 'synced' || records.pendingWriteCount > 0 || await refreshPending() > 0) throw new Error('A complete confirmed finance snapshot is unavailable. Connect and resolve pending changes first.');
-    if (JSON.stringify(records.transactions) !== JSON.stringify(transactions) || JSON.stringify(records.recurringBills) !== JSON.stringify(recurringBills) || JSON.stringify(records.reconciliationAnchors) !== JSON.stringify(reconciliationAnchors)) throw new Error('Displayed records differ from the verified snapshot. Refresh before continuing.');
-    return createNativeBackup({ userId: current.userId, householdId: current.householdId, currency: currencyCode, exportedAt: new Date().toISOString(), onboardingData: verified, transactions: records.transactions, recurringBills: records.recurringBills, reconciliationAnchors: records.reconciliationAnchors }, backupOwner);
+    if (
+      JSON.stringify(records.transactions) !== JSON.stringify(transactions) ||
+      JSON.stringify(records.recurringBills) !== JSON.stringify(recurringBills) ||
+      JSON.stringify(records.reconciliationAnchors) !== JSON.stringify(reconciliationAnchors) ||
+      JSON.stringify(records.cashAccounts ?? []) !== JSON.stringify(cashAccounts) ||
+      JSON.stringify(records.savingsGoals ?? []) !== JSON.stringify(savingsGoals)
+    ) throw new Error('Displayed records differ from the verified snapshot. Refresh before continuing.');
+    return createNativeBackup({
+      userId: current.userId,
+      householdId: current.householdId,
+      currency: currencyCode,
+      exportedAt: new Date().toISOString(),
+      onboardingData: verified,
+      cashAccounts: records.cashAccounts ?? [],
+      savingsGoals: records.savingsGoals ?? [],
+      transactions: records.transactions,
+      recurringBills: records.recurringBills,
+      reconciliationAnchors: records.reconciliationAnchors,
+    }, backupOwner);
   };
   const runBackupAction = async (action: () => Promise<void>) => {
     if (backupBusy) return;
@@ -437,7 +463,7 @@ export function SettingsScreen({
     if (parsed.backup.transactions.some(tx => tx.isPending)) throw new Error('The backup contains unconfirmed transactions.');
     const plan = createRestorePlan(parsed.backup, current, backupOwner);
     const counts = plan.operations.reduce((acc, op) => { acc[op.action]++; return acc; }, { create: 0, unchanged: 0, conflict: 0 });
-    setBackupMessage(`Validated: ${parsed.backup.onboardingData.debts.length} debts, ${parsed.backup.transactions.length} transactions, ${parsed.backup.recurringBills.length} bills, ${parsed.backup.reconciliationAnchors.length} anchors. Preflight: ${counts.create} new, ${counts.unchanged} unchanged, ${counts.conflict} conflicts. ${parsed.warnings.join(' ')} Restoration requires a verified atomic service.`);
+    setBackupMessage(`Validated: ${parsed.backup.onboardingData.debts.length} debts, ${(parsed.backup.cashAccounts ?? []).length} cash accounts, ${(parsed.backup.savingsGoals ?? []).length} goals, ${parsed.backup.transactions.length} transactions, ${parsed.backup.recurringBills.length} bills, ${parsed.backup.reconciliationAnchors.length} anchors. Preflight: ${counts.create} new, ${counts.unchanged} unchanged, ${counts.conflict} conflicts. ${parsed.warnings.join(' ')} Restoration requires a verified atomic service.`);
   });
   const refreshRecoveryState = async () => {
     const current = owner();
@@ -452,6 +478,8 @@ export function SettingsScreen({
     onUpdateTransactions?.(records.transactions);
     onUpdateRecurringBills?.(records.recurringBills);
     onUpdateReconciliationAnchors?.(records.reconciliationAnchors);
+    onUpdateCashAccounts?.(records.cashAccounts ?? []);
+    onUpdateSavingsGoals?.(records.savingsGoals ?? []);
   };
   const performRecovery = async (command: HouseholdPendingCommand, action: 'retry' | 'accept_server_state') => {
     await runBackupAction(async () => {

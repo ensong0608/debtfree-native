@@ -41,4 +41,5 @@ export const SHARED_SETTINGS_FIELDS = [
   'mortgageEscrowByDebtId', 'mortgageExtraPaymentByDebtId', 'loanBillPairingByDebtId',
   'recurringBillCategoryLabelByBillId', 'archivedPaidOffDebtIds',
   'promoTermsByDebtId', 'customPayoffOrder', 'minimumModeByDebtId', 'variableCategoryCaps', 'irregularBillScheduleByBillId',
+  'variableCategoryRollovers',
 ] as const;

@@ -8,6 +8,8 @@ import { parseDateOnly } from './calendar.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type LedgerTransaction, type TransactionCategory, type TransactionSource, type ReconciliationAnchor, validateLedgerTransaction } from './ledger.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
+import { type CashAccount, type CashAccountType, type SavingsGoal, type SavingsGoalCategory, validateCashAccount, validateSavingsGoal } from './cash-accounts.ts';
+// @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type RecurringBill, type RecurringBillCategory, type RecurringBillPaymentMethod } from './recurring-bills.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { canonicalDebtAmount } from '../debt-storage-domain.ts';
@@ -73,6 +75,9 @@ export type SupabaseTransactionRow = {
   user_id: string;
   household_id: string | null;
   account_id: string | null;
+  cash_account_id?: string | null;
+  to_cash_account_id?: string | null;
+  savings_goal_id?: string | null;
   date: string;
   applies_to_date?: string | null;
   amount: string | number;
@@ -97,8 +102,8 @@ export function matchesConfirmedTransactionRow(
   remote: SupabaseTransactionRow,
   pending: SupabaseTransactionRow,
 ): boolean {
-  const textFields = ['id', 'user_id', 'household_id', 'account_id', 'date', 'applies_to_date',
-    'category', 'payee', 'memo', 'source'] as const;
+  const textFields = ['id', 'user_id', 'household_id', 'account_id', 'cash_account_id', 'to_cash_account_id',
+    'savings_goal_id', 'date', 'applies_to_date', 'category', 'payee', 'memo', 'source'] as const;
   if (textFields.some(field => (remote[field] ?? null) !== (pending[field] ?? null))) return false;
   if (remote.reconciled !== pending.reconciled) return false;
   const amounts = ['amount', 'principal_amount', 'interest_amount', 'escrow_amount', 'fee_amount'] as const;
@@ -174,6 +179,11 @@ const VALID_TRANSACTION_CATEGORIES: ReadonlySet<string> = new Set([
   'credit_adjustment',
   'debit_bill',
   'debit_spending',
+  'transfer',
+  'cash_deposit',
+  'cash_withdrawal',
+  'goal_contribution',
+  'goal_withdrawal',
 ]);
 
 const VALID_TRANSACTION_SOURCES: ReadonlySet<string> = new Set([
@@ -211,6 +221,9 @@ export function encodeTransactionRow(
     user_id: userId,
     household_id: householdId,
     account_id: tx.accountId ?? null,
+    ...(tx.cashAccountId !== undefined ? { cash_account_id: tx.cashAccountId } : {}),
+    ...(tx.toCashAccountId !== undefined ? { to_cash_account_id: tx.toCashAccountId } : {}),
+    ...(tx.savingsGoalId !== undefined ? { savings_goal_id: tx.savingsGoalId } : {}),
     date: tx.date,
     applies_to_date: tx.appliesToDate ?? null,
     amount: formattedAmount,
@@ -276,6 +289,9 @@ export function decodeTransactionRow(
   const tx: LedgerTransaction = {
     id: row.id,
     accountId: row.account_id ?? null,
+    ...(row.cash_account_id != null ? { cashAccountId: row.cash_account_id } : {}),
+    ...(row.to_cash_account_id != null ? { toCashAccountId: row.to_cash_account_id } : {}),
+    ...(row.savings_goal_id != null ? { savingsGoalId: row.savings_goal_id } : {}),
     date,
     appliesToDate: row.applies_to_date ? parseDateOnly(row.applies_to_date) : null,
     amount,
@@ -421,4 +437,134 @@ export function decodeReconciliationAnchorRow(
     note: row.note ?? undefined,
     createdAt: String(row.created_at ?? ''),
   };
+}
+
+export type SupabaseCashAccountRow = {
+  id: string;
+  user_id: string | null;
+  household_id: string;
+  name: string;
+  account_type: string;
+  balance: string | number;
+  institution: string | null;
+  note: string | null;
+  apy: string | number | null;
+  last_reconciled_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export function encodeCashAccountRow(
+  account: CashAccount,
+  userId: string,
+  householdId: string,
+  currency: string,
+): SupabaseCashAccountRow {
+  validateCashAccount(account, currency);
+  return {
+    id: account.id,
+    user_id: userId,
+    household_id: householdId,
+    name: account.name.trim(),
+    account_type: account.accountType,
+    balance: canonicalDebtAmount(account.balance, currency, true),
+    institution: account.institution?.trim() ? account.institution.trim() : null,
+    note: account.note?.trim() ? account.note.trim() : null,
+    apy: account.apy ?? null,
+    last_reconciled_at: account.lastReconciledAt ?? null,
+    version: account.serverVersion ?? 1,
+    created_at: account.createdAt,
+    updated_at: account.updatedAt,
+  };
+}
+
+export function decodeCashAccountRow(
+  row: SupabaseCashAccountRow,
+  currency: string,
+): CashAccount {
+  getCurrency(currency);
+  if (!row.id || typeof row.id !== 'string') throw new TypeError('Missing cash account ID');
+  const balance = Number(canonicalDebtAmount(row.balance, currency, true));
+  const account: CashAccount = {
+    id: row.id,
+    name: String(row.name ?? '').trim(),
+    accountType: row.account_type as CashAccountType,
+    balance,
+    institution: row.institution ?? null,
+    note: row.note ?? null,
+    apy: row.apy != null ? Number(row.apy) : null,
+    lastReconciledAt: row.last_reconciled_at ?? null,
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+    serverVersion: Number.isSafeInteger(Number(row.version)) ? Number(row.version) : 1,
+  };
+  validateCashAccount(account, currency);
+  return account;
+}
+
+export type SupabaseSavingsGoalRow = {
+  id: string;
+  user_id: string | null;
+  household_id: string;
+  name: string;
+  category: string;
+  target_amount: string | number;
+  saved_amount: string | number;
+  monthly_contribution_target: string | number;
+  target_date: string | null;
+  linked_cash_account_id: string | null;
+  active: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export function encodeSavingsGoalRow(
+  goal: SavingsGoal,
+  userId: string,
+  householdId: string,
+  currency: string,
+): SupabaseSavingsGoalRow {
+  validateSavingsGoal(goal, currency);
+  return {
+    id: goal.id,
+    user_id: userId,
+    household_id: householdId,
+    name: goal.name.trim(),
+    category: goal.category,
+    target_amount: canonicalDebtAmount(goal.targetAmount, currency, false),
+    saved_amount: canonicalDebtAmount(goal.savedAmount, currency, false),
+    monthly_contribution_target: canonicalDebtAmount(goal.monthlyContributionTarget, currency, false),
+    target_date: goal.targetDate ?? null,
+    linked_cash_account_id: goal.linkedCashAccountId ?? null,
+    active: Boolean(goal.active),
+    version: goal.serverVersion ?? 1,
+    created_at: goal.createdAt,
+    updated_at: goal.updatedAt,
+  };
+}
+
+export function decodeSavingsGoalRow(
+  row: SupabaseSavingsGoalRow,
+  currency: string,
+): SavingsGoal {
+  getCurrency(currency);
+  if (!row.id || typeof row.id !== 'string') throw new TypeError('Missing savings goal ID');
+  const goal: SavingsGoal = {
+    id: row.id,
+    name: String(row.name ?? '').trim(),
+    category: (row.category || 'custom') as SavingsGoalCategory,
+    targetAmount: Number(canonicalDebtAmount(row.target_amount, currency, false)),
+    savedAmount: Number(canonicalDebtAmount(row.saved_amount, currency, false)),
+    monthlyContributionTarget: Number(canonicalDebtAmount(row.monthly_contribution_target, currency, false)),
+    targetDate: row.target_date ? parseDateOnly(row.target_date) : null,
+    linkedCashAccountId: row.linked_cash_account_id ?? null,
+    active: Boolean(row.active),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+    serverVersion: Number.isSafeInteger(Number(row.version)) ? Number(row.version) : 1,
+  };
+  validateSavingsGoal(goal, currency);
+  return goal;
 }

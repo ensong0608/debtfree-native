@@ -103,6 +103,8 @@ function resolvedSnapshot(incoming: NativeBackup, current: NativeBackup, mode: R
   }
   const domains: [RestoreDomain, keyof NativeBackup, keyof NativeBackup][] = [
     ['debts', 'onboardingData', 'onboardingData'],
+    ['cashAccounts', 'cashAccounts', 'cashAccounts'],
+    ['savingsGoals', 'savingsGoals', 'savingsGoals'],
     ['recurringBills', 'recurringBills', 'recurringBills'],
     ['transactions', 'transactions', 'transactions'],
     ['reconciliationAnchors', 'reconciliationAnchors', 'reconciliationAnchors'],
@@ -110,17 +112,20 @@ function resolvedSnapshot(incoming: NativeBackup, current: NativeBackup, mode: R
   for (const [domain, incomingKey, currentKey] of domains) {
     const incomingRows: any[] = domain === 'debts'
       ? incoming.onboardingData.debts as any[]
-      : (incoming as any)[incomingKey];
+      : ((incoming as any)[incomingKey] ?? []);
     const currentRows: any[] = domain === 'debts'
       ? next.onboardingData.debts as any[]
-      : (next as any)[currentKey];
+      : ((next as any)[currentKey] ?? []);
     const byId = new Map(currentRows.map((row) => [row.id, row]));
     for (const row of incomingRows) {
       const key = `${domain}:${row.id}`;
       if (!byId.has(row.id) || accepted.has(key)) byId.set(row.id, clone(row));
     }
     if (domain === 'debts') next.onboardingData.debts = Array.from(byId.values()) as any;
-    else (next as any)[currentKey] = Array.from(byId.values());
+    else if (domain !== 'cashAccounts' && domain !== 'savingsGoals') (next as any)[currentKey] = Array.from(byId.values());
+    else if ((incoming as any)[incomingKey] !== undefined || (current as any)[currentKey] !== undefined) {
+      (next as any)[currentKey] = Array.from(byId.values());
+    }
   }
   if (Array.isArray(next.onboardingData.archivedPaidOffDebtIds)) {
     const zeroDebtIds = new Set(next.onboardingData.debts.filter((debt) => debt.balance === 0).map((debt) => debt.id));

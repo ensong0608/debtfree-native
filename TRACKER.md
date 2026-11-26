@@ -1,11 +1,17 @@
 # DebtFree Native — Active Task Tracker
 
-- **Next Task ID:** `T-373`
-- **Branch:** `BitLess/zero-debt-phase-a`
+- **Next Task ID:** `T-377`
+- **Branch:** `BitLess/zero-debt-phase-b`
 - **Archive (`T-001..T-349`):** `C:\Development\AI-Infrastructure\memory\debtfree-native\TRACKER_ARCHIVE_T001_T349.md`
 - **Rule:** Keep this file **under 100 lines**. Archive completed milestones periodically.
 
 ---
+
+## Completed — Phase B: Cash/Savings Accounts, Net Worth, Goals & Rollovers (`T-373..T-376` on `BitLess/zero-debt-phase-b`)
+- **`T-373` (`DONE`):** Household-scoped `cash_accounts` & `savings_goals` schema/RLS/atomic RPCs, `transactions` links (`cash_account_id`, `to_cash_account_id`, `savings_goal_id`), `variableCategoryRollovers` allowlist, and backup/restore/reset/deletion updates pushed & synced to sandbox `bitepxsdujceoszbldhd` (`supabase/migrations/20261126000000_phase_b_accounts_goals_rollovers.sql`, `src/finance/cash-accounts.ts`, `src/finance/ledger.ts`, `src/finance/budget.ts`, `src/finance/storage-domain.ts`, `src/finance/backup.ts`, `src/finance/backup-recovery.ts`, `src/finance-storage.ts`, `src/finance/finance-commands.ts`).
+- **`T-374` (`DONE`):** Added Cash/Savings/Asset accounts (`Checking`, `Savings / HYSA`, `Cash`, `Investment / Asset`), Net Worth (`Assets − Debt`), Emergency Fund Runway (`Liquid Cash ÷ Core Essentials`), `Cash & Assets` filter pill, cash reconciliation, internal Account Transfers (excluded from spending/income), and `Transfers & Goals` filter (`src/components/CashAccountsSection.tsx`, `src/screens/DebtScreen.tsx`, `src/screens/TransactionsScreen.tsx`, `src/components/TabShellContext.tsx`).
+- **`T-375` (`DONE`):** Added Savings Goals & Sinking Funds (`Emergency Fund`, `Travel`, `Home / Car Maintenance`, custom) with projections, atomic Contribute/Withdraw ledger logging, unified `Safe to Spend` (`calculateSafeToSpendSummary`), and opt-in monthly cap **Roll over unused cap** toggles (`src/components/SavingsGoalsSection.tsx`, `src/screens/BudgetScreen.tsx`).
+- **`T-376` (`DONE`):** Surfaced Net Worth, Liquid Runway, and Savings Goals on **Home** & **Progress**, wired `OnboardingAndHome.tsx` / `SettingsScreen.tsx` backup & state recovery, updated `APP_CAPABILITIES.md`, and added `tests/phase-b-accounts-goals-rollovers.test.mjs`.
 
 ## Completed — Phase A: Zero-Debt Readiness, Auth/Copy Polish & <5s Daily Ergonomics (`T-369..T-372` on `BitLess/zero-debt-phase-a`)
 - **`T-369` (`DONE`):** Unblocked & rebranded zero-debt onboarding (`src/onboarding-domain.ts`, `src/OnboardingAndHome.tsx`, `tests/onboarding-domain.test.mjs`): replaced remaining `DebtFree` copy with `BitLess`, cleared debt-only `goals` default, added zero-debt goals, made `signup_2`..`signup_4` optional/skippable (`Skip for now` / `Prefer not to say`), added `onboard_1` income skip, and added `"I have no debts right now"` in `onboard_3` to land directly on Home.
