@@ -12,13 +12,14 @@
 ## Typography & Buttons
 
 - Montserrat; previews may call it a Proxima Nova stand-in, never licensed Proxima Nova. Match reference sizing/spacing, compact hierarchy, heavier headings/rails, smaller spaced currency symbols and prominent decimals.
-- Keep copy concise but retain estimate/status/unavailable/action context. Use accessible help for secondary detail; mark validation-required fields `*`, including conditional ones.
+- **Zero-Slop / Self-Evident UI:** Keep copy ruthlessly minimal—labels, numbers, and compact (`<= 2–4` word) status tags only; no explanatory paragraphs, tutorial/helper subtitles, filler descriptions under Settings rows or card headers, or coaching prose inside cards. Auto-hide empty cards instead of showing placeholder explanations, retain required estimate/status/unavailable cues strictly as compact tags, and mark validation-required fields `*`, including conditional ones. If a feature requires written explanation in the UI, simplify it or omit it.
 - Pay uses brand fill with centered black text; Light Meadow Green `#22C55E`. Unpaid red; `Paid` bold.
 
 ## Navigation & Swipe Pager
 
-- Tabs: Home, Accounts, Transactions, Budget, Progress; preserve approved icons/page presence; no selected-tab background. Context Add: Accounts—Add Debt Account; Transactions—Add Transaction; Budget—Add Monthly Expense; none Home/Progress. FAB `#49CC68` light / `#84FB7F` dark on those three only.
-- Sections: Accounts/Strategy; History/Upcoming/Scheduled; Budget/Expense; Overview/Utilization/Milestones. Strategy only under Accounts; Upcoming/Scheduled only under Transactions.
+- Tabs: Home, Accounts, Transactions, Budget, Progress; preserve approved icons/page presence; no selected-tab background. Context Add: Accounts—Add Account (unified Debt + Cash/Asset sheet); Transactions—Add Transaction; Budget—floating `+` speed-dial (`Savings Goal`, `Recurring Expense`, `Income Source`); none Home/Progress. FAB `#49CC68` light / `#84FB7F` dark on those three only.
+- Card Layout Customization & Focus Mode: Auto-hide empty or zero-debt payoff cards; steady-press (~0.65s) any card on Home, Accounts, Budget, or Progress to lift and highlight only that card (`scale ~1.02` + accent border/shadow), drag-swap slots live, and release to auto-save immediately with zero editing bars, `Done`/`⋮`/`Hidden` chrome, or `"Hold & Drag"` copy (`Reset Card Layouts` in Settings restores default order). Persisted `Focus` (`Debt` · `Assets` · `All`) in Onboarding and Settings (`FOCUS`, below `NOTIFICATIONS`) non-destructively gates debt-only vs assets-only cards/sub-tabs (`Strategy`, `Utilization`).
+- Sections: Accounts/Strategy; History/Upcoming/Scheduled; Budget/Expense; Overview/Utilization/Milestones. Strategy only under Accounts; Upcoming/Scheduled/Subscriptions/Cashflow Projection only under Transactions.
 - Continuous side-by-side pager: left advances, right returns, adjacent page follows drag, underline tracks 1:1. Category drags scroll only; section selector underline only/no baseline. Preserve filter/sort/date/search/query across tabs. Pull-to-refresh below fixed header with normal pull and pull/release/refresh/updated feedback.
 
 ## Home
@@ -33,7 +34,7 @@
 - Stored IDs define account/bill identity; names display only. Mortgage/Auto and linked bills share identity/history; no synthetic checking. Cards open Overview/Transactions/Detail; no duplicate Accounts heading.
 - Archive keeps history; existing $0 may be marked Paid, but new-zero/imported-history accounts are not auto-archived. Confirmed principal payment to zero may archive; reopening above zero restores active. Archived accounts stay out of active balances, utilization, payoff, budget debt, scheduled obligations.
 - Detail terms edit inline; reconciliation stays in Account terms. Delete requires item-specific confirmation of permanent history loss and linked-bill/archive safeguards. Never infer principal from notes/totals or guess mortgage escrow.
-- Add Debt Account groups Debt details + Payment & Terms; optional originals, limit, annual fee/renewal, escrow under More details; accessible type/due-day pickers and validation.
+- Add Account groups Account details (`Account type *` selecting Debt or Cash & Assets) + dynamic Card 2 (`Payment & Terms` vs `Account Details`); optional originals, limit, annual fee/renewal, escrow under More details; accessible type/due-day pickers and validation. Cash & Assets rows use tappable chevron cards opening Detail (`Reconcile`, `Edit`, `Delete`).
 - Strategy: one extra amount (Monthly/One time). What-if starts applied; X restores/closes. No slider helper; center preview actions. Monthly changes only on explicit save; one-time applies once before minimums/rollover resume. Show allocation/rollover.
 - Compact Payoff order: rank/mark/name/APR/balance/payoff date; one scenario list. Expand for first allocation and Month/Payment/Interest/Balance. Collapsible comparison below; monthly/one-time share a card. APR green `<15%`, red `>=15%`; labels neutral.
 

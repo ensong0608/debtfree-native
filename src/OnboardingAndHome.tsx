@@ -1,14 +1,16 @@
+import { TRACKING_MODE_OPTIONS } from './tracking-mode';
 import { resolveAuthenticatedStage } from './onboarding-domain';
 import { isEmailPasswordAuthEnabled, validateEmailInput } from './auth';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
 } from 'react-native';
-import { View, Text, TextInput, Pressable, ScrollView, NativeAppearanceProvider, useNativeAppearance, type AppearancePalette } from './components/NativeAppearance';
+import { View, Text, TextInput, Pressable, ScrollView, NativeAppearanceProvider, appearanceColor, useNativeAppearance, type AppearancePalette } from './components/NativeAppearance';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import * as Crypto from 'expo-crypto';
@@ -54,8 +56,12 @@ import {
   saveUserOnboardingSettingsPatch,
   upsertUserDebt,
 } from './onboarding-storage';
+import { SHARED_SETTINGS_FIELDS } from './settings-contract';
 import { assertCurrencyChangeAllowed } from './debt-storage-domain';
-import { AppIcon } from './components/AppIcon';
+import { AppIcon, type AppIconName } from './components/AppIcon';
+import { AmountText } from './components/AmountText';
+import { HeroGradient } from './components/HeroGradient';
+import { OnboardingAssetsStep } from './components/OnboardingAssetsStep';
 import { SelectDropdown, type DropdownOption } from './components/SelectDropdown';
 import { HomeScreen } from './screens/HomeScreen';
 import {
@@ -104,6 +110,7 @@ import {
   PROTOTYPE_RECONCILIATION_ANCHORS,
 } from './finance/prototype-loader';
 import type { HouseholdMembershipSummary } from './household-context';
+import type { AppLockConfig } from './app-lock';
 
 type Props = {
   session: Session | null;
@@ -132,6 +139,10 @@ type Props = {
   authError: string;
   authNotice: string;
   onClearAuthError: () => void;
+  householdMemberCount?: number;
+  onAppLockConfigChange?: (config: AppLockConfig) => void;
+  pendingAddExpenseNonce?: number;
+  onConsumePendingAddExpense?: () => void;
 };
 
 function AppleMark() {
@@ -152,11 +163,13 @@ function ProgressHeader({
   label,
   step,
   total,
+  hideProgress = false,
   onBack,
 }: {
   label: string;
   step: number;
   total: number;
+  hideProgress?: boolean;
   onBack?: () => void;
 }) {
   const { palette } = useNativeAppearance();
@@ -174,17 +187,21 @@ function ProgressHeader({
           <AppIcon name="back" size={22} color={palette.text} />
         </Pressable>
       ) : null}
-      <Text style={styles.stepText} accessibilityRole="header">
-        {`${label} ${step} of ${total}`}
-      </Text>
-      <View style={styles.progressRow} accessible accessibilityLabel={`${label} ${step} of ${total}`}>
-        {Array.from({ length: total }, (_, idx) => (
-          <View
-            key={idx}
-            style={[styles.progressSegment, idx < step && styles.progressSegmentDone]}
-          />
-        ))}
-      </View>
+      {!hideProgress ? (
+        <>
+          <Text style={styles.stepText} accessibilityRole="header">
+            {`${label} ${step} of ${total}`}
+          </Text>
+          <View style={styles.progressRow} accessible accessibilityLabel={`${label} ${step} of ${total}`}>
+            {Array.from({ length: total }, (_, idx) => (
+              <View
+                key={idx}
+                style={[styles.progressSegment, idx < step && styles.progressSegmentDone]}
+              />
+            ))}
+          </View>
+        </>
+      ) : null}
     </View>
   );
 }
@@ -239,11 +256,22 @@ function ChoiceButton({
   );
 }
 
-const DEBT_CATEGORY_DROPDOWN_OPTIONS: readonly DropdownOption<DebtCategory>[] = DEBT_CATEGORIES.map(cat => ({
+const DEBT_CATEGORY_META: Readonly<Record<DebtCategory, { icon: AppIconName; color: string; subtitle: string }>> = {
+  'Credit card': { icon: 'creditCard', color: '#60A5FA', subtitle: 'Revolving card balance' },
+  Mortgage: { icon: 'homeLoan', color: '#2DD4BF', subtitle: 'Home loan balance' },
+  'Auto loan': { icon: 'auto', color: '#F5C563', subtitle: 'Vehicle loan' },
+  'Personal loan': { icon: 'user', color: '#A78BFA', subtitle: 'Installment loan' },
+  'Student loan': { icon: 'layers', color: '#76DCB9', subtitle: 'Education loan' },
+  'Medical debt': { icon: 'shield', color: '#F08B78', subtitle: 'Healthcare balance' },
+  'Other loan': { icon: 'box', color: '#94A3B8', subtitle: 'Other loan balance' },
+};
+
+const DEBT_CATEGORY_DROPDOWN_OPTIONS: readonly DropdownOption<DebtCategory>[] = [...DEBT_CATEGORIES, 'Mortgage' as DebtCategory].map(cat => ({
   value: cat,
   label: cat,
-  icon: cat === 'Credit card' ? 'creditCard' : (cat === 'Auto loan' ? 'auto' : undefined),
-  subtitle: cat === 'Credit card' ? 'Revolving card balance' : (cat === 'Auto loan' ? 'Vehicle loan' : 'Fixed installment loan'),
+  icon: DEBT_CATEGORY_META[cat].icon,
+  iconColor: DEBT_CATEGORY_META[cat].color,
+  subtitle: DEBT_CATEGORY_META[cat].subtitle,
 }));
 
 export function DebtFreeFlow(props: Props) {
@@ -277,9 +305,17 @@ function DebtFreeFlowContent({
   authError,
   authNotice,
   onClearAuthError,
+  householdMemberCount,
+  onAppLockConfigChange,
+  pendingAddExpenseNonce,
+  onConsumePendingAddExpense,
 }: Props) {
-  const { palette } = useNativeAppearance();
+  const { palette, isLight, isInspire, accentColor, trackingMode, setTrackingMode } = useNativeAppearance();
   const styles = createStyles(palette);
+  const categoryBadgeColors = useCallback((hex: string) => {
+    const fg = appearanceColor(hex, isLight, accentColor, isInspire);
+    return { fg, bg: `${fg}1F`, border: `${fg}45` };
+  }, [isLight, accentColor, isInspire]);
   const [signInMode, setSignInMode] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -287,18 +323,31 @@ function DebtFreeFlowContent({
   useEffect(() => { setPassword(''); setPendingConfirmationEmail(''); }, [session?.user.id]);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', event => setKeyboardHeight(event.endCoordinates.height));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const savingRef = useRef(false);
+  const stepScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const debtFormYRef = useRef<number | null>(null);
+  useEffect(() => {
+    stepScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [stage]);
+  const totalOnboardingSteps = trackingMode === 'assets' ? 6 : trackingMode === 'all' ? 8 : 7;
+  const [assetsFormOpen, setAssetsFormOpen] = useState(false);
 
   // Step 4 Country picker toggle
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
   const [currencySearch, setCurrencySearch] = useState('');
 
-  // Onboarding Step 1 (Income) local text state
+  // Onboarding Income local text state
   const [incomeInput, setIncomeInput] = useState(() =>
     onboardingData && onboardingData.primaryIncomeAmount > 0
       ? formatEditableMoney(onboardingData.primaryIncomeAmount, resolveCurrencyOption(onboardingData).code)
-      : '5200',
+      : '',
   );
   const [showAddIncomeForm, setShowAddIncomeForm] = useState(false);
   const [extraIncomeName, setExtraIncomeName] = useState('');
@@ -325,6 +374,17 @@ function DebtFreeFlowContent({
       creditLimit: '',
     },
   });
+  useEffect(() => {
+    if (stage !== 'onboard_3' || !showDebtForm) return;
+    const timer = setTimeout(() => {
+      if (debtFormYRef.current !== null) {
+        stepScrollRef.current?.scrollTo({ y: Math.max(0, debtFormYRef.current - 12), animated: true });
+      } else {
+        stepScrollRef.current?.scrollToEnd({ animated: true });
+      }
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [stage, showDebtForm, debtFormSeed.key]);
 
   // Onboarding Step 4 (Payoff strategy) extra monthly payment input
   const [extraPaymentInput, setExtraPaymentInput] = useState(() =>
@@ -570,7 +630,7 @@ function DebtFreeFlowContent({
       setReloadFeedback({
         kind: 'error',
         message: err instanceof Error
-          ? `Account data refresh failed: ${err.message}. Existing financial records remain on screen.`
+          ? `Account data refresh failed: ${err.message.replace(/[.!?]+$/, '')}. Existing financial records remain on screen.`
           : 'Account data refresh failed. Existing financial records remain on screen.',
       });
     } finally {
@@ -1248,12 +1308,27 @@ function DebtFreeFlowContent({
         existingDebt.creditLimit === validation.debt.creditLimit);
       const debtInput = { id: debtId, ...validation.debt };
       const unified = debtInput.category === 'Mortgage' || debtInput.category === 'Auto loan';
+      let workingData = onboardingData;
+      if (unified) {
+        const sharedPatch: Partial<UserOnboardingData> = {};
+        for (const field of SHARED_SETTINGS_FIELDS) {
+          const value = workingData[field];
+          if (value !== undefined) {
+            Object.assign(sharedPatch, { [field]: value });
+          }
+        }
+        if (Object.keys(sharedPatch).length > 0) {
+          workingData = await saveUserOnboardingSettingsPatch(workingData, sharedPatch, session);
+          onUpdateOnboardingData(workingData);
+        }
+      }
+      const existingWorkingDebt = workingData.debts.find(d => d.id === debtId) ?? existingDebt;
       const loanSettings = unified ? prepareUnifiedLoanSettings({
-        current: onboardingData,
+        current: workingData,
         debt: {
           ...debtInput,
-          createdAt: existingDebt?.createdAt ?? new Date().toISOString(),
-          updatedAt: existingDebt?.updatedAt ?? existingDebt?.createdAt ?? new Date().toISOString(),
+          createdAt: existingWorkingDebt?.createdAt ?? new Date().toISOString(),
+          updatedAt: existingWorkingDebt?.updatedAt ?? existingWorkingDebt?.createdAt ?? new Date().toISOString(),
         },
         bills: recurringBills,
         today,
@@ -1261,7 +1336,14 @@ function DebtFreeFlowContent({
         paidToday,
         dateEdit,
       }) : undefined;
-      const updated = !unified && debtUnchanged ? onboardingData : await upsertUserDebt(onboardingData, debtInput, loanSettings, recurringBills.find(bill => bill.id === onboardingData.loanBillPairingByDebtId?.[debtId]?.billId));
+      const updated = !unified && debtUnchanged
+        ? workingData
+        : await upsertUserDebt(
+            workingData,
+            debtInput,
+            loanSettings,
+            recurringBills.find(bill => bill.id === workingData.loanBillPairingByDebtId?.[debtId]?.billId),
+          );
       onUpdateOnboardingData(updated);
       let settingsData = updated;
       if (!unified) {
@@ -1299,6 +1381,8 @@ function DebtFreeFlowContent({
       draftDebtIdRef.current = null;
       delete draftDebtPaidTodayRef.current[debtId];
     } catch (err) {
+      const reconciled = (err as { reconciledData?: UserOnboardingData })?.reconciledData;
+      if (reconciled) onUpdateOnboardingData(reconciled);
       setLocalError(err instanceof Error ? err.message : 'Unable to save debt account.');
     } finally {
       savingRef.current = false;
@@ -1440,7 +1524,7 @@ function DebtFreeFlowContent({
             ) : null}
 
             <View style={styles.footerInlineRow}>
-              <Text style={styles.footerNoteText}>Already have an account? </Text>
+              <Text style={[styles.footerNoteText, { marginTop: 0 }]}>Already have an account? </Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Sign in to existing account"
@@ -1493,19 +1577,17 @@ function DebtFreeFlowContent({
         <ProgressHeader
           label="Step"
           step={1}
-          total={4}
+          total={totalOnboardingSteps}
+          hideProgress={signInMode}
           onBack={() => {
             clearErrors();
             onChangeStage('welcome');
           }}
         />
-        <ScrollView automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+        <ScrollView ref={stepScrollRef} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <View style={styles.introBox}>
             <Text style={styles.introTitle} accessibilityRole="header">
               {signInMode ? 'Welcome back' : 'Create your account'}
-            </Text>
-            <Text style={styles.introSubtitle}>
-              Securely sign in to save your balances and progress across devices.
             </Text>
           </View>
 
@@ -1578,11 +1660,13 @@ function DebtFreeFlowContent({
                 }
               }}
                 autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="emailAddress"
-                editable={!authBusy} style={styles.bigFieldInput} />
+                placeholder="you@example.com" placeholderTextColor={palette.muted}
+                editable={!authBusy} style={styles.textInputField} />
               <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Password *</Text>
               <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword}
                 autoCapitalize="none" autoCorrect={false} secureTextEntry textContentType="password"
-                editable={!authBusy} style={styles.bigFieldInput} />
+                placeholder="Enter password" placeholderTextColor={palette.muted}
+                editable={!authBusy} style={styles.textInputField} />
               {signInMode && onResetPassword ? (
                 <Pressable
                   accessibilityRole="button"
@@ -1607,6 +1691,15 @@ function DebtFreeFlowContent({
                 style={[styles.primaryButton, { marginTop: 16 }, authBusy && styles.disabledButton]}
                 onPress={() => {
                   clearErrors();
+                  const emailProblem = validateEmailInput(email);
+                  if (emailProblem) {
+                    setLocalError(emailProblem);
+                    return;
+                  }
+                  if (!password.trim()) {
+                    setLocalError('Enter your password.');
+                    return;
+                  }
                   const normalizedEmail = email.trim();
                   void (signInMode ? onEmailSignIn(email, password) : onEmailSignUp(email, password))
                     .then(success => {
@@ -1673,12 +1766,17 @@ function DebtFreeFlowContent({
                 }
               }}
             />
-          ) : (
-            <View style={[styles.providerButton, styles.providerButtonPassive]}>
-              <AppleMark />
-              <Text style={styles.providerButtonText}>Continue with Apple</Text>
-            </View>
-          )}
+          ) : Platform.OS === 'ios' ? (
+            <>
+              <View style={[styles.providerButton, styles.providerButtonPassive]}>
+                <AppleMark />
+                <Text style={styles.providerButtonText}>Continue with Apple</Text>
+              </View>
+              <Text style={[styles.helpText, styles.textCenter]}>
+                Apple sign-in appears only on supported devices.
+              </Text>
+            </>
+          ) : null}
 
           {onTestUserSignIn ? (
             <Pressable
@@ -1694,24 +1792,14 @@ function DebtFreeFlowContent({
             </Pressable>
           ) : null}
 
-          <Text style={[styles.helpText, styles.textCenter]}>
-            Apple sign-in appears only on supported devices.
-          </Text>
-
           <View style={styles.hlineRow}>
             <View style={styles.hlineBar} />
             <Text style={styles.hlineLabel}>SECURE SIGN-IN</Text>
             <View style={styles.hlineBar} />
           </View>
 
-          <View style={styles.calloutTeal}>
-            <Text style={styles.calloutTealText}>
-              Your financial details remain private. You decide what to add to BitLess.
-            </Text>
-          </View>
-
           <View style={[styles.footerInlineRow, { marginTop: 24 }]}>
-            <Text style={styles.helpText}>
+            <Text style={[styles.helpText, { marginTop: 0 }]}>
               {signInMode ? 'Need to set up a new account? ' : 'Already have an account? '}
             </Text>
             <Pressable
@@ -1791,7 +1879,7 @@ function DebtFreeFlowContent({
         setLocalError(err);
         return;
       }
-      void persistAndMove({ goals: onboardingData.goals }, 'signup_3');
+      void persistAndMove({ goals: onboardingData.goals }, 'signup_4');
     };
 
     return (
@@ -1799,19 +1887,16 @@ function DebtFreeFlowContent({
         <ProgressHeader
           label="Step"
           step={2}
-          total={4}
+          total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
             onChangeStage('signup_1');
           }}
         />
-        <ScrollView contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+        <ScrollView ref={stepScrollRef} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <View style={styles.introBox}>
             <Text style={styles.introTitle} accessibilityRole="header">
               What brings you to BitLess?
-            </Text>
-            <Text style={styles.introSubtitle}>
-              Optional — choose any that fit, or skip for now.
             </Text>
           </View>
 
@@ -1823,10 +1908,6 @@ function DebtFreeFlowContent({
               onPress={() => toggleGoal(goal)}
             />
           ))}
-
-          <Text style={[styles.helpText, styles.textCenter, { marginTop: 12 }]}>
-            You can select more than one.
-          </Text>
 
           {!!localError ? (
             <Text style={styles.errorText} accessibilityRole="alert">
@@ -1856,7 +1937,7 @@ function DebtFreeFlowContent({
             style={[styles.subtleActionBtn, { marginTop: 10 }, saving && styles.disabledButton]}
             onPress={() => {
               clearErrors();
-              void persistAndMove({ goals: [] }, 'signup_3');
+              void persistAndMove({ goals: [] }, 'signup_4');
             }}
           >
             <Text style={styles.subtleActionBtnText}>Skip for now</Text>
@@ -1901,7 +1982,7 @@ function DebtFreeFlowContent({
             onChangeStage('signup_2');
           }}
         />
-        <ScrollView contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <View style={[styles.introBox, styles.introCompact]}>
             <Text style={[styles.introTitle, styles.introTitleCompact]} accessibilityRole="header">
               How did you hear about BitLess?
@@ -2036,32 +2117,46 @@ function DebtFreeFlowContent({
       <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
         <ProgressHeader
           label="Step"
-          step={4}
-          total={4}
+          step={3}
+          total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
-            onChangeStage('signup_3');
+            onChangeStage('signup_2');
           }}
         />
-        <ScrollView automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+        <ScrollView ref={stepScrollRef} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <View style={styles.introBox}>
             <Text style={styles.introTitle} accessibilityRole="header">
               Tell us about yourself
             </Text>
-            <Text style={styles.introSubtitle}>
-              A few details help us build the right setup for you.
-            </Text>
           </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Country and currency: ${countryInfo.label}`}
-            style={styles.countrySelector}
-            onPress={() => setShowCountryPicker(prev => !prev)}
-          >
-            <Text style={styles.countryFlagText}>{countryInfo.flag}</Text>
-            <AppIcon name="chevronDown" size={16} color={palette.brand} />
-          </Pressable>
+          <View style={styles.choiceGrid2}>
+            <View style={styles.flex1}>
+              <Text style={[styles.fieldLabel, { marginTop: 0 }]}>Country</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Country: ${countryInfo.label}`}
+                style={styles.countrySelector}
+                onPress={() => { setShowCurrencyPicker(false); setShowCountryPicker(prev => !prev); }}
+              >
+                <Text style={styles.countryFlagText}>{countryInfo.flag} {countryInfo.code}</Text>
+                <AppIcon name="chevronDown" size={16} color={palette.brand} />
+              </Pressable>
+            </View>
+            <View style={styles.flex1}>
+              <Text style={[styles.fieldLabel, { marginTop: 0 }]}>Currency</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Choose currency"
+                style={styles.countrySelector}
+                onPress={() => { setShowCountryPicker(false); setShowCurrencyPicker(prev => !prev); }}
+              >
+                <Text style={styles.choiceText}>{currency.code} ({currency.symbol})</Text>
+                <AppIcon name="chevronDown" size={16} color={palette.brand} />
+              </Pressable>
+            </View>
+          </View>
 
           {showCountryPicker ? (
             <View style={styles.countryDropdown}>
@@ -2083,11 +2178,6 @@ function DebtFreeFlowContent({
             </View>
           ) : null}
 
-          <Text style={styles.fieldLabel}>Currency</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Choose currency" style={styles.countrySelector} onPress={() => setShowCurrencyPicker(prev => !prev)}>
-            <Text style={styles.choiceText}>{currency.code} ({currency.symbol})</Text>
-            <AppIcon name="chevronDown" size={16} color={palette.brand} />
-          </Pressable>
           {showCurrencyPicker ? (
             <View style={styles.countryDropdown}>
               <TextInput accessibilityLabel="Search currencies" style={styles.textInputField} value={currencySearch} onChangeText={setCurrencySearch} placeholder="Search currency code" placeholderTextColor={palette.muted} />
@@ -2161,9 +2251,9 @@ function DebtFreeFlowContent({
             }}
           />
 
-          <View style={[styles.calloutTeal, { marginTop: 28 }]}>
+          <View style={[styles.calloutTeal, { marginTop: 22 }]}>
             <Text style={styles.calloutTealText}>
-              Next, personalize your budget and any debts in up to four short steps—or skip straight to Home.
+              Next: up to four short steps to set up your plan.
             </Text>
           </View>
 
@@ -2265,16 +2355,16 @@ function DebtFreeFlowContent({
           primaryMonthlyIncome: monthly,
           additionalIncomes: onboardingData.additionalIncomes,
         },
-        'onboard_3',
+        trackingMode === 'assets' ? 'onboard_assets' : 'onboard_3',
       );
     };
 
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
         <ProgressHeader
-          label="Setup"
-          step={1}
-          total={4}
+          label="Step"
+          step={4}
+          total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
             onChangeStage('signup_4');
@@ -2284,16 +2374,30 @@ function DebtFreeFlowContent({
           style={styles.flex1}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <ScrollView automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+          <ScrollView ref={stepScrollRef} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.introBox}>
               <Text style={styles.introTitle} accessibilityRole="header">
                 Let’s start with your income
               </Text>
-              <Text style={styles.introSubtitle}>
-                Enter your take-home income after taxes.
-              </Text>
             </View>
 
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 10 }}>
+              <Text style={{ color: palette.text, flex: 1, fontWeight: '600' }}>Focus</Text>
+              {TRACKING_MODE_OPTIONS.map(option => (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: trackingMode === option.value }}
+                  onPress={() => {
+                    clearErrors();
+                    void setTrackingMode(option.value).catch(() => setLocalError('Unable to save focus mode.'));
+                  }}
+                  style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 9, borderWidth: 1, borderColor: trackingMode === option.value ? palette.brand : palette.border, backgroundColor: trackingMode === option.value ? palette.brand : palette.tint }}
+                >
+                  <Text style={{ color: trackingMode === option.value ? palette.onBrand : palette.text, fontWeight: trackingMode === option.value ? '700' : '600' }}>{option.label}</Text>
+                </Pressable>
+              ))}
+            </View>
             <Text style={styles.fieldLabel}>
               {onboardingData.primaryPayFrequency === 'weekly'
                 ? 'Weekly take-home income *'
@@ -2314,7 +2418,7 @@ function DebtFreeFlowContent({
                   clearErrors();
                   setIncomeInput(prev => acceptMoneyEdit(prev, text, currencyCode));
                 }}
-                placeholder="5,200.00"
+                placeholder="0.00"
                 placeholderTextColor={palette.muted}
               />
               <Text style={styles.fieldMutedUnit}>{currencyCode}</Text>
@@ -2479,13 +2583,6 @@ function DebtFreeFlowContent({
               </View>
             ) : null}
 
-            <View style={styles.calloutTeal}>
-              <Text style={styles.calloutTealText}>
-                Income helps estimate what you might be able to put toward debt. You remain in
-                control of your payment amounts.
-              </Text>
-            </View>
-
             {!!localError ? (
               <Text style={styles.errorText} accessibilityRole="alert">
                 {localError}
@@ -2522,7 +2619,7 @@ function DebtFreeFlowContent({
                   primaryMonthlyIncome: 0,
                   additionalIncomes: [],
                 },
-                'onboard_3',
+                trackingMode === 'assets' ? 'onboard_assets' : 'onboard_3',
               );
             }}
           >
@@ -2552,6 +2649,7 @@ function DebtFreeFlowContent({
     };
 
     const handleContinueDebts = () => {
+      if (trackingMode === 'assets') { void persistAndMove({ debts: onboardingData.debts }, 'onboard_assets'); return; }
       const err = validateDebtsStep(
         onboardingData.homeStatus,
         onboardingData.vehicleStatus,
@@ -2583,6 +2681,17 @@ function DebtFreeFlowContent({
         return;
       }
       clearErrors();
+      if (trackingMode === 'all') {
+        void persistAndMove(
+          {
+            homeStatus: onboardingData.homeStatus,
+            vehicleStatus: onboardingData.vehicleStatus,
+            debts: [],
+          },
+          'onboard_assets',
+        );
+        return;
+      }
       void persistAndMove(
         {
           homeStatus: onboardingData.homeStatus,
@@ -2598,9 +2707,9 @@ function DebtFreeFlowContent({
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
         <ProgressHeader
-          label="Setup"
-          step={2}
-          total={4}
+          label="Step"
+          step={5}
+          total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
             onChangeStage('onboard_1');
@@ -2610,13 +2719,10 @@ function DebtFreeFlowContent({
           style={styles.flex1}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <ScrollView automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+          <ScrollView ref={stepScrollRef} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={[styles.introBox, styles.introCompact]}>
               <Text style={[styles.introTitle, styles.introTitleCompact]} accessibilityRole="header">
                 Let’s add your debts
-              </Text>
-              <Text style={styles.introSubtitle}>
-                Tell us what you own or pay for. We’ll only add a debt when a balance is owed.
               </Text>
             </View>
 
@@ -2661,12 +2767,20 @@ function DebtFreeFlowContent({
               onPress={() => openNewDebtEditor('Mortgage')}
             >
               <View style={styles.twoRowLeft}>
-                <View style={styles.iconCircle}><AppIcon name="homeLoan" size={18} color={palette.brand} /></View>
+                {(() => {
+                  const meta = DEBT_CATEGORY_META.Mortgage;
+                  const badge = categoryBadgeColors(meta.color);
+                  return (
+                    <View style={[styles.iconCircle, { backgroundColor: badge.bg, borderWidth: 1, borderColor: badge.border }]}>
+                      <AppIcon name={meta.icon} size={18} color={meta.color} />
+                    </View>
+                  );
+                })()}
                 <View style={styles.flex1}>
                   <Text style={styles.twoRowTitle}>Home / Mortgage</Text>
                   <Text style={styles.twoRowSub}>{mortgageDebt
                     ? `${mortgageDebt.name} · ${formatCurrency(mortgageDebt.balance, currencyCode)} · ${mortgageDebt.apr}% APR`
-                    : 'Balance, APR & monthly payment'}</Text>
+                    : 'Balance, APR & payment'}</Text>
                 </View>
               </View>
               <View style={[styles.selectCircle, Boolean(mortgageDebt) && styles.selectCircleSelected]}>
@@ -2686,9 +2800,15 @@ function DebtFreeFlowContent({
               onPress={() => openNewDebtEditor('Auto loan')}
             >
               <View style={styles.twoRowLeft}>
-                <View style={styles.iconCircle}>
-                  <AppIcon name="auto" size={18} color={palette.brand} />
-                </View>
+                {(() => {
+                  const meta = DEBT_CATEGORY_META['Auto loan'];
+                  const badge = categoryBadgeColors(meta.color);
+                  return (
+                    <View style={[styles.iconCircle, { backgroundColor: badge.bg, borderWidth: 1, borderColor: badge.border }]}>
+                      <AppIcon name={meta.icon} size={18} color={meta.color} />
+                    </View>
+                  );
+                })()}
                 <View style={styles.flex1}>
                   <Text style={styles.twoRowTitle}>Auto loan</Text>
                   <Text style={styles.twoRowSub}>
@@ -2724,15 +2844,21 @@ function DebtFreeFlowContent({
               onPress={() => openNewDebtEditor('Credit card')}
             >
               <View style={styles.twoRowLeft}>
-                <View style={styles.iconCircle}>
-                  <AppIcon name="creditCard" size={18} color={palette.brand} />
-                </View>
+                {(() => {
+                  const meta = DEBT_CATEGORY_META['Credit card'];
+                  const badge = categoryBadgeColors(meta.color);
+                  return (
+                    <View style={[styles.iconCircle, { backgroundColor: badge.bg, borderWidth: 1, borderColor: badge.border }]}>
+                      <AppIcon name={meta.icon} size={18} color={meta.color} />
+                    </View>
+                  );
+                })()}
                 <View style={styles.flex1}>
                   <Text style={styles.twoRowTitle}>Credit cards & other loans</Text>
                   <Text style={styles.twoRowSub}>
                     {otherDebts.length > 0
-                      ? `${otherDebts.length} account${otherDebts.length === 1 ? '' : 's'} added · Tap to add another`
-                      : 'Add each account'}
+                      ? `${otherDebts.length} account${otherDebts.length === 1 ? '' : 's'} added`
+                      : 'Cards, personal, student, medical'}
                   </Text>
                 </View>
               </View>
@@ -2741,26 +2867,34 @@ function DebtFreeFlowContent({
 
             {/* Inline Debt Form */}
             {showDebtForm ? (
-              <OnboardingDebtFormCard
-                key={debtFormSeed.key}
-                initialDraft={debtFormSeed.draft}
-                editingDebtId={editingDebtId}
-                currencyCode={currencyCode}
-                currencySymbol={currencySymbol}
-                householdTimeZone={onboardingData.householdTimeZone}
-                saving={saving}
-                styles={styles}
-                mutedColor={palette.muted}
-                onBrandColor={palette.onBrand}
-                onCancel={() => {
-                  clearErrors();
-                  setShowDebtForm(false);
-                  setEditingDebtId(null);
-                  draftDebtIdRef.current = null;
-                  draftDebtPaidTodayRef.current = {};
+              <View
+                onLayout={e => {
+                  debtFormYRef.current = e.nativeEvent.layout.y;
                 }}
-                onSave={handleSaveDebt}
-              />
+              >
+                <OnboardingDebtFormCard
+                  key={debtFormSeed.key}
+                  initialDraft={debtFormSeed.draft}
+                  editingDebtId={editingDebtId}
+                  currencyCode={currencyCode}
+                  currencySymbol={currencySymbol}
+                  householdTimeZone={onboardingData.householdTimeZone}
+                  saving={saving}
+                  styles={styles}
+                  mutedColor={palette.muted}
+                  brandColor={palette.brand}
+                  onBrandColor={palette.onBrand}
+                  errorMessage={localError}
+                  onCancel={() => {
+                    clearErrors();
+                    setShowDebtForm(false);
+                    setEditingDebtId(null);
+                    draftDebtIdRef.current = null;
+                    draftDebtPaidTodayRef.current = {};
+                  }}
+                  onSave={handleSaveDebt}
+                />
+              </View>
             ) : null}
 
             {/* Added Debts List */}
@@ -2769,46 +2903,49 @@ function DebtFreeFlowContent({
                 <Text style={styles.sectionTitle}>
                   Added accounts ({onboardingData.debts.length})
                 </Text>
-                {onboardingData.debts.map(item => (
-                  <View key={item.id} style={styles.addedItemCard}>
-                    <View style={styles.flex1}>
-                      <Text style={styles.addedItemTitle}>
-                        {`${item.name} · ${item.category}`}
-                      </Text>
-                      <Text style={styles.addedItemSub}>
-                        {`${formatCurrency(item.balance, currencyCode)} balance · ${item.apr}% APR · ${formatCurrency(item.minimumPayment, currencyCode)}/mo min${
-                          item.dueDay ? ` · Due day ${item.dueDay}` : ''
-                        }`}
-                      </Text>
+                {onboardingData.debts.map(item => {
+                  const meta = DEBT_CATEGORY_META[item.category] ?? DEBT_CATEGORY_META['Other loan'];
+                  const badge = categoryBadgeColors(meta.color);
+                  return (
+                    <View key={item.id} style={styles.addedItemCard}>
+                      <View style={[styles.iconCircle, { backgroundColor: badge.bg, borderWidth: 1, borderColor: badge.border }]}>
+                        <AppIcon name={meta.icon} size={17} color={meta.color} />
+                      </View>
+                      <View style={styles.flex1}>
+                        <Text style={styles.addedItemTitle}>
+                          {`${item.name} · ${item.category}`}
+                        </Text>
+                        <Text style={styles.addedItemSub}>
+                          {`${formatCurrency(item.balance, currencyCode)} · ${item.apr}% APR · ${formatCurrency(item.minimumPayment, currencyCode)}/mo${
+                            item.dueDay ? ` · Due ${item.dueDay}` : ''
+                          }`}
+                        </Text>
+                      </View>
+                      <View style={styles.addedItemActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit ${item.name}`}
+                          disabled={saving}
+                          onPress={() => openEditDebtEditor(item)}
+                        >
+                          <Text style={styles.editActionText}>Edit</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${item.name}`}
+                          disabled={saving}
+                          onPress={() => void handleDeleteDebt(item.id)}
+                        >
+                          <Text style={[styles.removeActionText, saving && styles.disabledButton]}>Remove</Text>
+                        </Pressable>
+                      </View>
                     </View>
-                    <View style={styles.addedItemActions}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Edit ${item.name}`}
-                        disabled={saving}
-                        onPress={() => openEditDebtEditor(item)}
-                      >
-                        <Text style={styles.editActionText}>Edit</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${item.name}`}
-                        disabled={saving}
-                        onPress={() => void handleDeleteDebt(item.id)}
-                      >
-                        <Text style={[styles.removeActionText, saving && styles.disabledButton]}>Remove</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
             ) : null}
 
-            <Text style={styles.helpText}>
-              Rent and vehicles owned outright are not counted as debt.
-            </Text>
-
-            {!!localError ? (
+            {!showDebtForm && !!localError ? (
               <Text style={styles.errorText} accessibilityRole="alert">
                 {localError}
               </Text>
@@ -2816,32 +2953,34 @@ function DebtFreeFlowContent({
           </ScrollView>
         </KeyboardAvoidingView>
 
-        <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Continue"
-            disabled={saving}
-            style={[styles.primaryButton, saving && styles.disabledButton]}
-            onPress={handleContinueDebts}
-          >
-            {saving ? (
-              <ActivityIndicator color={palette.onBrand} />
-            ) : (
-              <Text style={styles.primaryButtonText}>Continue</Text>
-            )}
-          </Pressable>
-          {onboardingData.debts.length === 0 ? (
+        {!showDebtForm ? (
+          <View style={styles.footer}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="I have no debts right now"
+              accessibilityLabel="Continue"
               disabled={saving}
-              style={[styles.subtleActionBtn, { marginTop: 10 }, saving && styles.disabledButton]}
-              onPress={handleZeroDebtFinish}
+              style={[styles.primaryButton, saving && styles.disabledButton]}
+              onPress={handleContinueDebts}
             >
-              <Text style={styles.subtleActionBtnText}>I have no debts right now</Text>
+              {saving ? (
+                <ActivityIndicator color={palette.onBrand} />
+              ) : (
+                <Text style={styles.primaryButtonText}>Continue</Text>
+              )}
             </Pressable>
-          ) : null}
-        </View>
+            {onboardingData.debts.length === 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="I have no debts right now"
+                disabled={saving}
+                style={[styles.subtleActionBtn, { marginTop: 10 }, saving && styles.disabledButton]}
+                onPress={handleZeroDebtFinish}
+              >
+                <Text style={styles.subtleActionBtnText}>I have no debts right now</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
       </SafeAreaView>
     );
   }
@@ -2866,16 +3005,16 @@ function DebtFreeFlowContent({
           strategy: onboardingData.strategy,
           extraMonthlyPayment: check.extraMonthlyPayment,
         },
-        'onboard_5',
+        trackingMode === 'all' ? 'onboard_assets' : 'onboard_5',
       );
     };
 
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
         <ProgressHeader
-          label="Setup"
-          step={3}
-          total={4}
+          label="Step"
+          step={6}
+          total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
             onChangeStage('onboard_3');
@@ -2885,13 +3024,10 @@ function DebtFreeFlowContent({
           style={styles.flex1}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <ScrollView automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+          <ScrollView ref={stepScrollRef} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} contentContainerStyle={[styles.stepContent, Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={[styles.introBox, styles.introCompact]}>
               <Text style={[styles.introTitle, styles.introTitleCompact]} accessibilityRole="header">
                 Choose your payoff strategy
-              </Text>
-              <Text style={styles.introSubtitle}>
-                You can change this later.
               </Text>
             </View>
 
@@ -2912,7 +3048,7 @@ function DebtFreeFlowContent({
                   <AppIcon name="snowball" size={18} color={palette.brand} />
                 </View>
                 <View style={styles.flex1}>
-                  <Text style={styles.twoRowTitle}>Debt Snowball</Text>
+                  <Text style={styles.twoRowTitle}>Snowball</Text>
                   <Text style={styles.twoRowSub}>Pay off the smallest balance first</Text>
                 </View>
               </View>
@@ -2945,7 +3081,7 @@ function DebtFreeFlowContent({
                   <AppIcon name="avalanche" size={18} color={palette.brand} />
                 </View>
                 <View style={styles.flex1}>
-                  <Text style={styles.twoRowTitle}>Debt Avalanche</Text>
+                  <Text style={styles.twoRowTitle}>Avalanche</Text>
                   <Text style={styles.twoRowSub}>Target the highest interest rate</Text>
                 </View>
               </View>
@@ -2980,42 +3116,62 @@ function DebtFreeFlowContent({
               />
               <Text style={styles.fieldMutedUnit}>/ month</Text>
             </View>
-            <Text style={styles.helpText}>
-              Enter $0 if you don’t plan to make extra payments.
-            </Text>
 
             {payoffPlan && payoffPlan.payoffOrder.length > 0 ? (
-              <View style={styles.strategyPreviewCard}>
-                <Text style={styles.strategyPreviewHeading}>
-                  {onboardingData.strategy === 'snowball'
-                    ? 'Snowball plan preview'
-                    : 'Avalanche plan preview'}
-                </Text>
-                <Text style={styles.strategyPreviewLine}>
-                  {`First target: ${payoffPlan.firstTarget?.name ?? 'None'} (${formatCurrency(
-                    payoffPlan.firstTarget?.firstMonthPayment ?? 0,
-                    currencyCode,
-                  )}/mo)`}
-                </Text>
-                <Text style={styles.strategyPreviewLine}>
-                  {`Total monthly plan: ${formatCurrency(
-                    payoffPlan.monthlyTotalPayment,
-                    currencyCode,
-                  )} · Tracked-account forecast: ${payoffPlan.debtFreeDateLabel}${
-                    payoffPlan.monthsToPayoff !== null
-                      ? ` (${payoffPlan.monthsToPayoff} mo)`
-                      : ''
-                  }`}
-                </Text>
+              <View style={styles.visualPreviewCard}>
+                <View style={styles.visualPreviewHeader}>
+                  <View style={styles.visualPreviewTitleRow}>
+                    <AppIcon
+                      name={onboardingData.strategy === 'snowball' ? 'snowball' : 'avalanche'}
+                      size={16}
+                      color={palette.brand}
+                    />
+                    <Text style={styles.visualPreviewTitle}>
+                      {onboardingData.strategy === 'snowball' ? 'Snowball Preview' : 'Avalanche Preview'}
+                    </Text>
+                  </View>
+                  <View style={styles.estimatePill}>
+                    <Text style={styles.estimatePillText}>ESTIMATE</Text>
+                  </View>
+                </View>
+
+                <View style={styles.kpiTileCardFull}>
+                  <Text style={styles.kpiTileLabel}>First Target</Text>
+                  <View style={styles.kpiTargetRow}>
+                    <Text style={[styles.kpiTileTitle, styles.flex1]}>
+                      {payoffPlan.firstTarget?.name ?? '—'}
+                    </Text>
+                    <AmountText
+                      value={`${formatCurrency(payoffPlan.firstTarget?.firstMonthPayment ?? 0, currencyCode)}/mo`}
+                      style={[styles.kpiTileSubAmount, { color: palette.brand }]}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.kpiTileRow}>
+                  <View style={styles.kpiTileCard}>
+                    <Text style={styles.kpiTileLabel}>Monthly Plan</Text>
+                    <AmountText
+                      value={formatCurrency(payoffPlan.monthlyTotalPayment, currencyCode)}
+                      style={[styles.kpiTileMainAmount, { color: palette.brand }]}
+                    />
+                    <Text style={styles.kpiTileSubText}>/ month</Text>
+                  </View>
+
+                  <View style={styles.kpiTileCard}>
+                    <Text style={styles.kpiTileLabel}>Debt-Free</Text>
+                    <Text numberOfLines={1} style={[styles.kpiTileTitle, { color: palette.posInk }]}>
+                      {payoffPlan.monthsToPayoff === null
+                        ? payoffPlan.debtFreeDateLabel
+                        : homeDebtFreeEstimateDate(payoffPlan.debtFreeDateLabel)}
+                    </Text>
+                    <Text style={styles.kpiTileSubText}>
+                      {payoffPlan.monthsToPayoff !== null ? `${payoffPlan.monthsToPayoff} mo` : '—'}
+                    </Text>
+                  </View>
+                </View>
               </View>
             ) : null}
-
-            <View style={[styles.calloutTeal, { marginTop: 18 }]}>
-              <Text style={styles.calloutTealText}>
-                We’ll use your debts and extra payment estimate to prepare a payoff plan. This
-                won’t schedule or send payments.
-              </Text>
-            </View>
 
             {!!localError ? (
               <Text style={styles.errorText} accessibilityRole="alert">
@@ -3045,6 +3201,93 @@ function DebtFreeFlowContent({
   }
 
   // ============================================================================
+  // SCREEN 9B: ONBOARDING ASSETS & SAVINGS GOALS
+  // ============================================================================
+  if (stage === 'onboard_assets') {
+    const assetsStepNumber = trackingMode === 'assets' ? 5 : 7;
+    const handleContinueAssets = () => {
+      clearErrors();
+      void persistAndMove({}, 'onboard_5');
+    };
+
+    return (
+      <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
+        <ProgressHeader
+          label="Step"
+          step={assetsStepNumber}
+          total={totalOnboardingSteps}
+          onBack={() => {
+            clearErrors();
+            onChangeStage(trackingMode === 'assets' ? 'onboard_1' : 'onboard_4');
+          }}
+        />
+        <KeyboardAvoidingView
+          style={styles.flex1}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <ScrollView
+            ref={stepScrollRef}
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+            contentContainerStyle={[
+              styles.stepContent,
+              Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 },
+            ]}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            <OnboardingAssetsStep
+              cashAccounts={cashAccounts}
+              savingsGoals={savingsGoals}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              saving={saving}
+              onUpsertCashAccount={handleUpsertCashAccount}
+              onDeleteCashAccount={handleDeleteCashAccount}
+              onUpsertSavingsGoal={handleUpsertSavingsGoal}
+              onDeleteSavingsGoal={handleDeleteSavingsGoal}
+              onFormOpenChange={setAssetsFormOpen}
+            />
+            {!!localError ? (
+              <Text style={styles.errorText} accessibilityRole="alert">
+                {localError}
+              </Text>
+            ) : null}
+          </ScrollView>
+        </KeyboardAvoidingView>
+
+        {!assetsFormOpen ? (
+          <View style={styles.footer}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Continue"
+              disabled={saving}
+              style={[styles.primaryButton, saving && styles.disabledButton]}
+              onPress={handleContinueAssets}
+            >
+              {saving ? (
+                <ActivityIndicator color={palette.onBrand} />
+              ) : (
+                <Text style={styles.primaryButtonText}>Continue</Text>
+              )}
+            </Pressable>
+            {cashAccounts.length === 0 && savingsGoals.length === 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Skip cash and goals"
+                disabled={saving}
+                style={[styles.subtleActionBtn, { marginTop: 10 }, saving && styles.disabledButton]}
+                onPress={handleContinueAssets}
+              >
+                <Text style={styles.subtleActionBtnText}>Skip for now</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </SafeAreaView>
+    );
+  }
+
+  // ============================================================================
   // SCREEN 10: ONBOARDING COMPLETE
   // ============================================================================
   if (stage === 'onboard_5') {
@@ -3065,81 +3308,280 @@ function DebtFreeFlowContent({
       );
     };
 
+    const totalMonthlyIncome = calculateTotalMonthlyIncome(
+      onboardingData.primaryIncomeAmount,
+      onboardingData.primaryPayFrequency,
+      onboardingData.additionalIncomes,
+      currencyCode,
+    );
+    const totalCashAssets = cashAccounts.reduce(
+      (sum, acc) => sum + (Number.isFinite(acc.balance) ? acc.balance : 0),
+      0,
+    );
+    const totalGoalSaved = savingsGoals.reduce((sum, g) => sum + Math.max(0, g.savedAmount), 0);
+    const hasCashOrGoals = cashAccounts.length > 0 || savingsGoals.length > 0;
+    const showAssetsLaunchpad =
+      trackingMode === 'assets' || (trackingMode === 'all' && (!payoffPlan || payoffPlan.payoffOrder.length === 0));
+    const strategyLabel = onboardingData.strategy === 'avalanche' ? 'Avalanche' : 'Snowball';
+    const ctaLabel = showAssetsLaunchpad ? 'Go to Dashboard' : 'Start My Plan';
+
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: palette.canvas }]} edges={['top', 'bottom', 'left', 'right']}>
-        <ProgressHeader label="Setup" step={4} total={4} onBack={() => onChangeStage('onboard_4')} />
-        <ScrollView contentContainerStyle={styles.stepContent} showsVerticalScrollIndicator={false}>
+        <ProgressHeader
+          label="Step"
+          step={totalOnboardingSteps}
+          total={totalOnboardingSteps}
+          onBack={() => {
+            clearErrors();
+            onChangeStage(trackingMode === 'debt' ? 'onboard_4' : 'onboard_assets');
+          }}
+        />
+        <ScrollView
+          ref={stepScrollRef}
+          contentContainerStyle={[
+            styles.stepContent,
+            Platform.OS === 'android' && keyboardHeight > 0 && { paddingBottom: keyboardHeight + 24 },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={[styles.introBox, styles.introCompact]}>
-            <Text style={[styles.introTitle, styles.introTitleCompact]} accessibilityRole="header">Your payoff plan is ready</Text>
-            <Text style={styles.introSubtitle}>Review your tracked-account forecast below. You can adjust accounts or extra payments anytime.</Text>
+            <Text style={[styles.introTitle, styles.introTitleCompact]} accessibilityRole="header">
+              {showAssetsLaunchpad ? 'Your setup is ready' : 'Your payoff plan is ready'}
+            </Text>
           </View>
 
-          {payoffPlan && strategyComparison ? (
-            <View style={{ gap: 10 }}>
-              <View style={styles.strategyPreviewCard}>
-                <Text style={styles.strategyPreviewHeading}>
-                  {`Payoff Plan Summary · ${onboardingData.strategy === 'avalanche' ? 'Avalanche' : 'Snowball'}`}
+          {showAssetsLaunchpad ? (
+            <View style={{ gap: 12 }}>
+              <View style={[styles.heroLaunchCard, { backgroundColor: palette.hero, borderColor: palette.homeBorder }]}>
+                <HeroGradient home borderRadius={20} />
+                <View style={styles.heroTopRow}>
+                  <View style={[styles.heroPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <AppIcon name="brandRise" size={13} color={palette.homeInk} />
+                    <Text style={[styles.heroPillText, { color: palette.homeInk }]}>
+                      {trackingMode === 'assets' ? 'Assets Focus' : 'All Focus'}
+                    </Text>
+                  </View>
+                  <Text style={[styles.heroOverline, { color: palette.homeSecondary }]}>READY</Text>
+                </View>
+
+                <Text style={[styles.heroSubLabel, { color: palette.homeSecondary }]}>
+                  {totalCashAssets > 0 ? 'Total Cash & Assets' : 'Monthly Income'}
                 </Text>
-                <View style={styles.summaryRowBox}>
-                  <Text style={styles.summaryRowLabel}>Estimated payoff</Text>
-                  <Text style={styles.summaryRowValue}>
-                    {payoffPlan.monthsToPayoff === null
-                      ? payoffPlan.debtFreeDateLabel
-                      : `${homeDebtFreeEstimateDate(payoffPlan.debtFreeDateLabel)} (${payoffPlan.monthsToPayoff} mo)`}
-                  </Text>
-                </View>
-                <View style={styles.summaryRowBox}>
-                  <Text style={styles.summaryRowLabel}>Monthly commitment</Text>
-                  <Text style={styles.summaryRowValue}>
-                    {`${formatCurrency(payoffPlan.monthlyTotalPayment, currencyCode)}/mo`}
-                  </Text>
-                </View>
-                {strategyComparison.interestSavedVsMinimums !== null && (strategyComparison.interestSavedVsMinimums > 0 || (strategyComparison.monthsSavedVsMinimums ?? 0) > 0) ? (
-                  <View style={[styles.calloutTeal, { marginTop: 10 }]}>
-                    <Text style={styles.calloutTealText}>
-                      {`Saves ${formatCurrency(strategyComparison.interestSavedVsMinimums, currencyCode)} in interest and ${strategyComparison.monthsSavedVsMinimums ?? 0} months vs. minimums only.`}
+                <AmountText
+                  value={formatCurrency(totalCashAssets > 0 ? totalCashAssets : totalMonthlyIncome, currencyCode)}
+                  style={[styles.heroBigAmount, { color: palette.homeInk }]}
+                />
+
+                <View style={styles.heroPillsWrap}>
+                  <View style={[styles.heroStatPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <Text style={[styles.heroStatLabel, { color: palette.homeSecondary }]}>Monthly Income</Text>
+                    <AmountText
+                      value={`${formatCurrency(totalMonthlyIncome, currencyCode)}/mo`}
+                      style={[styles.heroStatValue, { color: palette.homeInk }]}
+                    />
+                  </View>
+                  <View style={[styles.heroStatPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <Text style={[styles.heroStatLabel, { color: palette.homeSecondary }]}>Savings Goals</Text>
+                    <Text style={[styles.heroStatValue, { color: palette.homeInk }]}>
+                      {`${savingsGoals.length}`}
                     </Text>
                   </View>
-                ) : strategyComparison.minimumsOnly.stalled && !payoffPlan.stalled ? (
-                  <View style={[styles.calloutTeal, { marginTop: 10 }]}>
-                    <Text style={styles.calloutTealText}>
-                      Minimum payments alone would not clear these balances — your extra monthly commitment puts you on track for payoff.
-                    </Text>
-                  </View>
-                ) : null}
+                </View>
               </View>
 
-              {payoffPlan.payoffOrder.length > 1 ? (
-                <View style={styles.strategyPreviewCard}>
-                  <Text style={styles.strategyPreviewHeading}>SNOWBALL VS. AVALANCHE</Text>
-                  <Text style={styles.strategyPreviewLine}>
-                    {`Snowball: ${strategyComparison.snowball.monthsToPayoff ?? '—'} mo · ${formatCurrency(strategyComparison.snowball.totalInterest, currencyCode)} interest`}
-                  </Text>
-                  <Text style={styles.strategyPreviewLine}>
-                    {`Avalanche: ${strategyComparison.avalanche.monthsToPayoff ?? '—'} mo · ${formatCurrency(strategyComparison.avalanche.totalInterest, currencyCode)} interest`}
-                  </Text>
-                  {strategyComparison.avalancheInterestSavingsVsSnowball !== null ? (
-                    <Text style={[styles.strategyPreviewLine, { marginTop: 4, fontWeight: '700' }]}>
-                      {strategyComparison.avalancheInterestSavingsVsSnowball > 0
-                        ? `Avalanche saves ${formatCurrency(strategyComparison.avalancheInterestSavingsVsSnowball, currencyCode)} more interest${strategyComparison.avalancheMonthsSavedVsSnowball ? ` (${strategyComparison.avalancheMonthsSavedVsSnowball} mo faster)` : ''}.`
-                        : 'Both methods result in the same total interest for your accounts.'}
+              {hasCashOrGoals ? (
+                <View style={styles.assetsStripCard}>
+                  <View style={styles.assetsStripTile}>
+                    <View style={styles.assetsStripHeader}>
+                      <AppIcon name="cash" size={15} color={palette.posInk} />
+                      <Text style={styles.assetsStripLabel}>Cash Accounts</Text>
+                    </View>
+                    <Text style={styles.assetsStripCount}>{`${cashAccounts.length}`}</Text>
+                    <AmountText
+                      value={formatCurrency(totalCashAssets, currencyCode)}
+                      style={[styles.assetsStripAmount, { color: palette.posInk }]}
+                    />
+                  </View>
+                  <View style={styles.assetsStripDivider} />
+                  <View style={styles.assetsStripTile}>
+                    <View style={styles.assetsStripHeader}>
+                      <AppIcon name="flag" size={15} color={palette.brand} />
+                      <Text style={styles.assetsStripLabel}>Goals Saved</Text>
+                    </View>
+                    <Text style={styles.assetsStripCount}>{`${savingsGoals.length}`}</Text>
+                    <AmountText
+                      value={formatCurrency(totalGoalSaved, currencyCode)}
+                      style={[styles.assetsStripAmount, { color: palette.brand }]}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : payoffPlan && strategyComparison ? (
+            <View style={{ gap: 12 }}>
+              <View
+                accessibilityLabel="Payoff Plan Summary"
+                style={[styles.heroLaunchCard, { backgroundColor: palette.hero, borderColor: palette.homeBorder }]}
+              >
+                <HeroGradient home borderRadius={20} />
+                <View style={styles.heroTopRow}>
+                  <View style={[styles.heroPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <AppIcon
+                      name={onboardingData.strategy === 'avalanche' ? 'avalanche' : 'snowball'}
+                      size={13}
+                      color={palette.homeInk}
+                    />
+                    <Text style={[styles.heroPillText, { color: palette.homeInk }]} numberOfLines={1}>
+                      {`${strategyLabel} Plan`}
                     </Text>
+                  </View>
+                  <View style={[styles.heroMonthsBadge, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <Text style={[styles.heroMonthsText, { color: palette.homeInk }]}>
+                      {payoffPlan.monthsToPayoff !== null ? `${payoffPlan.monthsToPayoff} mo` : '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.heroSubLabel, { color: palette.homeSecondary }]}>Debt-Free Date</Text>
+                <Text style={[styles.heroBigDate, { color: palette.homeInk }]} numberOfLines={2}>
+                  {payoffPlan.monthsToPayoff === null
+                    ? payoffPlan.debtFreeDateLabel
+                    : homeDebtFreeEstimateDate(payoffPlan.debtFreeDateLabel)}
+                </Text>
+
+                <View style={styles.heroPillsWrap}>
+                  <View style={[styles.heroStatPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                    <Text style={[styles.heroStatLabel, { color: palette.homeSecondary }]}>Monthly Plan</Text>
+                    <AmountText
+                      value={`${formatCurrency(payoffPlan.monthlyTotalPayment, currencyCode)}/mo`}
+                      style={[styles.heroStatValue, { color: palette.homeInk }]}
+                    />
+                  </View>
+                  {strategyComparison.interestSavedVsMinimums !== null && strategyComparison.interestSavedVsMinimums > 0 ? (
+                    <View style={[styles.heroStatPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                      <Text style={[styles.heroStatLabel, { color: palette.homeSecondary }]}>Interest Saved</Text>
+                      <AmountText
+                        value={formatCurrency(strategyComparison.interestSavedVsMinimums, currencyCode)}
+                        style={[styles.heroStatValue, { color: palette.homeInk }]}
+                      />
+                    </View>
                   ) : null}
+                  {strategyComparison.monthsSavedVsMinimums !== null && strategyComparison.monthsSavedVsMinimums > 0 ? (
+                    <View style={[styles.heroStatPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
+                      <Text style={[styles.heroStatLabel, { color: palette.homeSecondary }]}>Faster Payoff</Text>
+                      <Text style={[styles.heroStatValue, { color: palette.homeInk }]}>
+                        {`${strategyComparison.monthsSavedVsMinimums} mo`}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+
+              {trackingMode === 'all' && hasCashOrGoals ? (
+                <View style={styles.assetsStripCard}>
+                  <View style={styles.assetsStripTile}>
+                    <View style={styles.assetsStripHeader}>
+                      <AppIcon name="cash" size={15} color={palette.posInk} />
+                      <Text style={styles.assetsStripLabel}>{`Cash (${cashAccounts.length})`}</Text>
+                    </View>
+                    <AmountText
+                      value={formatCurrency(totalCashAssets, currencyCode)}
+                      style={[styles.assetsStripAmount, { color: palette.posInk }]}
+                    />
+                  </View>
+                  <View style={styles.assetsStripDivider} />
+                  <View style={styles.assetsStripTile}>
+                    <View style={styles.assetsStripHeader}>
+                      <AppIcon name="flag" size={15} color={palette.brand} />
+                      <Text style={styles.assetsStripLabel}>{`Goals (${savingsGoals.length})`}</Text>
+                    </View>
+                    <AmountText
+                      value={formatCurrency(totalGoalSaved, currencyCode)}
+                      style={[styles.assetsStripAmount, { color: palette.brand }]}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              {payoffPlan.payoffOrder.length > 1 ? (
+                <View style={styles.comparisonContainer}>
+                  <View style={styles.comparisonHeader}>
+                    <Text style={styles.comparisonTitle}>Snowball vs. Avalanche</Text>
+                    {strategyComparison.avalancheInterestSavingsVsSnowball !== null && strategyComparison.avalancheInterestSavingsVsSnowball > 0 ? (
+                      <View style={styles.estimatePill}>
+                        <Text style={styles.estimatePillText}>
+                          {`Avalanche saves ${formatCurrency(strategyComparison.avalancheInterestSavingsVsSnowball, currencyCode)}`}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.comparisonRow}>
+                    {(['snowball', 'avalanche'] as const).map(method => {
+                      const plan = method === 'snowball' ? strategyComparison.snowball : strategyComparison.avalanche;
+                      const isSelected = onboardingData.strategy === method;
+                      return (
+                        <View
+                          key={method}
+                          style={[
+                            styles.comparisonCard,
+                            isSelected && styles.comparisonCardSelected,
+                          ]}
+                        >
+                          <View style={styles.comparisonCardTop}>
+                            <View style={styles.comparisonMethodRow}>
+                              <AppIcon
+                                name={method}
+                                size={15}
+                                color={isSelected ? palette.brand : palette.muted}
+                              />
+                              <Text style={styles.comparisonMethodName}>
+                                {method === 'snowball' ? 'Snowball' : 'Avalanche'}
+                              </Text>
+                            </View>
+                            {isSelected ? (
+                              <View style={styles.comparisonCheckBadge}>
+                                <AppIcon name="check" size={10} color={palette.onBrand} />
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <Text numberOfLines={1} style={styles.comparisonDate}>
+                            {plan.monthsToPayoff === null
+                              ? plan.debtFreeDateLabel
+                              : homeDebtFreeEstimateDate(plan.debtFreeDateLabel)}
+                          </Text>
+                          <Text style={styles.comparisonMonths}>
+                            {plan.monthsToPayoff !== null ? `${plan.monthsToPayoff} mo` : '—'}
+                          </Text>
+                          <View style={styles.comparisonInterestRow}>
+                            <AmountText
+                              value={formatCurrency(plan.totalInterest, currencyCode)}
+                              style={styles.comparisonInterestAmt}
+                            />
+                            <Text style={styles.comparisonInterestLabel}>interest</Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
                 </View>
               ) : null}
             </View>
           ) : null}
 
-          <View style={[styles.calloutTeal, { marginTop: 14 }]}>
-            <Text style={styles.calloutTealText}>
-              Upcoming, past-due, and milestone alerts run locally on this device.
-            </Text>
-          </View>
           {!!localError ? <Text style={styles.errorText} accessibilityRole="alert">{localError}</Text> : null}
         </ScrollView>
         <View style={styles.footer}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Finish setup" disabled={saving} style={[styles.primaryButton, saving && styles.disabledButton]} onPress={completeOnboarding}>
-            {saving ? <ActivityIndicator color={palette.onBrand} /> : <Text style={styles.primaryButtonText}>Finish setup</Text>}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={ctaLabel}
+            disabled={saving}
+            style={[styles.primaryButton, saving && styles.disabledButton]}
+            onPress={completeOnboarding}
+          >
+            {saving ? <ActivityIndicator color={palette.onBrand} /> : <Text style={styles.primaryButtonText}>{ctaLabel}</Text>}
           </Pressable>
         </View>
       </SafeAreaView>
@@ -3192,6 +3634,10 @@ function DebtFreeFlowContent({
       reloading={reloading}
       financeRecordsVerified={financeRecordsVerified}
       reloadFeedback={reloadFeedback}
+      householdMemberCount={householdMemberCount}
+      onAppLockConfigChange={onAppLockConfigChange}
+      pendingAddExpenseNonce={pendingAddExpenseNonce}
+      onConsumePendingAddExpense={onConsumePendingAddExpense}
     />
   );
 }
@@ -3216,7 +3662,9 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
   saving,
   styles,
   mutedColor,
+  brandColor,
   onBrandColor,
+  errorMessage,
   onCancel,
   onSave,
 }: {
@@ -3228,7 +3676,9 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
   saving: boolean;
   styles: ReturnType<typeof createStyles>;
   mutedColor: string;
+  brandColor: string;
   onBrandColor: string;
+  errorMessage?: string;
   onCancel: () => void;
   onSave: (draft: OnboardingDebtDraft) => Promise<void>;
 }) {
@@ -3243,6 +3693,7 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const busy = saving || submitting;
+  const dueDayRequired = debtCategory === 'Mortgage' || debtCategory === 'Auto loan';
 
   const handleSubmit = () => {
     if (busy || submittingRef.current) return;
@@ -3328,9 +3779,12 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
           />
         </View>
         <View style={styles.flex1}>
-          <Text style={styles.fieldLabelSmall}>Due day (1–31, optional)</Text>
+          <Text style={styles.fieldLabelSmall}>
+            {dueDayRequired ? 'Due day (1–31) *' : 'Due day (1–31, optional)'}
+          </Text>
           <TextInput
             accessibilityLabel="Due day of month"
+            accessibilityHint={dueDayRequired ? 'Required' : undefined}
             style={styles.textInputField}
             keyboardType="number-pad"
             value={debtDueDay}
@@ -3373,6 +3827,12 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
         </>
       ) : null}
 
+      {!!errorMessage ? (
+        <Text style={[styles.errorText, { marginTop: 10, marginBottom: 0 }]} accessibilityRole="alert">
+          {errorMessage}
+        </Text>
+      ) : null}
+
       <View style={[styles.choiceGrid2, { marginTop: 14 }]}>
         <Pressable
           accessibilityRole="button"
@@ -3387,13 +3847,13 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
           accessibilityRole="button"
           accessibilityLabel="Save debt account"
           disabled={busy}
-          style={[styles.saveInlineBtn, busy && styles.disabledButton]}
+          style={[styles.saveInlineBtn, { backgroundColor: brandColor }, busy && styles.disabledButton]}
           onPress={handleSubmit}
         >
           {busy ? (
             <ActivityIndicator color={onBrandColor} size="small" />
           ) : (
-            <Text style={styles.saveInlineBtnText}>Save debt</Text>
+            <Text style={[styles.saveInlineBtnText, { color: onBrandColor }]}>Save debt</Text>
           )}
         </Pressable>
       </View>
@@ -3546,6 +4006,7 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
   orbitCenter: {
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 14,
   },
   heroBigText: {
     fontSize: 33,
@@ -3557,6 +4018,7 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
     fontSize: 11,
     color: palette.muted,
     marginTop: 2,
+    textAlign: 'center',
   },
   floatingCard: {
     position: 'absolute',
@@ -3649,6 +4111,7 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
     textAlign: 'center',
     letterSpacing: -0.5,
     marginBottom: 11,
+    alignSelf: 'stretch',
   },
   introTitleCompact: {
     fontSize: 22,
@@ -3659,6 +4122,7 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
     color: palette.muted,
     textAlign: 'center',
     maxWidth: 310,
+    alignSelf: 'stretch',
   },
   // Buttons & Footer
   footer: {
@@ -4038,8 +4502,9 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
     minHeight: 56,
   },
   twoRowCardSelected: {
-    borderColor: palette.border,
-    backgroundColor: palette.surface,
+    borderWidth: 1.5,
+    borderColor: palette.brand,
+    backgroundColor: palette.tint,
   },
   twoRowLeft: {
     flexDirection: 'row',
@@ -4211,6 +4676,306 @@ const createStyles = (palette: AppearancePalette) => StyleSheet.create({
     fontSize: 12,
     color: palette.text,
     lineHeight: 18,
+  },
+  // Visual Strategy Preview (Step 6)
+  visualPreviewCard: {
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 14,
+    padding: 14,
+    marginTop: 16,
+    gap: 12,
+  },
+  visualPreviewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  visualPreviewTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  visualPreviewTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: palette.text,
+  },
+  estimatePill: {
+    backgroundColor: palette.tint,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  estimatePillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: palette.accentInk,
+    letterSpacing: 0.6,
+  },
+  kpiTileRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  kpiTileCardFull: {
+    backgroundColor: palette.raised,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 11,
+    padding: 10,
+    gap: 4,
+  },
+  kpiTargetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  kpiTileCard: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: palette.raised,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 11,
+    padding: 10,
+    gap: 3,
+  },
+  kpiTileLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: palette.muted,
+  },
+  kpiTileTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: palette.text,
+  },
+  kpiTileMainAmount: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  kpiTileSubAmount: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: palette.muted,
+  },
+  kpiTileSubText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: palette.muted,
+  },
+  // Visual Summary Launchpad (Final Step)
+  heroLaunchCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 18,
+    overflow: 'hidden',
+    gap: 8,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  heroPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    flexShrink: 1,
+  },
+  heroPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  heroOverline: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  heroMonthsBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  heroMonthsText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  heroSubLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  heroBigDate: {
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+  },
+  heroBigAmount: {
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: -0.7,
+  },
+  heroPillsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 6,
+  },
+  heroStatPill: {
+    flex: 1,
+    minWidth: '45%',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  heroStatLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  heroStatValue: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  assetsStripCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 14,
+    padding: 13,
+  },
+  assetsStripTile: {
+    flex: 1,
+    gap: 3,
+  },
+  assetsStripHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  assetsStripLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: palette.muted,
+  },
+  assetsStripCount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: palette.text,
+  },
+  assetsStripAmount: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  assetsStripDivider: {
+    width: 1,
+    height: 36,
+    backgroundColor: palette.border,
+    marginHorizontal: 12,
+  },
+  comparisonContainer: {
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 14,
+    padding: 14,
+    gap: 10,
+  },
+  comparisonHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  comparisonTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: palette.text,
+  },
+  comparisonRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  comparisonCard: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: palette.raised,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 12,
+    padding: 11,
+    gap: 4,
+  },
+  comparisonCardSelected: {
+    borderWidth: 1.5,
+    borderColor: palette.brand,
+    backgroundColor: palette.tint,
+  },
+  comparisonCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  comparisonMethodRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  comparisonMethodName: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: palette.text,
+  },
+  comparisonCheckBadge: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: palette.brand,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  comparisonDate: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: palette.text,
+  },
+  comparisonMonths: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: palette.muted,
+  },
+  comparisonInterestRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 4,
+    marginTop: 2,
+  },
+  comparisonInterestAmt: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: palette.text,
+  },
+  comparisonInterestLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: palette.muted,
   },
   // Notifications (Step 5)
   notifyArtWrap: {

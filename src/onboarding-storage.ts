@@ -529,7 +529,10 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(canonical(value));
 }
 
-async function saveHouseholdSettings(data: UserOnboardingData): Promise<number> {
+async function saveHouseholdSettings(data: UserOnboardingData): Promise<{
+  revision: number;
+  archivedPaidOffDebtIds?: string[];
+}> {
   const context = data.householdContext;
   if (!context || context.userId !== data.userId || context.householdId !== data.householdId) {
     throw new OnboardingDataUnavailableError('A current server-verified household context is required to save shared settings.');
@@ -559,7 +562,14 @@ async function saveHouseholdSettings(data: UserOnboardingData): Promise<number> 
   if (!Object.hasOwn(desired, 'archivedPaidOffDebtIds') && Object.hasOwn(before.settings, 'archivedPaidOffDebtIds')) {
     desired.archivedPaidOffDebtIds = before.settings.archivedPaidOffDebtIds;
   }
-  if (canonicalJson(before.settings) === canonicalJson(desired)) return expectedRevision;
+  const preservedArchivedIds = Array.isArray(desired.archivedPaidOffDebtIds)
+    ? (desired.archivedPaidOffDebtIds as string[])
+    : undefined;
+  const finish = (revision: number) => ({
+    revision,
+    ...(preservedArchivedIds !== undefined ? { archivedPaidOffDebtIds: preservedArchivedIds } : {}),
+  });
+  if (canonicalJson(before.settings) === canonicalJson(desired)) return finish(expectedRevision);
 
   const response = await getSupabaseClient().rpc('debtfree_save_household_settings', {
     p_household_id: context.householdId,
@@ -573,14 +583,14 @@ async function saveHouseholdSettings(data: UserOnboardingData): Promise<number> 
     : typeof saved?.revision === 'string' && /^\d+$/.test(saved.revision) ? Number(saved.revision) : NaN;
   if (!response.error && saved?.status === 'saved' && saved.householdId === context.householdId
       && saved.membershipVersion === context.membershipVersion && savedRevision === expectedRevision + 1
-      && canonicalJson(saved.settings) === canonicalJson(desired)) return savedRevision;
+      && canonicalJson(saved.settings) === canonicalJson(desired)) return finish(savedRevision);
   if (saved?.status === 'conflict' || saved?.status === 'membership_version_conflict') throw new FinancialSettingsConflictError();
 
   // If the response was lost, authoritative readback can confirm only the exact
   // next revision and exact payload. Never retry the write with a new revision.
   let after: { revision: number; settings: Record<string, unknown> };
   try { after = await readCurrent(); } catch { throw new FinancialSettingsUncertainError(); }
-  if (after.revision === expectedRevision + 1 && canonicalJson(after.settings) === canonicalJson(desired)) return after.revision;
+  if (after.revision === expectedRevision + 1 && canonicalJson(after.settings) === canonicalJson(desired)) return finish(after.revision);
   if (after.revision !== expectedRevision) throw new FinancialSettingsConflictError();
   throw schemaCompatibilityError(response.error) ?? new FinancialSettingsUncertainError();
 }
@@ -605,10 +615,16 @@ export async function saveUserOnboardingData(data: UserOnboardingData, options?:
     const error = new FinancialSettingsConflictError();
     throw error;
   }
-  const householdRevision = options?.personalOnly ? revisionOf(data) : await saveHouseholdSettings(data);
+  const householdResult = options?.personalOnly
+    ? { revision: revisionOf(data), archivedPaidOffDebtIds: data.archivedPaidOffDebtIds }
+    : await saveHouseholdSettings(data);
+  const householdRevision = householdResult.revision;
+  const syncedData = data.archivedPaidOffDebtIds === undefined && householdResult.archivedPaidOffDebtIds !== undefined
+    ? { ...data, archivedPaidOffDebtIds: householdResult.archivedPaidOffDebtIds }
+    : data;
   try {
   if (!personalChanged) {
-    const confirmed = { ...data, settingsRevision: householdRevision, profileSettingsRevision: confirmedProfile.settingsRevision ?? 0 };
+    const confirmed = { ...syncedData, settingsRevision: householdRevision, profileSettingsRevision: confirmedProfile.settingsRevision ?? 0 };
     try { await cacheHouseholdData(confirmed); } catch { /* optional */ }
     return confirmed;
   }
@@ -649,7 +665,7 @@ export async function saveUserOnboardingData(data: UserOnboardingData, options?:
     }
   }
   const confirmed: UserOnboardingData = {
-    ...data,
+    ...syncedData,
     settingsRevision: householdRevision,
     profileSettingsRevision: profileRevision,
     updatedAt: stamped.updatedAt as string,
@@ -657,7 +673,7 @@ export async function saveUserOnboardingData(data: UserOnboardingData, options?:
   try { await cacheHouseholdData(confirmed); } catch { /* optional */ }
   return confirmed;
   } catch (error) {
-    if (error && typeof error === 'object') Object.assign(error, { reconciledData: reconcileConfirmedPersonalSettings(data, confirmedProfile, householdRevision) });
+    if (error && typeof error === 'object') Object.assign(error, { reconciledData: reconcileConfirmedPersonalSettings(syncedData, confirmedProfile, householdRevision) });
     throw error;
   }
 }
@@ -676,8 +692,14 @@ export async function saveUserOnboardingSettingsPatch(
     const candidate = { ...base, ...patch };
     await assertStoredCurrencyUnchanged(candidate);
     validateStoredAmounts(candidate);
-    const settingsRevision = await saveHouseholdSettings(candidate);
-    const confirmed = { ...candidate, settingsRevision };
+    const { revision: settingsRevision, archivedPaidOffDebtIds } = await saveHouseholdSettings(candidate);
+    const confirmed = {
+      ...candidate,
+      ...(candidate.archivedPaidOffDebtIds === undefined && archivedPaidOffDebtIds !== undefined
+        ? { archivedPaidOffDebtIds }
+        : {}),
+      settingsRevision,
+    };
     try { await cacheHouseholdData(confirmed); } catch { /* optional */ }
     return confirmed;
   };

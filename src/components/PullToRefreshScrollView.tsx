@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -54,6 +54,7 @@ export function PullToRefreshScrollView({
   scrollViewRef,
   contentContainerStyle,
   showsVerticalScrollIndicator = true,
+  scrollEnabled = true,
   keyboardShouldPersistTaps = 'handled',
   scrollEventThrottle = 16,
   onTouchStart,
@@ -69,9 +70,10 @@ export function PullToRefreshScrollView({
   children: ReactNode;
   refreshing: boolean;
   onRefresh?: () => Promise<void> | void;
-  scrollViewRef?: RefObject<ComponentRef<typeof NativeScrollView> | null>;
+  scrollViewRef?: Ref<ComponentRef<typeof NativeScrollView>>;
   contentContainerStyle?: StyleProp<ViewStyle>;
   showsVerticalScrollIndicator?: boolean;
+  scrollEnabled?: boolean;
   keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
   scrollEventThrottle?: number;
   onTouchStart?: (e: GestureResponderEvent) => void;
@@ -423,6 +425,7 @@ export function PullToRefreshScrollView({
           nestedScrollEnabled
           refreshControl={Platform.OS === 'ios' && onRefresh ? <RefreshControl refreshing={refreshing} onRefresh={() => { void Promise.resolve().then(onRefresh).catch(() => {}); }} /> : undefined}
           contentContainerStyle={contentContainerStyle}
+          scrollEnabled={scrollEnabled}
           showsVerticalScrollIndicator={showsVerticalScrollIndicator}
           keyboardShouldPersistTaps={keyboardShouldPersistTaps}
           scrollEventThrottle={scrollEventThrottle}
@@ -450,7 +453,7 @@ export function PullToRefreshScrollView({
     return (
       <NativePullDownView
         style={{ flex: 1, overflow: 'hidden' }}
-        pullEnabled={!refreshing}
+        pullEnabled={!refreshing && scrollEnabled}
         refreshing={refreshing}
         onPullMove={event => {
           handlePullMove(event.nativeEvent.dy);

@@ -14,6 +14,7 @@ All agents (Gemini, Codex, Claude, and delegated subagents) operating in this re
 - **Authorized:** Local UI/code work, sandbox Supabase **`bitepxsdujceoszbldhd`**, and local APK install on emulator `DebtFree_Pixel_API_36`.
 - **Strict Hold (Never Without Explicit Owner Authorization):** Production deployment, production DB/schema changes, live financial record mutations, APK store upload, and email delivery. Always verify live CLI/DB state before claiming something is missing.
 - **UI & Calculation Specs:** Before UI or math work, read [references/UI_PREFERENCES.md](./references/UI_PREFERENCES.md) (supersedes older screenshots/reports), [references/PROTOTYPE_CALCULATIONS.md](./references/PROTOTYPE_CALCULATIONS.md), and [APP_PLAN.md](./APP_PLAN.md). Historical UI directives live in `DECISIONS.md`.
+- **Zero-Slop / Self-Evident UI:** Keep every screen, card, and modal visually calm, clean, and self-explanatory through hierarchy, spacing, numbers, and state—never explanatory sentences, helper subtitles, or instructional banners inside the UI. Use short labels, exact numbers, and compact tags (`<= 2–4` words) only, and auto-hide empty cards instead of showing filler copy. **If a feature needs a written explanation inside the UI to be understood, simplify the design or do not build it.**
 
 ## Mandatory Regression Guardrails (`T-321..T-327`)
 
@@ -22,6 +23,14 @@ All agents (Gemini, Codex, Claude, and delegated subagents) operating in this re
 3. **UI render isolation & pull-to-refresh:** Keep `AppearanceContext` memoized + style-ID caching in `src/components/NativeAppearance.tsx`, stabilized `HomeScreen` → `FiveTabShell` props, split `TabShellContext` hooks, `useMemo` in `BudgetScreen`/`ProgressScreen`/`DebtScreen`, and `PullToRefreshScrollView` `'settling'` / timeout guards.
 4. **Bills & payment labels:** Prompt before setting `cycleDueDayOverrides[month] = null` and restore suppressed cycles on revert; reserve `"Auto-Bill"` strictly for `Auto-recorded recurring bill...` rows (`"Bill Payment"` for confirmed payments); exclude foreign `[bill:...]` tags in payment matching.
 5. **Standalone APK validation:** Validate phone APKs with `scripts/android_apk_delivery.py` (embedded bundle, `debuggable: false`, matching V2 signer, subpath Montserrat weights only).
+
+## Required Evidence for Audits and Bug Fixes
+
+- **Turn the report into a check.** Cover every reported symptom and identify the related scenarios in scope. Record the affected build, platform, relevant starting state, steps, expected behavior, and observed behavior. Derive the expected result from the applicable product spec or owner decision. Start with the information available and gather missing context from evidence.
+- **Capture the failure before changing code.** Use the normal entry point on the affected build or a focused failing test that exercises the reported behavior. For an intermittent issue, try the relevant timing or starting states and record the attempts. Mark the original scenario `UNVERIFIED` if reproduction remains inconclusive.
+- **Replay the original scenario after the fix.** Repeat it at the layer where the user saw the problem. Record the verification build and the observed result. Use a device for native interaction or rendering and the authorized sandbox for real saves, sync, or household access. Check other affected screens or entry points that share the changed behavior, including relaunch or retry when persistence is involved.
+- **Keep a repeatable regression check.** Extend the smallest relevant automated test when it can reproduce the failure. When the case depends on device or sandbox behavior, save the setup, steps, and expected result in the bug record or handoff. Log newly found defects separately with their own evidence.
+- **Report each result.** Label each scenario `PASS`, `FAIL`, or `UNVERIFIED` and give the test command or device steps, outcome, and any blocker. Identify source-inspection findings as such. Close a bug as verified fixed only when the original failure is confirmed and the same scenario passes at the affected layer.
 
 ## Visual Identification & Scope Rules (All Agents)
 
@@ -33,15 +42,21 @@ All agents (Gemini, Codex, Claude, and delegated subagents) operating in this re
 
 ## Manager & Worker Model Routing
 
-- **Manager Default:** `Gemini 4 Hydrogen` (`antigravity` / `gemini-4-hydrogen`, `thinking_level: "medium"` or `"high"`; reserve `"xhigh"` for hard architecture/debugging). Backup: `GPT-6 Luna (Max)`.
-- **Disallowed Unless Owner Explicitly Requests:** `GPT-6.1 Sol` (`gpt-6.1-sol`) and `GPT-6.2 Sol` (`gpt-6.2-sol`).
+- **Manager Default:** `Gemini 4 Neon` (`antigravity`, `thinking_level: "medium"`). Use `GPT-6.2 Sol` (`codex` / `gpt-6.2-sol`, `reasoningEffort: "medium"`) as backup.
+- **Owner Approval Required:** Use `GPT-6.1 Sol` only on explicit request. Use `GPT-6.2 Sol` for assignments outside the manager backup role only on explicit request.
 
 | Tier / Role | Provider | Model | Default Options |
 | :--- | :--- | :--- | :--- |
 | **Scout (Read-Only)** | `codex` (primary) / `antigravity` | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "medium"` / `thinking_level: "medium"` |
-| **Easy Worker** | `codex` / `antigravity` | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "medium"` (or `"max"`) / `thinking_level: "medium"` |
-| **Medium Worker** | `codex` | `gpt-6.1-terra` | `reasoningEffort: "medium"` or `"high"` |
-| **Hard Worker** | `antigravity` | `gemini-4-hydrogen` | `thinking_level: "high"` (or `"xhigh"` if needed) |
+| **Focused Worker** | `codex` (primary) / `antigravity` (fallback) | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "max"` / `thinking_level: "high"` |
+| **Cross-Component Worker** | `codex` | `gpt-6.1-terra` | `reasoningEffort: "high"` |
+| **Complex Debugging Worker** | `antigravity` | `gemini-4-hydrogen` | `thinking_level: "high"` |
+
+### Routing for Audits and Bug Fixes
+
+- **Manager owns intent and sign-off.** Match the scope to the owner's latest request. Answer guidance questions directly and make changes when the request calls for them. Resolve routine details from the report, product specs, and existing behavior. Ask the owner when a missing product decision or access prevents progress. The manager sets the expected result, decides what evidence is sufficient under [the audit rules](#required-evidence-for-audits-and-bug-fixes), and verifies the result before closing the case.
+- **Route work by scope.** Use the Scout tier for required read-only scouting. When a focused reproduction, fix, or verification needs delegation, assign one Focused Worker. Use the Cross-Component Worker for a demonstrated cross-component issue or the Complex Debugging Worker for complex debugging. The manager records the reason before escalating.
+- **Keep verification focused.** Give each worker the reported symptom, exact scope, expected result, and minimum checks needed to prove it. Reuse the worker's evidence and have the manager check it directly. Run follow-up checks where the evidence shows a gap.
 
 - **Manager Responsibilities:** Keep [TRACKER.md](./TRACKER.md) **under 100 lines** (archive completed milestones to `C:\Development\AI-Infrastructure\memory\debtfree-native\`; design coupled client/SQL contracts together); before delegating, log Task ID (`T-XXX`), target files, acceptance criteria, and explicit "What NOT to do" boundaries; review & close out when Workers finish.
 - **Worker Responsibilities:** Follow your assigned Task ID in `TRACKER.md` and Manager prompt strictly; do not spawn subagents unless instructed; update `TRACKER.md` (`DONE` + summary + modified files, or `BLOCKED` + exact reason) and stop immediately.

@@ -28,6 +28,7 @@ export type FlowStage =
   | 'onboard_2'
   | 'onboard_3'
   | 'onboard_4'
+  | 'onboard_assets'
   | 'onboard_5'
   | 'home';
 
@@ -355,15 +356,16 @@ export function resolveAuthenticatedStage(data: UserOnboardingData): FlowStage {
   const context = data.householdContext;
   if (data.signupCompleted && context?.userId === data.userId && context.householdId === data.householdId
       && (context.role === 'member' || context.role === 'viewer')) return 'home';
-  // Existing onboarding records may still point at the retired Premium / Bank Sync choice screen.
+  // Existing onboarding records may still point at retired steps.
+  if (data.currentStage === 'signup_3') return 'signup_4';
   if (data.currentStage === 'onboard_2') return 'onboard_3';
   const validStages: FlowStage[] = [
     'signup_2',
-    'signup_3',
     'signup_4',
     'onboard_1',
     'onboard_3',
     'onboard_4',
+    'onboard_assets',
     'onboard_5',
   ];
   if (validStages.includes(data.currentStage)) {

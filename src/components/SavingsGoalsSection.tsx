@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import * as Crypto from 'expo-crypto';
 import { Switch, TextInput } from 'react-native';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
@@ -44,6 +44,8 @@ const GOAL_CATEGORY_OPTIONS: readonly DropdownOption<SavingsGoalCategory>[] = SA
 }));
 
 export type SavingsGoalsSectionProps = {
+  modalsOnly?: boolean;
+  openAddGoalTrigger?: number;
   savingsGoals: SavingsGoal[];
   cashAccounts: CashAccount[];
   currencyCode: string;
@@ -56,6 +58,8 @@ export type SavingsGoalsSectionProps = {
 };
 
 export const SavingsGoalsSection = memo(function SavingsGoalsSection({
+  modalsOnly = false,
+  openAddGoalTrigger = 0,
   savingsGoals,
   cashAccounts,
   currencyCode,
@@ -135,6 +139,8 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
     setEditorError('');
     setEditorVisible(true);
   };
+
+  useEffect(() => { if (openAddGoalTrigger > 0) openAddGoal(); }, [openAddGoalTrigger]);
 
   const openEditGoal = (goal: SavingsGoal) => {
     setEditingGoal(goal);
@@ -277,11 +283,12 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
   };
 
   return (
-    <Card style={{ padding: 16, marginTop: 10, borderRadius: 20, gap: 12, borderColor: palette.cardBorder }}>
+    <>
+    {!modalsOnly && <Card style={{ padding: 16, marginTop: 10, borderRadius: 20, gap: 12, borderColor: palette.cardBorder }}>
       <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-            <Text style={ui.heading}>Savings Goals & Sinking Funds</Text>
+            <Text style={ui.heading}>Savings Goals</Text>
             <InfoButton
               label="Savings Goals & Safe to Spend"
               detail="Active goals' Monthly Contribution Targets reserve money inside Safe to Spend without counting goal transfers as spending expenses.\n\nContributing or withdrawing updates the goal balance (and the linked cash account if selected) atomically."
@@ -293,27 +300,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
               : 'Plan Emergency Fund, Travel, Maintenance & sinking funds'}
           </Text>
         </View>
-        {canEdit ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Add savings goal"
-            onPress={openAddGoal}
-            style={{
-              minHeight: 34,
-              paddingHorizontal: 12,
-              borderRadius: 999,
-              backgroundColor: palette.tint,
-              borderWidth: 1,
-              borderColor: palette.brand,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
-            <AppIcon name="plus" size={13} color={palette.brand} />
-            <Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>Add goal</Text>
-          </Pressable>
-        ) : null}
+
       </View>
 
       {savingsGoals.length === 0 ? (
@@ -352,7 +339,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
                       <Text numberOfLines={1} style={[ui.heading, { fontSize: 15.5, flexShrink: 1 }]}>
                         {goal.name}
                       </Text>
-                      <View
+                      {goal.name.trim().toLowerCase() !== SAVINGS_GOAL_CATEGORY_LABELS[goal.category].toLowerCase() ? <View
                         style={{
                           paddingHorizontal: 7,
                           paddingVertical: 1.5,
@@ -365,12 +352,12 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
                         <Text style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>
                           {SAVINGS_GOAL_CATEGORY_LABELS[goal.category]}
                         </Text>
-                      </View>
+                      </View> : null}
                       {!goal.active ? (
                         <Text style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>Paused</Text>
                       ) : null}
                     </View>
-                    <Text numberOfLines={1} style={ui.small}>
+                    <Text style={ui.small}>
                       {statusText}
                       {goal.targetDate ? ` · Target ${formatShortDate(goal.targetDate)}` : ''}
                       {linkedAccount ? ` · ${linkedAccount.name}` : ''}
@@ -441,6 +428,8 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
           })}
         </View>
       )}
+
+    </Card>}
 
       {/* Add / Edit Goal Modal */}
       <SheetModal visible={editorVisible} onClose={() => setEditorVisible(false)} contentSized>
@@ -660,6 +649,6 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
         onCancel={() => setConfirmDeleteGoal(null)}
         onConfirm={() => void handleConfirmDelete()}
       />
-    </Card>
+    </>
   );
 });

@@ -78,9 +78,109 @@ export function selectDebtPlanCommitment<T extends { category: string; balance: 
   const accounts = debts.filter(
     debt => debt.balance > 0 && debt.category !== 'Mortgage' && debt.category !== 'Auto loan',
   );
+  if (accounts.length === 0) return { accounts, cards: accounts, extra: 0, total: 0 };
   const extraMoney = moneyFromMajor(extraMonthlyPayment, currency);
   const total = accounts.reduce((sum, debt) => addMoney(sum, moneyFromMajor(debt.minimumPayment, currency)), extraMoney);
   return { accounts, cards: accounts, extra: moneyToMajor(extraMoney), total: moneyToMajor(total) };
+}
+
+/**
+ * Actual extra paid above minimum payments in a specific month for credit cards
+ * (including cards paid off during that month).
+ */
+export function calculateActualExtraCardPaymentsForMonth(params: {
+  month: string;
+  debts: readonly { id: string; category: string; minimumPayment: number }[];
+  transactions: readonly LedgerTransaction[];
+  currencyCode?: string;
+}): number {
+  const currency = params.currencyCode ?? params.transactions[0]?.amount.currency ?? 'USD';
+  getCurrency(currency);
+  const eligibleDebts = new Map<string, { minimumPayment: number }>();
+  for (const debt of params.debts) {
+    if (debt.category !== 'Credit card') continue;
+    eligibleDebts.set(debt.id, debt);
+  }
+  const paidMinorByDebtId = new Map<string, number>();
+  for (const tx of params.transactions) {
+    if (tx.category !== 'payment' || tx.deletedAt != null || tx.isPending) continue;
+    const cycleMonth = (tx.appliesToDate ?? tx.date).slice(0, 7);
+    if (cycleMonth !== params.month || !tx.accountId) continue;
+    if (!eligibleDebts.has(tx.accountId)) continue;
+    if (tx.amount.currency !== currency) continue;
+    paidMinorByDebtId.set(tx.accountId, (paidMinorByDebtId.get(tx.accountId) ?? 0) + tx.amount.minorUnits);
+  }
+  let extraMinor = 0;
+  for (const [debtId, paidMinor] of paidMinorByDebtId.entries()) {
+    const debt = eligibleDebts.get(debtId);
+    if (!debt) continue;
+    const minMinor = moneyFromMajor(Math.max(0, debt.minimumPayment), currency).minorUnits;
+    if (paidMinor > minMinor) extraMinor += paidMinor - minMinor;
+  }
+  return moneyToMajor(makeMoney(currency, extraMinor));
+}
+
+export type ExpenseDebtAccountPayment = Readonly<{
+  accountId: string;
+  name: string;
+  category: string;
+  minimumPayment: number;
+  paidAmount: number;
+  extraAmount: number;
+  transactions: readonly LedgerTransaction[];
+}>;
+
+export type ExpenseDebtPaymentsBreakdown = Readonly<{
+  accounts: readonly ExpenseDebtAccountPayment[];
+  actualExtra: number;
+}>;
+
+/** Groups confirmed monthly debt payments per account and totals credit-card extra above minimums. */
+export function summarizeExpenseDebtPayments(params: {
+  transactions: readonly LedgerTransaction[];
+  debts: readonly { id: string; name?: string; category: string; minimumPayment: number }[];
+  currencyCode?: string;
+}): ExpenseDebtPaymentsBreakdown {
+  const currency = params.currencyCode ?? params.transactions[0]?.amount.currency ?? 'USD';
+  getCurrency(currency);
+  const debtById = new Map(params.debts.map(debt => [debt.id, debt]));
+  const grouped = new Map<string, { paidMinor: number; transactions: LedgerTransaction[] }>();
+  for (const tx of params.transactions) {
+    if (tx.category !== 'payment' || tx.deletedAt !== null || tx.isPending) continue;
+    if (tx.amount.currency !== currency || tx.amount.minorUnits <= 0) continue;
+    const key = tx.accountId ?? '__unknown__';
+    const entry = grouped.get(key) ?? { paidMinor: 0, transactions: [] };
+    entry.paidMinor += tx.amount.minorUnits;
+    entry.transactions.push(tx);
+    grouped.set(key, entry);
+  }
+  let actualExtraMinor = 0;
+  const accounts: ExpenseDebtAccountPayment[] = [];
+  for (const [accountId, entry] of grouped.entries()) {
+    const debt = debtById.get(accountId);
+    const isCard = debt?.category === 'Credit card';
+    const minimumPayment = debt ? Math.max(0, debt.minimumPayment) : 0;
+    const minMinor = moneyFromMajor(minimumPayment, currency).minorUnits;
+    const extraMinor = isCard && entry.paidMinor > minMinor ? entry.paidMinor - minMinor : 0;
+    actualExtraMinor += extraMinor;
+    const sortedTxs = [...entry.transactions].sort(
+      (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
+    );
+    accounts.push({
+      accountId,
+      name: debt?.name?.trim() || 'Account',
+      category: debt?.category ?? 'Credit card',
+      minimumPayment,
+      paidAmount: moneyToMajor(makeMoney(currency, entry.paidMinor)),
+      extraAmount: moneyToMajor(makeMoney(currency, extraMinor)),
+      transactions: sortedTxs,
+    });
+  }
+  accounts.sort((a, b) => b.paidAmount - a.paidAmount || a.name.localeCompare(b.name));
+  return {
+    accounts,
+    actualExtra: moneyToMajor(makeMoney(currency, actualExtraMinor)),
+  };
 }
 
 /** Render only categories that have source records; a real zero-dollar bill still counts as present. */
@@ -239,7 +339,7 @@ export function calculateCategoryBreakdown(params: {
   const income = roundedAmount(monthlyIncome, currency);
   const debt = roundedAmount(Math.max(0, monthlyDebtPlanPayment - (params.pairedDebtMinimums ?? 0)), currency);
   return [
-    { categoryKey: 'debt', label: 'Payoff Budget', amount: debt, percentOfIncome: percentage(debt, income), count: params.debtAccountCount ?? 1 },
+    { categoryKey: 'debt', label: 'Card Payments', amount: debt, percentOfIncome: percentage(debt, income), count: params.debtAccountCount ?? 1 },
     ...Object.entries(categoryTotals).map(([key, data]) => {
       const amount = moneyToMajor(data.total);
       return { categoryKey: key, label: data.label, amount, percentOfIncome: percentage(amount, income), count: data.count };
@@ -294,6 +394,7 @@ export type MonthlyExpenseSummary = Readonly<{
   categories: readonly ExpenseCategoryBreakdown[];
   transactions: readonly LedgerTransaction[];
   paidEarlyForMonth: readonly PaidEarlyExpenseEntry[];
+  paidEarlyOutflow: number;
 }>;
 
 type ExpenseEntryKind = 'payment' | 'bill' | 'charge';
@@ -317,6 +418,7 @@ export function summarizeMonthlyExpenses(params: {
   month: string;
   currencyCode: string;
   transactions: readonly LedgerTransaction[];
+  bucketByCycleMonth?: boolean;
   debts?: readonly ExpenseDebtInput[];
   recurringBills?: readonly RecurringBill[];
   loanBillPairingByDebtId?: LoanBillPairingMap;
@@ -407,9 +509,9 @@ export function summarizeMonthlyExpenses(params: {
   };
 
   const eligibleTransactions = transactions.filter(
-    tx => isEligibleExpenseTx(tx) && tx.date.slice(0, 7) === month,
+    tx => isEligibleExpenseTx(tx) && (params.bucketByCycleMonth ? (tx.appliesToDate ?? tx.date) : tx.date).slice(0, 7) === month,
   );
-  const paidEarlyCandidates = transactions.filter(
+  const paidEarlyCandidates = params.bucketByCycleMonth ? [] : transactions.filter(
     tx =>
       isEligibleExpenseTx(tx) &&
       tx.appliesToDate != null &&
@@ -450,7 +552,7 @@ export function summarizeMonthlyExpenses(params: {
         } else if (debt?.category === 'Auto loan') {
           onClassified('custom:transportation', 'Auto', 'payment', tx);
         } else {
-          onClassified('debt', 'Debts', 'payment', tx);
+          onClassified('debt', 'Card Payments', 'payment', tx);
         }
         continue;
       }
@@ -648,6 +750,9 @@ export function summarizeMonthlyExpenses(params: {
     categories,
     transactions: sortedIncluded,
     paidEarlyForMonth,
+    paidEarlyOutflow: params.bucketByCycleMonth
+      ? moneyToMajor(makeMoney(currencyCode, transactions.filter(tx => isEligibleExpenseTx(tx) && tx.date.slice(0, 7) === month && tx.appliesToDate != null && tx.appliesToDate.slice(0, 7) > month).reduce((sum, tx) => sum + tx.amount.minorUnits, 0)))
+      : moneyToMajor(makeMoney(currencyCode, paidEarlyForMonth.reduce((sum, entry) => sum + entry.tx.amount.minorUnits, 0))),
   };
 }
 
@@ -882,6 +987,22 @@ export type SafeToSpendSummary = Readonly<{
   safeToSpend: number;
   status: 'surplus' | 'tight' | 'deficit';
 }>;
+
+export function resolveSafeToSpendDisplay(summary: SafeToSpendSummary, incomeConfigured: boolean, currencyCode: string): {
+  safeToSpend: number; netSigned: number; shortfallAmount: number;
+  status: 'surplus' | 'tight' | 'shortfall' | 'unavailable'; bufferPercent: number | null;
+} {
+  if (!incomeConfigured) return { safeToSpend: 0, netSigned: 0, shortfallAmount: 0, status: 'unavailable', bufferPercent: null };
+  const income = moneyFromMajor(summary.income, currencyCode).minorUnits;
+  const net = income - [summary.billsAndDebt, summary.incrementalCaps, summary.goalContributions, summary.capOverage]
+    .reduce((sum, amount) => sum + moneyFromMajor(amount, currencyCode).minorUnits, 0);
+  const major = (minor: number) => moneyToMajor(makeMoney(currencyCode, minor));
+  return {
+    safeToSpend: major(Math.max(0, net)), netSigned: major(net), shortfallAmount: major(Math.max(0, -net)),
+    status: income === 0 ? (net === 0 ? 'tight' : 'shortfall') : net > 0 ? 'surplus' : net === 0 ? 'tight' : 'shortfall',
+    bufferPercent: income > 0 ? (net > 0 ? Math.round(net / income * 100) : 0) : null,
+  };
+}
 
 /**
  * Planned Safe to Spend = Income - Bills & Debt - Incremental Spending Caps - Goal Contributions (- cap overage).

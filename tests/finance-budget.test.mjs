@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateMonthlyCashflow, calculateCategoryBreakdown, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeMonthlyExpenses, selectCardDebtCommitment, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
+import { calculateActualExtraCardPaymentsForMonth, calculateMonthlyCashflow, calculateCategoryBreakdown, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeExpenseDebtPayments, summarizeMonthlyExpenses, selectCardDebtCommitment, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
 import { makeMoney } from '../src/finance/money.ts';
 
 test('T-090: Budget uses entered card minimums plus extra, excludes loan projections and counts Auto once', () => {
@@ -636,4 +636,81 @@ test('T-345: summarizeMonthlyExpenses keeps cash-basis totals unchanged and surf
       { categoryKey: 'utilities', label: 'Utilities', id: 'bill:bill-util:2026-12-03' },
     ],
   );
+});
+
+test('T-405: calculateActualExtraCardPaymentsForMonth counts confirmed excess payments for credit cards only', () => {
+  const debts = [
+    { id: 'cc-paid', category: 'Credit card', minimumPayment: 100 },
+    { id: 'cc-min', category: 'Credit card', minimumPayment: 173.6 },
+    { id: 'cc-closed', category: 'Credit card', minimumPayment: 40 },
+    { id: 'mtg-1', category: 'Mortgage', minimumPayment: 1850 },
+    { id: 'auto-1', category: 'Auto loan', minimumPayment: 460 },
+    { id: 'pl-1', category: 'Personal loan', minimumPayment: 120 },
+  ];
+  const base = { payee: 'Pay', memo: '', source: 'manual', reconciled: false, createdAt: '2026-11-10T00:00:00Z', deletedAt: null, isPending: false };
+  const transactions = [
+    // Two confirmed Nov payments on cc-paid: $250 + $150 = $400 => $300 extra above $100 min
+    { ...base, id: 'p1', accountId: 'cc-paid', date: '2026-11-05', amount: makeMoney('USD', 25000), category: 'payment' },
+    { ...base, id: 'p2', accountId: 'cc-paid', date: '2026-11-18', amount: makeMoney('USD', 15000), category: 'payment' },
+    // Minimum-only payment on cc-min => $0 extra
+    { ...base, id: 'p3', accountId: 'cc-min', date: '2026-11-12', amount: makeMoney('USD', 17360), category: 'payment' },
+    // Paid-off card in Nov: $206.97 vs $40 min => $166.97 extra
+    { ...base, id: 'p4', accountId: 'cc-closed', date: '2026-11-20', amount: makeMoney('USD', 20697), category: 'payment' },
+    // Non-card excess payments (Mortgage, Auto loan, Personal loan) must NOT be counted
+    { ...base, id: 'p-mtg', accountId: 'mtg-1', date: '2026-11-01', amount: makeMoney('USD', 250000), category: 'payment' },
+    { ...base, id: 'p-auto', accountId: 'auto-1', date: '2026-11-02', amount: makeMoney('USD', 70000), category: 'payment' },
+    { ...base, id: 'p-pl', accountId: 'pl-1', date: '2026-11-03', amount: makeMoney('USD', 50000), category: 'payment' },
+    // Pending, deleted, purchase, or other-month rows must NOT be counted
+    { ...base, id: 'p-pend', accountId: 'cc-min', date: '2026-11-22', amount: makeMoney('USD', 50000), category: 'payment', isPending: true },
+    { ...base, id: 'p-del', accountId: 'cc-min', date: '2026-11-22', amount: makeMoney('USD', 50000), category: 'payment', deletedAt: '2026-11-23T00:00:00Z' },
+    { ...base, id: 'c-1', accountId: 'cc-min', date: '2026-11-22', amount: makeMoney('USD', 50000), category: 'purchase' },
+    { ...base, id: 'p-oct', accountId: 'cc-min', date: '2026-10-22', amount: makeMoney('USD', 50000), category: 'payment' },
+    // Cross-month appliesToDate assigns payment to its target cycle month, not cash date month
+    { ...base, id: 'p-for-oct', accountId: 'cc-min', date: '2026-11-03', appliesToDate: '2026-10-27', amount: makeMoney('USD', 40000), category: 'payment' },
+    { ...base, id: 'p-for-nov', accountId: 'cc-min', date: '2026-10-31', appliesToDate: '2026-11-01', amount: makeMoney('USD', 30000), category: 'payment' },
+  ];
+
+  const actualExtra = calculateActualExtraCardPaymentsForMonth({
+    month: '2026-11',
+    debts,
+    transactions,
+    currencyCode: 'USD',
+  });
+  // cc-paid: 300, cc-closed: 166.97, cc-min: 173.60 (Nov) + 300 (Oct 31 For Nov 1) = 473.60 => 300.00 extra
+  // p-for-oct (Nov 3 For Oct 27) stays out of Nov and belongs to Oct
+  assert.equal(actualExtra, 766.97); // 300.00 + 166.97 + 300.00
+});
+
+test('T-407: summarizeExpenseDebtPayments groups card payments per card and totals card-only actual extra', () => {
+  const debts = [
+    { id: 'cc-discover', name: 'Discover', category: 'Credit card', minimumPayment: 85 },
+    { id: 'cc-wf', name: 'Wells Fargo', category: 'Credit card', minimumPayment: 200 },
+    { id: 'pl-1', name: 'Personal Loan', category: 'Personal loan', minimumPayment: 120 },
+  ];
+  const base = { payee: 'Payment', memo: '', source: 'manual', reconciled: false, createdAt: '2026-11-10T00:00:00Z', deletedAt: null, isPending: false };
+  const transactions = [
+    { ...base, id: 't1', accountId: 'cc-discover', date: '2026-11-05', amount: makeMoney('USD', 200000), category: 'payment' },
+    { ...base, id: 't2', accountId: 'cc-discover', date: '2026-11-18', amount: makeMoney('USD', 110364), category: 'payment' },
+    { ...base, id: 't3', accountId: 'cc-wf', date: '2026-11-12', amount: makeMoney('USD', 20000), category: 'payment' },
+    { ...base, id: 't4', accountId: 'pl-1', date: '2026-11-15', amount: makeMoney('USD', 50000), category: 'payment' },
+    { ...base, id: 't-del', accountId: 'cc-wf', date: '2026-11-20', amount: makeMoney('USD', 90000), category: 'payment', deletedAt: '2026-11-21T00:00:00Z' },
+  ];
+  const breakdown = summarizeExpenseDebtPayments({ transactions, debts, currencyCode: 'USD' });
+  assert.equal(breakdown.actualExtra, 3018.64);
+  assert.deepEqual(
+    breakdown.accounts.map(a => ({ id: a.accountId, paid: a.paidAmount, extra: a.extraAmount, count: a.transactions.length })),
+    [
+      { id: 'cc-discover', paid: 3103.64, extra: 3018.64, count: 2 },
+      { id: 'pl-1', paid: 500, extra: 0, count: 1 },
+      { id: 'cc-wf', paid: 200, extra: 0, count: 1 },
+    ],
+  );
+  const summary = summarizeMonthlyExpenses({
+    month: '2026-11',
+    currencyCode: 'USD',
+    transactions,
+    debts: debts.map(d => ({ ...d, balance: d.id === 'cc-discover' ? 0 : 1000, dueDay: 15 })),
+    recurringBills: [],
+  });
+  assert.equal(summary.categories.find(c => c.categoryKey === 'debt')?.label, 'Card Payments');
 });

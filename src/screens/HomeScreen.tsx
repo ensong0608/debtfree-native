@@ -12,20 +12,25 @@ import {
 import { Pressable, ScrollView, Text, TextInput, View, useNativeAppearance } from '../components/NativeAppearance';
 import Svg, { Path } from 'react-native-svg';
 import * as ExpoCrypto from 'expo-crypto';
+import * as SecureStore from 'expo-secure-store';
 import type { Session } from '@supabase/supabase-js';
 import { AppIcon, type NavigationTabIconName } from '../components/AppIcon';
 import { AccountMark } from '../components/AccountMark';
 import { AmountText } from '../components/AmountText';
+import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
+import { scopedCardLayoutOwnerKey } from '../components/card-layout';
 import { HeroGradient } from '../components/HeroGradient';
 import { payActionColors } from '../components/appearance-theme';
 import { PullToRefreshScrollView } from '../components/PullToRefreshScrollView';
 import { type DropdownOption } from '../components/SelectDropdown';
 import {
+  Bar,
   Card,
   SnapshotCard,
   ui,
 } from '../components/FinancialScreen';
 import { FiveTabShell, HomePaneVisibilityContext } from '../FiveTabShell';
+import { useTabScrollReset } from '../components/TabShellContext';
 import { DebtScreen } from './DebtScreen';
 import { TransactionsScreen } from './TransactionsScreen';
 import { BudgetScreen } from './BudgetScreen';
@@ -73,9 +78,30 @@ import {
 import { type LedgerTransaction, type ReconciliationAnchor, classifyCategoryDirection, isPaidOffAccountArchived } from '../finance/ledger';
 import { transactionHasBillId } from '../finance/bill-identity';
 import { type RecurringBill } from '../finance/recurring-bills';
-import { calculateBillMonthlyReserve, calculateMonthlyCashflow, calculateMonthlyCategoryRollovers, calculateSafeExtraToday, summarizeMonthlyExpenses, summarizeSinglePurchases } from '../finance/budget';
-import { SAVINGS_GOAL_CATEGORY_LABELS, calculateEmergencyFundRunway, calculateGoalProjection, calculateNetWorth, type CashAccount, type SavingsGoal } from '../finance/cash-accounts';
+import {
+  calculateBillMonthlyReserve,
+  calculateCategoryBreakdown,
+  calculateMonthlyCashflow,
+  calculateMonthlyCategoryRollovers,
+  calculateSafeExtraToday,
+  calculateSafeToSpendSummary,
+  resolveSafeToSpendDisplay,
+  selectDebtPlanCommitment,
+  summarizeMonthlyExpenses,
+  summarizeSinglePurchases,
+} from '../finance/budget';
+import {
+  calculateGoalProjection,
+  calculateNetWorth,
+  isLiquidCashType,
+  type CashAccount,
+  type SavingsGoal,
+} from '../finance/cash-accounts';
+import { filterTransactionsForFocus, isIncomeConfigured, resolveHomeHeroState } from '../finance/focus-scope';
 import { calculateMonthlyCashflowTrends } from '../finance/progress';
+import { loadIncomeExplicitZero, subscribeIncomeExplicitZero } from '../tracking-mode';
+import { syncAndroidHomeWidget } from '../widget-bridge';
+import type { AppLockConfig } from '../app-lock';
 import {
   unifiedLoanRuntime,
   selectUnifiedBudgetLoans,
@@ -85,6 +111,7 @@ import {
   validateDivergentLinkResolution,
   loansWithIncompleteSchedule,
   validatedLoanBillLinks,
+  hasUnresolvedLegacyLoanLinks,
   type DivergentLoanBillLink,
 } from '../finance/loan-bill-pairing';
 import { prepareUnifiedLoanSettings } from '../finance/unified-loan';
@@ -216,7 +243,24 @@ export type HomeScreenProps = {
   reloading: boolean;
   financeRecordsVerified?: boolean;
   reloadFeedback?: { kind: 'success' | 'warning' | 'error'; message: string } | null;
+  householdMemberCount?: number;
+  onAppLockConfigChange?: (config: AppLockConfig) => void;
+  pendingAddExpenseNonce?: number;
+  onConsumePendingAddExpense?: () => void;
 };
+
+function HomeTabScrollResetEffect({ scrollRef }: { scrollRef: { current: ComponentRef<typeof NativeScrollView> | null } }) {
+  const tabScrollReset = useTabScrollReset();
+  useEffect(() => {
+    if (tabScrollReset === 0) return;
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    const rafId = requestAnimationFrame(() => {
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [tabScrollReset, scrollRef]);
+  return null;
+}
 
 export function HomeScreen({
   session,
@@ -260,7 +304,12 @@ export function HomeScreen({
   reloading,
   financeRecordsVerified = false,
   reloadFeedback = null,
+  householdMemberCount,
+  onAppLockConfigChange,
+  pendingAddExpenseNonce = 0,
+  onConsumePendingAddExpense,
 }: HomeScreenProps) {
+  const { trackingMode } = useNativeAppearance();
   const canEdit = session
     ? (onboardingData.householdContext ? canEditHousehold(onboardingData.householdContext) : false)
     : true;
@@ -283,6 +332,7 @@ export function HomeScreen({
   useEffect(() => () => {
     refreshPromiseRef.current = null;
   }, []);
+  const [dismissedReloadFeedback, setDismissedReloadFeedback] = useState<HomeScreenProps['reloadFeedback']>(null);
   const refreshAccountData = useCallback((): Promise<void> => {
     if (refreshPromiseRef.current) return refreshPromiseRef.current;
     if (reloadingRef.current) return Promise.resolve();
@@ -306,7 +356,7 @@ export function HomeScreen({
     refreshPromiseRef.current = promise;
     return promise;
   }, []);
-  const greetingName = [session?.user.user_metadata?.full_name, session?.user.user_metadata?.name, session?.user.user_metadata?.user_name, session?.user.email?.split('@')[0]]
+  const greetingName = [session?.user.user_metadata?.full_name, session?.user.user_metadata?.name, session?.user.user_metadata?.user_name]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim().split(/\s+/)[0] || 'there';
   const [saving, setSaving] = useState(false);
   const [strategyBoostAmount, setStrategyBoostAmount] = useState<number | null>(null);
@@ -323,6 +373,42 @@ export function HomeScreen({
   }, []);
 
   const [showSettings, setShowSettings] = useState(false);
+  const cardLayoutOwnerKey = `${session?.user.id ?? onboardingData.userId ?? 'local'}:${onboardingData.householdId ?? 'default'}`;
+  const [incomeExplicitZero, setIncomeExplicitZero] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeIncomeExplicitZero(cardLayoutOwnerKey, value => {
+      if (active) setIncomeExplicitZero(value);
+    });
+    void loadIncomeExplicitZero(cardLayoutOwnerKey)
+      .then(value => {
+        if (active) setIncomeExplicitZero(value);
+      })
+      .catch(() => {
+        if (active) setIncomeExplicitZero(false);
+      });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [cardLayoutOwnerKey, showSettings, onboardingData]);
+  const hapticsPrefUserId = (session?.user.id ?? onboardingData.userId ?? 'local').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const hapticsPrefKey = `debtfree-pref-haptics.${hapticsPrefUserId}`;
+  const [hapticsEnabled, setHapticsEnabled] = useState(true);
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(hapticsPrefKey)
+      .then(value => {
+        if (active) setHapticsEnabled(value === null ? true : value !== 'false');
+      })
+      .catch(() => {
+        if (active) setHapticsEnabled(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [hapticsPrefKey, showSettings]);
+  const [homeScrollBlocked, setHomeScrollBlocked] = useState(false);
   const [homeInformationOpen, setHomeInformationOpen] = useState(false);
   const homeScrollRef = useRef<ComponentRef<typeof NativeScrollView>>(null);
   const pairingReviewY = useRef(0);
@@ -424,6 +510,10 @@ export function HomeScreen({
     () => new Map(onboardingData.debts.map(debt => [debt.id, debt])),
     [onboardingData.debts],
   );
+  const cashAccountById = useMemo(
+    () => new Map(cashAccounts.map(account => [account.id, account])),
+    [cashAccounts],
+  );
   const linkedDebtByBillId = useMemo(
     () => new Map(Object.entries(identityLoanBillPairs).map(([debtId, billId]) => [billId, debtById.get(debtId)])),
     [identityLoanBillPairs, debtById],
@@ -440,6 +530,7 @@ export function HomeScreen({
     name: string;
     dueDate: DateOnly;
     amount: number;
+    isDebtItem: boolean;
     isPartiallyPaid: boolean;
     isPastDue: boolean;
     isCritical: boolean;
@@ -523,6 +614,7 @@ export function HomeScreen({
             name: baseName,
             dueDate: event.date,
             amount: installmentAmountMajor,
+            isDebtItem: row.kind === 'debt' || Boolean(linkedDebt),
             isPartiallyPaid: installmentPartial || match.isPartiallyPaid,
             isPastDue,
             isCritical,
@@ -556,6 +648,7 @@ export function HomeScreen({
         name: baseName,
         dueDate: row.dueDate,
         amount: moneyToMajor(match.remainingAmount),
+        isDebtItem: row.kind === 'debt' || Boolean(linkedDebt),
         isPartiallyPaid: match.isPartiallyPaid,
         isPastDue,
         isCritical,
@@ -608,9 +701,11 @@ export function HomeScreen({
       const effectiveCap = rollovers[category.categoryKey]?.effectiveCap ?? cap;
       return sum + (effectiveCap != null && effectiveCap > 0 ? Math.max(0, category.amount - effectiveCap) : 0);
     }, 0);
-    const goalContributions = savingsGoals
-      .filter(goal => goal.active)
-      .reduce((sum, goal) => sum + Math.max(0, goal.monthlyContributionTarget), 0);
+    const goalContributions = trackingMode === 'debt'
+      ? 0
+      : savingsGoals
+          .filter(goal => goal.active)
+          .reduce((sum, goal) => sum + Math.max(0, goal.monthlyContributionTarget), 0);
     const cashflow = calculateMonthlyCashflow({
       monthlyIncome: calculateTotalMonthlyIncome(onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode),
       recurringBills: reserveBills,
@@ -621,7 +716,7 @@ export function HomeScreen({
       currencyCode,
     });
     return calculateSafeExtraToday({ remainingMonthlyCashflow: cashflow.remainingFreeCashflow, unsettled14dObligations: safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0), variableCapOverage, goalContributions, currencyCode });
-  }, [financeRecordsVerified, pairingAudit, onboardingData, recurringBills, archivedPaidOffIds, todayKey, currencyCode, transactions, historicalLoanBillIds, plan.monthlyTotalPayment, safeExtraUpcomingItems, savingsGoals]);
+  }, [financeRecordsVerified, pairingAudit, onboardingData, recurringBills, archivedPaidOffIds, todayKey, currencyCode, transactions, historicalLoanBillIds, plan.monthlyTotalPayment, safeExtraUpcomingItems, savingsGoals, trackingMode]);
   const monthlyIncomeTotal = useMemo(
     () => calculateTotalMonthlyIncome(onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode),
     [onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode],
@@ -650,9 +745,84 @@ export function HomeScreen({
     if (monthlyIncomeTotal <= 0) return null;
     return currentMonthCashflowTrend?.savingsRatePercent ?? null;
   }, [monthlyIncomeTotal, currentMonthCashflowTrend]);
+  const [addExpenseTrigger, setAddExpenseTrigger] = useState(0);
+  const [externalNavRequest, setExternalNavRequest] = useState<{ nonce: number; tab: NavigationTabIconName; section?: string } | undefined>(undefined);
+  const lastAddExpenseNonceRef = useRef(0);
+  useEffect(() => {
+    if (pendingAddExpenseNonce === 0) {
+      lastAddExpenseNonceRef.current = 0;
+      return;
+    }
+    if (pendingAddExpenseNonce > lastAddExpenseNonceRef.current) {
+      lastAddExpenseNonceRef.current = pendingAddExpenseNonce;
+      setShowSettings(false);
+      setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'transactions', section: 'History' }));
+      setAddExpenseTrigger(value => value + 1);
+      onConsumePendingAddExpense?.();
+    }
+  }, [pendingAddExpenseNonce, onConsumePendingAddExpense]);
+
+  useEffect(() => {
+    if (!financeRecordsVerified) return;
+    const safeToSpendText =
+      monthlyIncomeTotal > 0 && safeExtra
+        ? formatCurrency(safeExtra.safeExtraAmount, currencySymbol)
+        : formatCurrency(0, currencySymbol);
+    const subtitleText =
+      monthlyIncomeTotal <= 0
+        ? 'Add monthly income in Budget'
+        : safeExtra?.status === 'deficit'
+          ? 'Over planned budget'
+          : safeExtra?.status === 'tight'
+            ? 'Tight cashflow · 14d bills covered'
+            : 'Surplus after bills & 14d due';
+    syncAndroidHomeWidget({
+      safeToSpendText,
+      subtitleText,
+      statusLabel: 'Safe to Spend',
+      updatedAtText: `Updated ${todayKey}`,
+    });
+  }, [financeRecordsVerified, monthlyIncomeTotal, safeExtra, currencySymbol, todayKey]);
+  const assetsExcludedBillIds = useMemo(() => {
+    const excluded = new Set<string>(archivedLinkedBillIds);
+    for (const bill of recurringBills) {
+      if (bill.paymentMethod === 'credit') excluded.add(bill.id);
+    }
+    for (const billId of linkedDebtByBillId.keys()) excluded.add(billId);
+    for (const aliasIds of Object.values(historicalLoanBillIds)) {
+      for (const billId of aliasIds) excluded.add(billId);
+    }
+    for (const link of pairingAudit.divergentLinks) excluded.add(link.bill.id);
+    for (const item of pairingAudit.invalidLinks) {
+      if (item.billId) excluded.add(item.billId);
+      if (item.bill?.id) excluded.add(item.bill.id);
+    }
+    return excluded;
+  }, [archivedLinkedBillIds, recurringBills, linkedDebtByBillId, historicalLoanBillIds, pairingAudit]);
+
+  const isAssetsVisibleBill = useCallback(
+    (bill: RecurringBill | undefined) =>
+      !bill || (bill.paymentMethod !== 'credit' && !assetsExcludedBillIds.has(bill.id)),
+    [assetsExcludedBillIds],
+  );
+
+  const displaySortedUpcomingItems = useMemo(
+    () =>
+      trackingMode === 'assets'
+        ? sortedUpcomingItems.filter(item => !item.isDebtItem && isAssetsVisibleBill(item.payTarget.bill))
+        : sortedUpcomingItems,
+    [trackingMode, sortedUpcomingItems, isAssetsVisibleBill],
+  );
+  const displayFutureUpcomingItems = useMemo(
+    () =>
+      trackingMode === 'assets'
+        ? futureUpcomingItems.filter(item => !item.isDebtItem && isAssetsVisibleBill(item.payTarget.bill))
+        : futureUpcomingItems,
+    [trackingMode, futureUpcomingItems, isAssetsVisibleBill],
+  );
   const upcomingItems = useMemo(
-    () => (showAllUpcoming ? sortedUpcomingItems : sortedUpcomingItems.slice(0, 4)),
-    [showAllUpcoming, sortedUpcomingItems],
+    () => (showAllUpcoming ? displaySortedUpcomingItems : displaySortedUpcomingItems.slice(0, 4)),
+    [showAllUpcoming, displaySortedUpcomingItems],
   );
 
   const overdueItems = useMemo(
@@ -680,24 +850,211 @@ export function HomeScreen({
       archivedLinkedBillIds,
     ],
   );
+  const displayOverdueItems = useMemo(
+    () =>
+      trackingMode === 'assets'
+        ? overdueItems.filter(item => item.kind !== 'debt' && isAssetsVisibleBill(item.bill))
+        : overdueItems,
+    [trackingMode, overdueItems, isAssetsVisibleBill],
+  );
   const pendingTxCount = useMemo(
     () => transactions.filter(tx => tx.isPending && !tx.deletedAt).length,
     [transactions],
   );
+  const displayPendingTxCount = useMemo(
+    () => (trackingMode === 'assets'
+      ? transactions.filter(tx => tx.isPending && !tx.deletedAt && classifyCategoryDirection(tx.category) === 'cash_only').length
+      : pendingTxCount),
+    [trackingMode, transactions, pendingTxCount],
+  );
+  const scopedFocusTransactions = useMemo(
+    () =>
+      filterTransactionsForFocus(transactions, trackingMode, {
+        debts: onboardingData.debts,
+        archivedPaidOffDebtIds: archivedPaidOffIds,
+        recurringBills,
+        loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
+        historicalBillIdsByDebtId: historicalLoanBillIds,
+        currencyCode,
+      }),
+    [
+      transactions,
+      trackingMode,
+      onboardingData.debts,
+      archivedPaidOffIds,
+      recurringBills,
+      onboardingData.loanBillPairingByDebtId,
+      historicalLoanBillIds,
+      currencyCode,
+    ],
+  );
   const recentTxs = useMemo(
     () =>
-      [...transactions]
+      scopedFocusTransactions
         .filter(t => t.deletedAt === null)
         .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
         .slice(0, 3),
-    [transactions],
+    [scopedFocusTransactions],
   );
   const homeActiveDebts = useMemo(
     () => onboardingData.debts.filter(item => !isPaidOffAccountArchived(item, archivedPaidOffIds)),
     [onboardingData.debts, archivedPaidOffIds],
   );
+  const incomeConfigured = useMemo(
+    () =>
+      isIncomeConfigured({
+        primaryIncomeAmount: onboardingData.primaryIncomeAmount,
+        primaryMonthlyIncome: onboardingData.primaryMonthlyIncome,
+        additionalIncomes: onboardingData.additionalIncomes,
+        incomeExplicitZero,
+      }),
+    [onboardingData.primaryIncomeAmount, onboardingData.primaryMonthlyIncome, onboardingData.additionalIncomes, incomeExplicitZero],
+  );
+  const netWorthSummary = useMemo(
+    () => calculateNetWorth({ cashAccounts, debts: onboardingData.debts, archivedPaidOffDebtIds: archivedPaidOffIds, currencyCode }),
+    [cashAccounts, onboardingData.debts, archivedPaidOffIds, currencyCode],
+  );
+  const homeHero = useMemo(() => {
+    const hasPairingIssue = trackingMode === 'all' && hasUnresolvedLegacyLoanLinks(pairingAudit);
+    const divergentDebtIds = [
+      ...pairingAudit.divergentLinks.map(link => link.debt.id),
+      ...pairingAudit.invalidLinks.map(item => item.debtId),
+    ];
+    const excludedBillIdSet = new Set(
+      unifiedExcludedBillIds(
+        onboardingData.loanBillPairingByDebtId,
+        recurringBills,
+        onboardingData.debts,
+        archivedPaidOffIds,
+        divergentDebtIds,
+      ),
+    );
+    const activeBills = recurringBills.filter(
+      bill => !excludedBillIdSet.has(bill.id) && (trackingMode !== 'assets' || bill.paymentMethod !== 'credit'),
+    );
+    const reserveBills = activeBills.map(bill => ({
+      ...bill,
+      amount: calculateBillMonthlyReserve(
+        bill.amount,
+        onboardingData.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly',
+      ),
+    }));
+    const unifiedLoans =
+      trackingMode === 'assets'
+        ? []
+        : selectUnifiedBudgetLoans(homeActiveDebts, archivedPaidOffIds, divergentDebtIds);
+    const month = todayKey.slice(0, 7);
+    const debtCommitment =
+      trackingMode === 'assets'
+        ? { accounts: [], cards: [], extra: 0, total: 0 }
+        : selectDebtPlanCommitment(homeActiveDebts, onboardingData.extraMonthlyPayment, currencyCode);
+    const scopedDebts = trackingMode === 'assets' ? [] : onboardingData.debts;
+    const scopedBillsForExpenses = trackingMode === 'assets' ? activeBills : recurringBills;
+    const expenses = summarizeMonthlyExpenses({
+      month,
+      currencyCode,
+      transactions: scopedFocusTransactions,
+      debts: scopedDebts,
+      recurringBills: scopedBillsForExpenses,
+      loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
+      customCategoryLabelsByBillId: onboardingData.recurringBillCategoryLabelByBillId,
+      archivedPaidOffDebtIds: archivedPaidOffIds,
+      historicalBillIdsByDebtId: historicalLoanBillIds,
+    });
+    const rollovers = calculateMonthlyCategoryRollovers({
+      targetMonth: month,
+      variableCategoryCaps: onboardingData.variableCategoryCaps,
+      variableCategoryRollovers: onboardingData.variableCategoryRollovers,
+      transactions: scopedFocusTransactions,
+      debts: scopedDebts,
+      recurringBills: scopedBillsForExpenses,
+      loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
+      customCategoryLabelsByBillId: onboardingData.recurringBillCategoryLabelByBillId,
+      archivedPaidOffDebtIds: archivedPaidOffIds,
+      historicalBillIdsByDebtId: historicalLoanBillIds,
+      currencyCode,
+    });
+    const categoryBreakdown = calculateCategoryBreakdown({
+      recurringBills: reserveBills,
+      customCategoryLabelsByBillId: onboardingData.recurringBillCategoryLabelByBillId,
+      monthlyIncome: monthlyIncomeTotal,
+      monthlyDebtPlanPayment: debtCommitment.total,
+      unifiedLoans,
+      currencyCode,
+    });
+    const cashflow = calculateMonthlyCashflow({
+      monthlyIncome: monthlyIncomeTotal,
+      recurringBills: reserveBills,
+      monthlyDebtPlanPayment: debtCommitment.total,
+      unifiedLoans,
+      currencyCode,
+    });
+    const goalContributionsTotal = trackingMode === 'debt'
+      ? 0
+      : savingsGoals
+          .filter(goal => goal.active)
+          .reduce((sum, goal) => sum + Math.max(0, goal.monthlyContributionTarget), 0);
+    const safeToSpendSummary = calculateSafeToSpendSummary({
+      monthlyIncome: monthlyIncomeTotal,
+      billsAndDebtCommitments: cashflow.totalCommitments,
+      categoryCommitmentsByKey: Object.fromEntries(categoryBreakdown.map(c => [c.categoryKey, c.amount])),
+      variableCategoryCaps: onboardingData.variableCategoryCaps,
+      rolloverSummaries: rollovers,
+      actualSpendingByKey: Object.fromEntries(expenses.categories.map(c => [c.categoryKey, c.amount])),
+      goalContributionsTotal,
+      currencyCode,
+    });
+    const safeToSpendDisplay = resolveSafeToSpendDisplay(
+      safeToSpendSummary,
+      incomeConfigured && !hasPairingIssue,
+      currencyCode,
+    );
+    const hasLiquidAccounts = cashAccounts.some(account => isLiquidCashType(account.accountType));
+    return resolveHomeHeroState({
+      trackingMode,
+      netWorthSummary,
+      hasAssetAccounts: cashAccounts.length > 0,
+      hasActiveDebt: netWorthSummary.activeDebtCount > 0,
+      hasLiquidAccounts,
+      safeToSpendDisplay,
+      incomeConfigured,
+    });
+  }, [
+    trackingMode,
+    pairingAudit,
+    onboardingData,
+    recurringBills,
+    archivedPaidOffIds,
+    homeActiveDebts,
+    currencyCode,
+    todayKey,
+    scopedFocusTransactions,
+    historicalLoanBillIds,
+    monthlyIncomeTotal,
+    savingsGoals,
+    incomeConfigured,
+    cashAccounts,
+    netWorthSummary,
+  ]);
+  const featuredSavingsGoal = useMemo(() => {
+    const active = savingsGoals.filter(goal => goal.active);
+    if (active.length === 0) return null;
+    const rankBucket = (goal: SavingsGoal) => {
+      if (goal.targetDate && goal.targetDate >= todayKey) return 0;
+      if (goal.targetDate) return 1;
+      return 2;
+    };
+    return [...active].sort((a, b) => {
+      const bucketDiff = rankBucket(a) - rankBucket(b);
+      if (bucketDiff !== 0) return bucketDiff;
+      if (a.targetDate && b.targetDate && a.targetDate !== b.targetDate) {
+        return a.targetDate.localeCompare(b.targetDate);
+      }
+      return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+    })[0];
+  }, [savingsGoals, todayKey]);
   const pairingReviewCount = pairingAudit.divergentLinks.length + pairingAudit.invalidLinks.length;
-  const hasWelcomeAttention = overdueItems.length > 0 || sortedUpcomingItems.length > 0 || pendingTxCount > 0 || pairingReviewCount > 0;
+  const hasWelcomeAttention = displayOverdueItems.length > 0 || displaySortedUpcomingItems.length > 0 || displayPendingTxCount > 0 || (trackingMode !== 'assets' && pairingReviewCount > 0);
 
   useEffect(() => {
     if (!financeRecordsVerified || welcomeShownRef.current) return;
@@ -967,6 +1324,11 @@ export function HomeScreen({
       return false;
     }
   }, [clearErrors, saveDebtRecord]);
+
+  const handleSaveNewDebt = useCallback(
+    (draft: DebtDetailsDraft) => handleSaveDebt(null, draft),
+    [handleSaveDebt],
+  );
 
   const handleDeleteDebt = useCallback(async (debtId: string) => {
     if (savingRef.current) return;
@@ -1334,6 +1696,7 @@ export function HomeScreen({
       onUpdateSavingsGoals={onUpdateSavingsGoals}
       onSignOut={onSignOut}
       onDeleteAccount={onDeleteAccount}
+      onAppLockConfigChange={onAppLockConfigChange}
       accountDeletionEnabled={accountDeletionEnabled}
     />
   ), [
@@ -1361,6 +1724,7 @@ export function HomeScreen({
     onUpdateSavingsGoals,
     onSignOut,
     onDeleteAccount,
+    onAppLockConfigChange,
     accountDeletionEnabled,
   ]);
 
@@ -1417,10 +1781,14 @@ export function HomeScreen({
       onRecordBillPayment={onRecordBillPayment}
       onSelectTransaction={tx => navigate('transactions', tx.id)}
       cashAccounts={cashAccounts}
+      savingsGoals={savingsGoals}
       irregularBillScheduleByBillId={onboardingData.irregularBillScheduleByBillId}
       onUpsertCashAccount={onUpsertCashAccount}
       onDeleteCashAccount={onDeleteCashAccount}
       onReconcileCashAccount={onReconcileCashAccount}
+      onSaveNewDebt={handleSaveNewDebt}
+      cardLayoutOwnerKey={cardLayoutOwnerKey}
+      hapticsEnabled={hapticsEnabled}
     />
   ), [
     refreshOwnerKey,
@@ -1459,10 +1827,14 @@ export function HomeScreen({
     onAddTransaction,
     onRecordBillPayment,
     cashAccounts,
+    savingsGoals,
     onboardingData.irregularBillScheduleByBillId,
     onUpsertCashAccount,
     onDeleteCashAccount,
     onReconcileCashAccount,
+    handleSaveNewDebt,
+    cardLayoutOwnerKey,
+    hapticsEnabled,
   ]);
 
   const renderTransactions = useCallback((
@@ -1475,21 +1847,30 @@ export function HomeScreen({
       userId={session?.user.id}
       initialTransactionId={targetTransactionId}
       initialSection={section}
+      openAddTrigger={addExpenseTrigger}
       onEditDismiss={clearTarget}
       debts={onboardingData.debts}
       cashAccounts={cashAccounts}
       savingsGoals={savingsGoals}
+      primaryIncomeAmount={onboardingData.primaryIncomeAmount}
+      primaryMonthlyIncome={onboardingData.primaryMonthlyIncome}
+      primaryPayFrequency={onboardingData.primaryPayFrequency}
+      additionalIncomes={onboardingData.additionalIncomes}
+      cardLayoutOwnerKey={cardLayoutOwnerKey}
+      onOpenCashAccounts={() => navigate('debt', 'Accounts')}
       archivedPaidOffDebtIds={archivedPaidOffIds}
       mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
       transactions={transactions}
       recurringBills={recurringBills}
       obligationSchedules={onboardingData.obligationSchedules}
+      irregularBillScheduleByBillId={onboardingData.irregularBillScheduleByBillId}
       debtPaymentSplitPlansByDebtId={effectiveDebtSplitPlans}
       onSaveDebtPaymentSplitPlans={handleSaveDebtPaymentSplitPlans}
       billPaymentSplitPlansByBillId={onboardingData.billPaymentSplitPlansByBillId}
       onSaveBillPaymentSplitPlans={handleSaveBillPaymentSplitPlans}
       loanBillPairs={loanBillPairs}
       identityLoanBillPairs={identityLoanBillPairs}
+      loanBillPairingByDebtId={stableLoanBillPairings}
       historicalBillIdsByDebtId={historicalLoanBillIds}
       excludedObligationDebtIds={loanRuntime.excludedDebtIds}
       excludedObligationBillIds={archivedLinkedBillIds}
@@ -1510,17 +1891,24 @@ export function HomeScreen({
     onboardingData.debts,
     cashAccounts,
     savingsGoals,
+    onboardingData.primaryIncomeAmount,
+    onboardingData.primaryMonthlyIncome,
+    onboardingData.primaryPayFrequency,
+    onboardingData.additionalIncomes,
+    cardLayoutOwnerKey,
     archivedPaidOffIds,
     onboardingData.mortgageEscrowByDebtId,
     transactions,
     recurringBills,
     onboardingData.obligationSchedules,
+    onboardingData.irregularBillScheduleByBillId,
     effectiveDebtSplitPlans,
     handleSaveDebtPaymentSplitPlans,
     onboardingData.billPaymentSplitPlansByBillId,
     handleSaveBillPaymentSplitPlans,
     loanBillPairs,
     identityLoanBillPairs,
+    stableLoanBillPairings,
     historicalLoanBillIds,
     loanRuntime.excludedDebtIds,
     archivedLinkedBillIds,
@@ -1536,6 +1924,7 @@ export function HomeScreen({
     onDeleteTransaction,
     openSettings,
     session?.user.id,
+    addExpenseTrigger,
   ]);
 
   const renderBudget = useCallback((navigate: (tab: NavigationTabIconName, section?: string) => void) => (
@@ -1571,6 +1960,8 @@ export function HomeScreen({
       onRecordGoalTransaction={onAddTransaction}
       onSettings={openSettings}
       error={localError}
+      cardLayoutOwnerKey={cardLayoutOwnerKey}
+      hapticsEnabled={hapticsEnabled}
     />
   ), [
     refreshOwnerKey,
@@ -1598,6 +1989,8 @@ export function HomeScreen({
     onAddTransaction,
     openSettings,
     localError,
+    cardLayoutOwnerKey,
+    hapticsEnabled,
   ]);
 
   const renderProgress = useCallback((navigate: (tab: NavigationTabIconName, section?: string) => void) => (
@@ -1610,6 +2003,9 @@ export function HomeScreen({
       recurringBills={recurringBills}
       irregularBillScheduleByBillId={onboardingData.irregularBillScheduleByBillId}
       monthlyIncome={monthlyIncomeTotal}
+      primaryIncomeAmount={onboardingData.primaryIncomeAmount}
+      primaryMonthlyIncome={onboardingData.primaryMonthlyIncome}
+      additionalIncomes={onboardingData.additionalIncomes}
       loanBillPairingByDebtId={onboardingData.loanBillPairingByDebtId}
       historicalBillIdsByDebtId={historicalLoanBillIds}
       financeRecordsVerified={Boolean(financeRecordsVerified)}
@@ -1622,6 +2018,11 @@ export function HomeScreen({
       onSelectDebt={debtId => navigate('debt', debtId)}
       onOpenStrategy={() => navigate('debt', 'Strategy')}
       onSimulateExtra={amount => { setStrategyBoostAmount(amount); navigate('debt', 'Strategy'); }}
+      householdMemberCount={householdMemberCount ?? (onboardingData.managesWithPartner ? 2 : 1)}
+      householdName={onboardingData.householdName}
+      onOpenBudget={() => navigate('budget', 'Budget')}
+      cardLayoutOwnerKey={cardLayoutOwnerKey}
+      hapticsEnabled={hapticsEnabled}
     />
   ), [
     onboardingData.debts,
@@ -1632,6 +2033,9 @@ export function HomeScreen({
     recurringBills,
     onboardingData.irregularBillScheduleByBillId,
     monthlyIncomeTotal,
+    onboardingData.primaryIncomeAmount,
+    onboardingData.primaryMonthlyIncome,
+    onboardingData.additionalIncomes,
     onboardingData.loanBillPairingByDebtId,
     historicalLoanBillIds,
     financeRecordsVerified,
@@ -1641,6 +2045,11 @@ export function HomeScreen({
     progressPayoffPlan.monthlyTotalPayment,
     householdTimeZone,
     openSettings,
+    householdMemberCount,
+    onboardingData.managesWithPartner,
+    onboardingData.householdName,
+    cardLayoutOwnerKey,
+    hapticsEnabled,
   ]);
 
   const renderHome = useCallback((navigate: (tab: NavigationTabIconName, section?: string) => void) => (
@@ -1651,21 +2060,22 @@ export function HomeScreen({
       const criticalBg = isLight ? 'rgba(217, 68, 54, 0.10)' : 'rgba(240, 139, 120, 0.14)';
       return (
         <View style={[styles.root, { backgroundColor: isInspire ? 'transparent' : palette.canvas }]}>
+          <HomeTabScrollResetEffect scrollRef={homeScrollRef} />
           <HomePaneVisibilityContext.Consumer>
             {homeVisible => <WelcomeSheet
             visible={welcomePending && homeVisible && appActive && !showSettings && !showDebtForm && !homeInformationOpen && payUpcomingTarget === null}
             onClose={closeWelcome}
             name={greetingName}
             timeZone={householdTimeZone}
-            overdue={overdueItems}
-            upcoming={futureUpcomingItems}
-            pendingCount={pendingTxCount}
+            overdue={displayOverdueItems}
+            upcoming={displayFutureUpcomingItems}
+            pendingCount={displayPendingTxCount}
             status={reloading ? 'Refreshing your data...' : localError || (reloadFeedback?.kind !== 'success' ? reloadFeedback?.message : '') || (!financeRecordsVerified ? 'Financial data is not yet verified. Attention items may be incomplete.' : '')}
             dataVerified={financeRecordsVerified}
-            pairingCount={pairingReviewCount}
+            pairingCount={trackingMode === 'assets' ? 0 : pairingReviewCount}
             onUpcoming={() => {
               setWelcomePending(false);
-              if (sortedUpcomingItems.length > 0) {
+              if (displaySortedUpcomingItems.length > 0) {
                 homeScrollRef.current?.scrollTo({ y: upcomingSectionY.current, animated: true });
               } else {
                 navigate('transactions', 'Scheduled');
@@ -1709,7 +2119,7 @@ export function HomeScreen({
             </View>
           </View>
 
-          <PullToRefreshScrollView scrollViewRef={homeScrollRef} contentContainerStyle={styles.homeContent} showsVerticalScrollIndicator={false} refreshing={reloading} onRefresh={refreshAccountData}>
+          <PullToRefreshScrollView scrollViewRef={homeScrollRef} contentContainerStyle={styles.homeContent} showsVerticalScrollIndicator={false} scrollEnabled={!homeScrollBlocked} refreshing={reloading} onRefresh={refreshAccountData}>
             <View style={{ marginBottom: 2 }}>
               <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
                 <Text style={[ui.title, { fontSize: 18, letterSpacing: -0.3, fontWeight: '700', color: palette.text }]}>
@@ -1728,550 +2138,809 @@ export function HomeScreen({
                 <Text style={[ui.small, { color: '#F08B78' }]}>{localError}</Text>
               </View>
             ) : null}
-            {reloadFeedback && reloadFeedback.kind !== 'success' ? (
+            {reloadFeedback && reloadFeedback.kind !== 'success' && dismissedReloadFeedback !== reloadFeedback ? (
               <View
                 accessibilityRole={reloadFeedback.kind === 'error' ? 'alert' : 'text'}
-                style={{ marginTop: 4, padding: 12, borderRadius: 12, backgroundColor: reloadFeedback.kind === 'error' ? 'rgba(240, 139, 120, 0.12)' : '#302B20' }}
+                style={{ marginTop: 4, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: palette.cardBorder, backgroundColor: palette.surface }}
               >
                 <Text style={[ui.small, { color: reloadFeedback.kind === 'error' ? '#F08B78' : '#F2C94C' }]}>
                   {reloadFeedback.message}
                 </Text>
+                <View style={[ui.row, { gap: 16, marginTop: 8 }]}>
+                  <Pressable accessibilityRole="button" onPress={() => { setDismissedReloadFeedback(null); void refreshAccountData().catch(() => {}); }}><Text style={{ color: palette.accentInk }}>Retry</Text></Pressable>
+                  <Pressable accessibilityRole="button" onPress={() => setDismissedReloadFeedback(reloadFeedback)}><Text style={{ color: palette.muted }}>Dismiss</Text></Pressable>
+                </View>
               </View>
             ) : null}
-            <Card style={{ padding: 16, gap: 7, borderRadius: 20, overflow: 'hidden', backgroundColor: palette.hero, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.homeBorder }}>
-              {isInspire ? (
-                <InspireHorizonBackground borderRadius={20} />
-              ) : (
-                <>
-                  <HeroGradient home borderRadius={20} />
-                  <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -78, top: -90, width: 220, height: 220, borderRadius: 110, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.28)' }} />
-                  <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -98, top: -110, width: 260, height: 260, borderRadius: 130, borderWidth: 16, borderColor: 'rgba(255,255,255,0.06)' }} />
-                </>
-              )}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start' }]}>
-                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                  <View style={[ui.row, { gap: 4, alignItems: 'center' }]}>
-                    <Text accessibilityRole="header" style={[ui.heading, { fontSize: 18, color: palette.homeInk }]}>
-                      {isZeroDebtVerified ? 'Debt-Free ($0 owed)' : 'Debt-Free Date'}
-                    </Text>
-                    <InformationButton
-                      color={palette.homeInk}
-                      onVisibilityChange={setHomeInformationOpen}
-                      label={isZeroDebtVerified ? 'Safe to Spend & Savings Rate' : 'Debt-Free Estimate'}
-                      detail={
-                        isZeroDebtVerified
-                          ? 'Your verified accounts currently have $0 debt owed. Safe to Spend reflects monthly income minus recurring bills, cap overages, active savings goal contributions, and unsettled 14-day obligations.'
-                          : 'Your estimated debt-free date based on your current balances, APRs, and repayment strategy.'
-                      }
-                    />
-                  </View>
-                  <Text style={[ui.small, { color: palette.homeSecondary, fontWeight: '600' }]}>
-                    {isZeroDebtVerified ? 'Safe to Spend · Monthly surplus' : hasAutoDebt ? 'Cards / Loans & Auto' : 'Cards & Loans'}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                  <View style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
-                    borderRadius: 999,
-                    backgroundColor: palette.homePillBg,
-                    borderWidth: isInspire ? 1.5 : 1,
-                    borderColor: isInspire ? palette.brand : palette.homeBorder,
-                  }}>
-                    <Text style={{ color: palette.homeInk, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 }}>
-                      {isZeroDebtVerified ? '$0 OWED' : 'ESTIMATE'}
-                    </Text>
-                  </View>
-                  <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14 }} />
-                </View>
-              </View>
-
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
-                    {isZeroDebtVerified
-                      ? (monthlyIncomeTotal > 0 && safeExtra ? formatCurrency(safeExtra.safeExtraAmount, currencySymbol) : 'Add income')
-                      : displayEstimateDate}
-                  </Text>
-                </View>
-                <View style={{
-                  minWidth: 88,
-                  paddingHorizontal: 12,
-                  paddingVertical: 6,
-                  borderRadius: 12,
-                  backgroundColor: isInspire ? (isLight ? 'rgba(255,255,255,0.72)' : 'rgba(7,19,26,0.48)') : 'rgba(255,255,255,0.20)',
-                  borderWidth: isInspire ? 1.5 : 1,
-                  borderColor: palette.homeBorder,
-                  borderLeftWidth: isInspire ? 3 : 1,
-                  borderLeftColor: isInspire ? palette.brand : palette.homeBorder,
-                  alignItems: 'flex-start',
-                }}>
-                  <Text style={{ color: palette.homeInk, fontSize: 23, fontWeight: '800', lineHeight: 25 }}>
-                    {isZeroDebtVerified ? (zeroDebtSavingsRate !== null ? `${zeroDebtSavingsRate}%` : '—') : (plan.monthsToPayoff ?? '—')}
-                  </Text>
-                  <Text style={{ color: palette.homeSecondary, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, lineHeight: 13, marginTop: 2 }}>
-                    {isZeroDebtVerified ? 'SAVINGS\nRATE' : 'MONTHS\nTO GO'}
-                  </Text>
-                </View>
-              </View>
-
-              {!isZeroDebtVerified && safeExtra?.status === 'surplus' && safeExtra.safeExtraAmount > 0 && plan.firstTarget ? (
-                <View style={[ui.row, { gap: 8, flexWrap: 'wrap', alignItems: 'center' }]}>
-                  <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: '#D5F5DC' }}>
-                    <Text style={{ color: '#185A2B', fontSize: 12, fontWeight: '700' }}>{`Safe Extra: ${formatCurrency(safeExtra.safeExtraAmount, currencySymbol)}`}</Text>
-                  </View>
-                  <Pressable accessibilityRole="button" onPress={() => { setStrategyBoostAmount(safeExtra.safeExtraAmount); navigate('debt', 'Strategy'); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1, borderColor: palette.homeBorder }}>
-                    <Text style={{ color: palette.homeInk, fontSize: 12, fontWeight: '700' }}>Boost #1</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {[0, 1, 2, 3, 4, 5, 6].map(segmentIdx => {
-                  const barPercent = isZeroDebtVerified ? Math.max(0, Math.min(100, zeroDebtSavingsRate ?? 0)) : freedomPercent;
-                  const segFill = Math.max(0, Math.min(1, (barPercent / 100) * 7 - segmentIdx));
-                  const segColor = isInspire ? INSPIRE_BAR_COLORS[segmentIdx % INSPIRE_BAR_COLORS.length] : palette.homeFill;
-                  return (
-                    <View
-                      key={segmentIdx}
-                      style={{
-                        flex: 1,
-                        height: 9,
-                        borderRadius: 999,
-                        backgroundColor: palette.homeTrack,
-                        borderWidth: isInspire ? 1.2 : 0,
-                        borderColor: palette.graphOutline,
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {segFill > 0 ? (
-                        <View style={{ width: `${segFill * 100}%`, height: '100%', backgroundColor: segColor, borderRadius: 999 }} />
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                {isInspire ? (
-                  <InspireQuote slot="heroFooter" color={palette.homeQuote} style={{ flex: 1, fontSize: 12 }} />
-                ) : (
-                  <Text style={[ui.small, { flex: 1, color: palette.homeSecondary, fontSize: 11.5 }]}>
-                    {isZeroDebtVerified ? 'Keep your monthly surplus growing.' : 'Keep building your freedom.'}
-                  </Text>
-                )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={isZeroDebtVerified
-                    ? (monthlyIncomeTotal > 0 ? 'Open Budget' : 'Add monthly income in Budget')
-                    : `Change payoff strategy. Currently ${onboardingData.strategy === 'avalanche' ? 'Avalanche' : onboardingData.strategy === 'custom' ? 'Custom' : 'Snowball'}`}
-                  style={[
-                    ui.row,
-                    isInspire
-                      ? { gap: 4, alignItems: 'center', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1.5, borderColor: palette.brand }
-                      : { gap: 4, alignItems: 'center', paddingVertical: 4 },
-                  ]}
-                  onPress={() => navigate(isZeroDebtVerified ? 'budget' : 'debt', isZeroDebtVerified ? undefined : 'Strategy')}
-                >
-                  <Text style={{ color: isInspire ? palette.homeCta : palette.homeInk, fontSize: 13, fontWeight: '700' }}>
-                    {isZeroDebtVerified
-                      ? (monthlyIncomeTotal > 0 ? 'Budget' : 'Add income')
-                      : (onboardingData.strategy === 'avalanche' ? 'Avalanche' : onboardingData.strategy === 'custom' ? 'Custom' : 'Snowball')}
-                  </Text>
-                  <AppIcon name="chevronRight" size={14} color={isInspire ? palette.homeCta : palette.homeInk} />
-                </Pressable>
-              </View>
-            </Card>
-            {(pairingAudit.divergentLinks.length > 0 || pairingAudit.invalidLinks.length > 0) ? (
-              <View onLayout={event => { pairingReviewY.current = event.nativeEvent.layout.y; }}>
-                <Card>
-                  <Text style={ui.heading}>Legacy loan links to review</Text>
-                  <Text style={ui.text}>Review mismatched or stale loan links.</Text>
-                  {!canEdit ? (
-                    <Text style={ui.small}>Only household members or owners can resolve legacy loan links.</Text>
-                  ) : (
-                    <>
-                      {pairingAudit.divergentLinks.map(link => (
-                        <View key={`div:${link.debt.id}`} style={[ui.divider, { gap: 8 }]}>
-                          <Text style={ui.heading}>{link.debt.name} · {link.debt.category}</Text>
-                          <Text style={ui.small}>
-                            {`Loan: ${formatCurrency(link.debt.minimumPayment, currencySymbol)} / month${link.debt.dueDay !== null ? ` · due day ${link.debt.dueDay}` : ' · no due day'}`}
-                          </Text>
-                          <Text style={ui.small}>
-                            {`Legacy bill (${link.bill.name}): ${formatCurrency(moneyToMajor(link.bill.amount), currencySymbol)} / month · due day ${link.bill.dueDay}`}
-                          </Text>
-                          <View style={[ui.row, { flexWrap: 'wrap', gap: 8 }]}>
-                            {link.debt.dueDay !== null && link.debt.minimumPayment > 0 ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                disabled={!canEdit || pairingBusy}
-                                onPress={() => void handleResolveDivergentLink(link, 'use_loan')}
-                                style={ui.button}
-                              >
-                                <Text style={[ui.buttonText, { color: palette.brand }]}>Use loan terms</Text>
-                              </Pressable>
-                            ) : null}
-                            <Pressable
-                              accessibilityRole="button"
-                              disabled={!canEdit || pairingBusy}
-                              onPress={() => void handleResolveDivergentLink(link, 'use_bill')}
-                              style={ui.button}
-                            >
-                              <Text style={[ui.buttonText, { color: palette.brand }]}>Use bill terms</Text>
-                            </Pressable>
-
-                          </View>
-                        </View>
-                      ))}
-                      {pairingAudit.invalidLinks.map(item => (
-                        <View key={`inv:${item.debtId}`} style={[ui.divider, { gap: 8 }]}>
-                          <Text style={ui.heading}>{item.debt?.name ?? item.bill?.name ?? 'Saved loan link'}</Text>
-                          <Text style={ui.small}>
-                            {item.reason === 'missing_debt'
-                              ? 'This legacy link points to a loan account that is no longer available.'
-                              : item.reason === 'missing_bill' || item.reason === 'inactive_bill'
-                                ? 'This legacy link points to a recurring bill that is missing or ended.'
-                                : item.reason === 'duplicate_bill'
-                                  ? 'Multiple loans point to the same legacy recurring bill and cannot be unified automatically.'
-                                  : 'This legacy link points to an incompatible recurring item.'}
-                          </Text>
-
-                        </View>
-                      ))}
-                    </>
-                  )}
-                </Card>
-              </View>
-            ) : null}
-            {incompleteLoanSchedules.length > 0 ? <Card><Text style={ui.heading}>Loan due dates needed</Text><Text style={ui.small}>These accounts are included in Budget but cannot appear in payment reminders until a due day is set.</Text>{incompleteLoanSchedules.map(debt => <Pressable key={debt.id} accessibilityRole="button" disabled={!canEdit} onPress={() => openEditDebtEditor(debt)} style={ui.button}><Text style={ui.buttonText}>{debt.name} - Set due day</Text></Pressable>)}</Card> : null}
-            <SnapshotCard
-              debts={homeActiveDebts}
-              referenceDebts={onboardingData.debts}
-              mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
-              transactions={transactions}
-              loanBillPairs={loanBillPairs}
-              historicalBillIdsByDebtId={historicalLoanBillIds}
-              todayDate={todayKey}
-              currencyCode={currencyCode}
-              currencySymbol={currencySymbol}
-              onInformationVisibilityChange={setHomeInformationOpen}
-            />
-            {(cashAccounts.length > 0 || savingsGoals.length > 0 || isZeroDebtVerified) ? (() => {
-              const netWorth = calculateNetWorth({
-                cashAccounts,
-                debts: onboardingData.debts,
-                archivedPaidOffDebtIds: archivedPaidOffIds,
-                currencyCode,
-              });
-              const runway = calculateEmergencyFundRunway({
-                cashAccounts,
-                recurringBills,
-                debts: onboardingData.debts,
-                loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
-                archivedPaidOffDebtIds: archivedPaidOffIds,
-                irregularBillScheduleByBillId: onboardingData.irregularBillScheduleByBillId,
-                currencyCode,
-              });
-              const activeGoals = savingsGoals.filter(goal => goal.active);
-              const totalGoalSaved = savingsGoals.reduce((sum, goal) => sum + Math.max(0, goal.savedAmount), 0);
-              const topGoal = activeGoals[0];
-              const topGoalProj = topGoal ? calculateGoalProjection(topGoal, todayKey, currencyCode) : null;
-              const runwayText =
-                runway.status === 'available' && runway.runwayMonths !== null
-                  ? `${runway.runwayMonths.toFixed(1)} mo`
-                  : runway.status === 'no_essentials'
-                    ? (runway.liquidCash > 0 ? 'No bills' : '—')
-                    : '0.0 mo';
-              return (
-                <Card style={{ padding: 15, borderRadius: 18, gap: 10 }}>
-                  <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                    <Text accessibilityRole="header" style={[ui.heading, { fontSize: 16 }]}>Net Worth & Goals</Text>
-                    <View style={[ui.row, { gap: 10 }]}>
-                      <Pressable accessibilityRole="button" onPress={() => navigate('debt', 'Accounts')}>
-                        <Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>Assets</Text>
-                      </Pressable>
-                      <Pressable accessibilityRole="button" onPress={() => navigate('budget', 'Budget')}>
-                        <Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>Goals</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                  <View style={[ui.row, { gap: 8, alignItems: 'stretch' }]}>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={ui.small}>Net worth</Text>
-                      <AmountText
-                        value={`${netWorth.netWorth < 0 ? '-' : ''}${formatCurrency(Math.abs(netWorth.netWorth), currencySymbol)}`}
-                        style={[ui.value, { fontSize: 18, color: netWorth.netWorth >= 0 ? palette.posInk : palette.neg }]}
-                      />
-                    </View>
-                    <View style={{ width: 1, backgroundColor: palette.border }} />
-                    <View style={{ flex: 0.85, minWidth: 0, gap: 2 }}>
-                      <Text style={ui.small}>Liquid runway</Text>
-                      <Text style={[ui.value, { fontSize: 18, color: palette.text }]}>{runwayText}</Text>
-                    </View>
-                    <View style={{ width: 1, backgroundColor: palette.border }} />
-                    <View style={{ flex: 0.9, minWidth: 0, gap: 2, alignItems: 'flex-end' }}>
-                      <Text style={[ui.small, { textAlign: 'right' }]}>Goals saved</Text>
-                      <AmountText
-                        value={formatCurrency(totalGoalSaved, currencySymbol)}
-                        style={[ui.value, { fontSize: 18, color: palette.brand, textAlign: 'right' }]}
-                      />
-                    </View>
-                  </View>
-                  {topGoal && topGoalProj ? (
-                    <View style={{ paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border, gap: 4 }}>
-                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                        <Text numberOfLines={1} style={[ui.small, { flex: 1, color: palette.text, fontWeight: '600' }]}>
-                          {`${topGoal.name} · ${SAVINGS_GOAL_CATEGORY_LABELS[topGoal.category]}`}
-                        </Text>
-                        <Text style={[ui.small, { color: topGoalProj.isComplete ? palette.posInk : palette.muted, fontWeight: '700' }]}>
-                          {`${topGoalProj.progressPercent}% (${formatCurrency(topGoal.savedAmount, currencySymbol)} / ${formatCurrency(topGoal.targetAmount, currencySymbol)})`}
-                        </Text>
-                      </View>
-                      <View style={{ height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: 'hidden' }}>
-                        <View style={{ height: '100%', width: `${topGoalProj.progressPercent}%`, backgroundColor: topGoalProj.isComplete ? palette.posInk : palette.brand }} />
-                      </View>
-                    </View>
-                  ) : null}
-                </Card>
-              );
-            })() : null}
-            {/* Upcoming */}
-            {upcomingItems.length > 0 && <View onLayout={event => { upcomingSectionY.current = event.nativeEvent.layout.y; }}><Card style={{ padding: 16, gap: 2, borderRadius: 18, overflow: 'hidden' }}>
-              {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={18} /> : null}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
-                <Text accessibilityRole="header" style={ui.heading}>Upcoming</Text>
-                {sortedUpcomingItems.length > 4 ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={showAllUpcoming ? 'Show fewer upcoming bills' : 'Show all upcoming bills'}
-                    style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
-                    onPress={toggleShowAllUpcoming}
-                  >
-                    <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>
-                      {showAllUpcoming ? 'Show less' : `See all (${sortedUpcomingItems.length})`}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-              {upcomingItems.map((item, idx) => {
-                  const isPrimaryPay = !item.isPendingConfirmation && (isLight || idx === 0);
-                  const statusLabel = item.settlementStatus === 'pending_confirmation'
-                    ? 'Pending'
-                    : item.isPartiallyPaid
-                      ? `Partial - ${formatCurrency(item.totalPaid, currencySymbol)}`
-                      : 'Unpaid';
-                  return (
-                    <Pressable
-                      key={item.id}
-                      accessibilityRole={canEdit ? 'button' : undefined}
-                      accessibilityLabel={`Pay ${item.name} due ${item.dueDate}`}
-                      disabled={!canEdit}
-                      onPress={() => { if (canEdit) setPayUpcomingTarget(item.payTarget); }}
-                      style={[
-                        idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
-                        ui.row,
-                        { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, gap: 10 },
-                      ]}
-                    >
-                      <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 12 }]}>
-                        <AccountMark name={item.name} category={item.category} size={38} />
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
-                            <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{item.name}</Text>
-                            {item.isCritical ? (
-                              <View style={[ui.badge, { backgroundColor: criticalBg, borderColor: criticalColor, borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
-                                <Text style={[ui.badgeText, { color: criticalColor, fontSize: 11.5 }]}>
-                                  {item.isPastDue ? 'Past Due' : 'Due Soon'}
-                                </Text>
-                              </View>
-                            ) : null}
-                          </View>
-                          <Text style={[ui.small, item.isCritical ? { color: criticalColor } : null]}>
-                            {`${formatShortActivityDate(item.dueDate)}${item.installmentLabel ? ` · ${item.installmentLabel}` : ''} · `}
-                            <Text style={statusLabel === 'Unpaid' ? { color: palette.neg } : undefined}>{statusLabel}</Text>
-                          </Text>
-                        </View>
-                      </View>
-                      <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
-                        <View style={{ alignItems: 'flex-end' }}>
-                          <AmountText
-                            value={formatCurrency(item.amount, currencySymbol)}
-                            style={[ui.value, { fontSize: 15.5 }, item.isCritical ? { color: criticalColor } : { color: palette.text }]}
-                          />
-                          {item.isPartiallyPaid ? (
-                            <Text style={[ui.small, { color: palette.posInk }]}>remaining</Text>
-                          ) : null}
-                        </View>
-                        {canEdit ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={`Pay ${item.name}`}
-                            onPress={() => setPayUpcomingTarget(item.payTarget)}
-                            hitSlop={4}
-                            style={{
-                              backgroundColor: isPrimaryPay ? payColors.background : palette.tint,
-                              borderColor: isPrimaryPay ? (isInspire ? (isLight ? 'rgba(255,255,255,0.42)' : 'rgba(9,13,20,0.3)') : payColors.background) : item.isPendingConfirmation ? palette.cardBorder : palette.brand,
-                              borderWidth: isInspire ? 1.5 : 1,
-                              minHeight: 34,
-                              paddingHorizontal: 14,
-                              paddingVertical: 5,
-                              borderRadius: 999,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <Text style={{ color: isPrimaryPay ? payColors.text : palette.accentInk, fontWeight: '700', fontSize: 13 }}>
-                              {item.isPendingConfirmation ? 'Details' : 'Pay'}
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </Pressable>
-                  );
-                })}
-            </Card></View>}
-
-            <Card style={{ padding: 16, gap: isInspire ? 6 : 2, borderRadius: 18, overflow: 'hidden' }}>
-              {isInspire ? <InspireCornerArt kind="corner-leaf" borderRadius={18} /> : null}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }]}>
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text accessibilityRole="header" style={ui.heading}>Payoff Strategy</Text>
-                  <Text style={ui.small}>
-                    {`${onboardingData.strategy === 'avalanche' ? 'Avalanche' : 'Snowball'} · Cards & Loans`}
-                  </Text>
-                </View>
-                <Pressable accessibilityRole="button" accessibilityLabel="See all payoff strategy details" style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]} onPress={() => navigate('debt', 'Strategy')}>
-                  <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
-                  <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
-                </Pressable>
-              </View>
-              {plan.payoffOrder.length ? plan.payoffOrder.slice(0, 3).map((item, idx) => {
-                const rowTone = inspireStrategyRows[idx % inspireStrategyRows.length];
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open payoff strategy details for ${item.name}`}
-                    onPress={() => navigate('debt', 'Strategy')}
-                    style={[
-                      !isInspire && idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
-                      ui.row,
-                      isInspire
-                        ? { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 10, borderRadius: 12, backgroundColor: rowTone.bg, borderWidth: 1.5, borderColor: rowTone.border }
-                        : { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11 },
-                    ]}
-                  >
-                    <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 10 }]}>
-                      <View style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 8,
-                        backgroundColor: isInspire ? palette.surface : palette.raised,
-                        borderWidth: isInspire ? 1.5 : 0,
-                        borderColor: palette.cardBorder,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}>
-                        <Text style={{ color: isInspire ? palette.accentInk : palette.text, fontSize: 13, fontWeight: '700' }}>{idx + 1}</Text>
-                      </View>
-                      <AccountMark name={item.name} category={item.category} size={38} />
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{item.name}</Text>
-                        <Text style={ui.small}><Text style={{ color: item.apr < 15 ? palette.posInk : palette.neg }}>{item.apr.toFixed(2)}%</Text> APR</Text>
-                      </View>
-                    </View>
-                    <View style={{
-                      backgroundColor: isInspire ? palette.surface : palette.selection,
-                      borderWidth: isInspire ? 1.5 : 0,
-                      borderColor: palette.cardBorder,
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 9,
-                    }}>
-                      <Text style={{ color: palette.selectionInk, fontSize: 12.5, fontWeight: '700' }}>{item.projectedPayoffLabel}</Text>
-                    </View>
-                  </Pressable>
-                );
-              }) : <Text style={[ui.small, { paddingVertical: 10 }]}>Add an active debt account to see its payoff order.</Text>}
-            </Card>
-            {/* Recent Activity */}
-            <Card style={{ padding: 16, gap: 2, borderRadius: 18, overflow: 'hidden' }}>
-              {isInspire ? <InspireCornerArt kind="corner-wave" borderRadius={18} /> : null}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
-                <Text accessibilityRole="header" style={ui.heading}>Recent Activity</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="See all recent activity"
-                  style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
-                  onPress={() => navigate('transactions')}
-                >
-                  <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
-                  <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
-                </Pressable>
-              </View>
-              {recentTxs.length === 0 ? (
-                <Text style={ui.text}>No recorded activity yet. Tap + in Transactions to record a payment or purchase.</Text>
-              ) : (
-                recentTxs.map((tx, idx) => {
-                    const dir = classifyCategoryDirection(tx.category);
-                    const isPayment = dir === 'decrease_debt';
-                    const txDebt = tx.accountId ? debtById.get(tx.accountId) : undefined;
-                    const rawAccountLabel = txDebt?.name;
-                    const isPaymentLikePayee = isPayment && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
-                    const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
-                    const titleLabel = isPaymentLikePayee ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : (tx.payee || (isPayment ? 'Payment' : 'Charge'));
-                    const subtitleLabel = rawAccountLabel || (isPayment ? 'Payment' : 'Charge');
-                    const amountColor = isPayment ? palette.posInk : palette.neg;
-                    return (
-                      <Pressable
-                        key={tx.id}
-                        accessibilityRole="button"
-                        accessibilityLabel={`View transaction ${titleLabel}`}
-                        onPress={() => navigate('transactions')}
-                        style={[
-                          idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
-                          ui.row,
-                          { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11 },
-                        ]}
-                      >
-                        <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 12 }]}>
-                          {rawAccountLabel ? (
-                            <AccountMark name={rawAccountLabel} category={txDebt?.category} size={38} />
-                          ) : (
-                            <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: isPayment ? palette.posSoft : (isLight ? 'rgba(217, 68, 54, 0.12)' : 'rgba(240, 139, 120, 0.14)'), borderWidth: isInspire ? 1 : 0, borderColor: palette.cardBorder, alignItems: 'center', justifyContent: 'center' }}>
-                              <Svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={amountColor} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                                <Path d={isPayment ? 'M12 5v14M18 13l-6 6-6-6' : 'M12 19V5M6 11l6-6 6 6'} />
-                              </Svg>
-                            </View>
-                          )}
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
-                              <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{titleLabel}</Text>
-                              {tx.isPending ? (
-                                <View style={[ui.badge, { backgroundColor: isLight ? '#FEF3C7' : '#2D2514', borderColor: isLight ? '#F59E0B' : '#FBBF24', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
-                                  <Text style={[ui.badgeText, { color: isLight ? '#B45309' : '#FBBF24', fontSize: 11.5 }]}>Pending</Text>
+            {(() => {
+              const homeStackCards: EditableCardItem[] = [
+                ...(trackingMode !== 'debt'
+                  ? [
+                      {
+                        id: 'hero',
+                        title: homeHero.title,
+                        canHide: false,
+                        render: () => {
+                          const heroPrimaryText = homeHero.isNotSet
+                            ? 'Not set'
+                            : formatCurrency(homeHero.amount ?? 0, currencySymbol);
+                          const heroInfoDetail =
+                            trackingMode === 'assets'
+                              ? 'Shows your total liquid cash or total assets and your planned monthly budget buffer.'
+                              : 'Shows your net worth (assets minus debt) and your planned monthly budget buffer.';
+                          const footerCta = homeHero.isNotSet
+                            ? { label: 'Add account', accessibilityLabel: 'Add an account in Accounts', onPress: () => navigate('debt') }
+                            : !incomeConfigured
+                              ? { label: 'Add income', accessibilityLabel: 'Add monthly income in Budget', onPress: () => navigate('budget') }
+                              : null;
+                          const footerStatusText = homeHero.isNotSet
+                            ? 'No accounts added'
+                            : !incomeConfigured
+                              ? 'Income not set'
+                              : homeHero.statusPill === 'SURPLUS'
+                                ? 'Monthly budget surplus'
+                                : homeHero.statusPill === 'TIGHT'
+                                  ? 'Balanced monthly plan'
+                                  : homeHero.statusPill === 'SHORTFALL'
+                                    ? 'Over planned budget'
+                                    : 'Resolve loan link';
+                          return (
+                            <Card style={{ padding: 16, gap: 7, borderRadius: 20, overflow: 'hidden', backgroundColor: palette.hero, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.homeBorder }}>
+                              {isInspire ? (
+                                <InspireHorizonBackground borderRadius={20} />
+                              ) : (
+                                <>
+                                  <HeroGradient home borderRadius={20} />
+                                  <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -78, top: -90, width: 220, height: 220, borderRadius: 110, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.28)' }} />
+                                  <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -98, top: -110, width: 260, height: 260, borderRadius: 130, borderWidth: 16, borderColor: 'rgba(255,255,255,0.06)' }} />
+                                </>
+                              )}
+                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start' }]}>
+                                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                                  <View style={[ui.row, { gap: 4, alignItems: 'center' }]}>
+                                    <Text accessibilityRole="header" style={[ui.heading, { fontSize: 18, color: palette.homeInk }]}>
+                                      {homeHero.title}
+                                    </Text>
+                                    <InformationButton
+                                      color={palette.homeInk}
+                                      onVisibilityChange={setHomeInformationOpen}
+                                      label={homeHero.title}
+                                      detail={heroInfoDetail}
+                                    />
+                                  </View>
+                                  <Text style={[ui.small, { color: palette.homeSecondary, fontWeight: '600' }]}>
+                                    {homeHero.subtitle}
+                                  </Text>
                                 </View>
+                                <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                                  <View style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 4,
+                                    borderRadius: 999,
+                                    backgroundColor: palette.homePillBg,
+                                    borderWidth: isInspire ? 1.5 : 1,
+                                    borderColor: isInspire ? palette.brand : palette.homeBorder,
+                                  }}>
+                                    <Text style={{ color: palette.homeInk, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 }}>
+                                      {homeHero.statusPill}
+                                    </Text>
+                                  </View>
+                                  <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14 }} />
+                                </View>
+                              </View>
+
+                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
+                                <View style={{ flex: 1, minWidth: 0 }}>
+                                  <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
+                                    {heroPrimaryText}
+                                  </Text>
+                                </View>
+                                <View style={{
+                                  minWidth: 88,
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 6,
+                                  borderRadius: 12,
+                                  backgroundColor: isInspire ? (isLight ? 'rgba(255,255,255,0.72)' : 'rgba(7,19,26,0.48)') : 'rgba(255,255,255,0.20)',
+                                  borderWidth: isInspire ? 1.5 : 1,
+                                  borderColor: palette.homeBorder,
+                                  borderLeftWidth: isInspire ? 3 : 1,
+                                  borderLeftColor: isInspire ? palette.brand : palette.homeBorder,
+                                  alignItems: 'flex-start',
+                                }}>
+                                  <Text style={{ color: palette.homeInk, fontSize: 23, fontWeight: '800', lineHeight: 25 }}>
+                                    {homeHero.bufferPercent !== null ? `${homeHero.bufferPercent}%` : '—'}
+                                  </Text>
+                                  <Text style={{ color: palette.homeSecondary, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, lineHeight: 13, marginTop: 2 }}>
+                                    BUFFER
+                                  </Text>
+                                </View>
+                              </View>
+
+                              <View style={{ flexDirection: 'row', gap: 6 }}>
+                                {[0, 1, 2, 3, 4, 5, 6].map(segmentIdx => {
+                                  const segFill = segmentIdx < homeHero.segmentFillCount ? 1 : 0;
+                                  const segColor = isInspire ? INSPIRE_BAR_COLORS[segmentIdx % INSPIRE_BAR_COLORS.length] : palette.homeFill;
+                                  return (
+                                    <View
+                                      key={segmentIdx}
+                                      style={{
+                                        flex: 1,
+                                        height: 9,
+                                        borderRadius: 999,
+                                        backgroundColor: palette.homeTrack,
+                                        borderWidth: isInspire ? 1.2 : 0,
+                                        borderColor: palette.graphOutline,
+                                        overflow: 'hidden',
+                                      }}
+                                    >
+                                      {segFill > 0 ? (
+                                        <View style={{ width: '100%', height: '100%', backgroundColor: segColor, borderRadius: 999 }} />
+                                      ) : null}
+                                    </View>
+                                  );
+                                })}
+                              </View>
+
+                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                                {isInspire ? (
+                                  <InspireQuote slot="heroFooter" color={palette.homeQuote} style={{ flex: 1, fontSize: 12 }} />
+                                ) : (
+                                  <Text style={[ui.small, { flex: 1, color: palette.homeSecondary, fontSize: 11.5 }]}>
+                                    {footerStatusText}
+                                  </Text>
+                                )}
+                                {footerCta ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={footerCta.accessibilityLabel}
+                                    style={[
+                                      ui.row,
+                                      isInspire
+                                        ? { gap: 4, alignItems: 'center', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1.5, borderColor: palette.brand }
+                                        : { gap: 4, alignItems: 'center', paddingVertical: 4 },
+                                    ]}
+                                    onPress={footerCta.onPress}
+                                  >
+                                    <Text style={{ color: isInspire ? palette.homeCta : palette.homeInk, fontSize: 13, fontWeight: '700' }}>
+                                      {footerCta.label}
+                                    </Text>
+                                    <AppIcon name="chevronRight" size={14} color={isInspire ? palette.homeCta : palette.homeInk} />
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            </Card>
+                          );
+                        },
+                      },
+                    ]
+                  : [
+                      {
+                        id: 'hero',
+                        title: isZeroDebtVerified ? 'Debt-Free ($0 owed)' : 'Debt-Free Date',
+                        canHide: false,
+                        render: () => (
+                    <Card style={{ padding: 16, gap: 7, borderRadius: 20, overflow: 'hidden', backgroundColor: palette.hero, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.homeBorder }}>
+                      {isInspire ? (
+                        <InspireHorizonBackground borderRadius={20} />
+                      ) : (
+                        <>
+                          <HeroGradient home borderRadius={20} />
+                          <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -78, top: -90, width: 220, height: 220, borderRadius: 110, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.28)' }} />
+                          <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -98, top: -110, width: 260, height: 260, borderRadius: 130, borderWidth: 16, borderColor: 'rgba(255,255,255,0.06)' }} />
+                        </>
+                      )}
+                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start' }]}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                          <View style={[ui.row, { gap: 4, alignItems: 'center' }]}>
+                            <Text accessibilityRole="header" style={[ui.heading, { fontSize: 18, color: palette.homeInk }]}>
+                              {isZeroDebtVerified ? 'Debt-Free ($0 owed)' : 'Debt-Free Date'}
+                            </Text>
+                            <InformationButton
+                              color={palette.homeInk}
+                              onVisibilityChange={setHomeInformationOpen}
+                              label={isZeroDebtVerified ? 'Safe to Spend & Savings Rate' : 'Debt-Free Estimate'}
+                              detail={
+                                isZeroDebtVerified
+                                  ? 'Your verified accounts currently have $0 debt owed. Safe to Spend reflects monthly income minus recurring bills, cap overages, active savings goal contributions, and unsettled 14-day obligations.'
+                                  : 'Your estimated debt-free date based on your current balances, APRs, and repayment strategy.'
+                              }
+                            />
+                          </View>
+                          <Text style={[ui.small, { color: palette.homeSecondary, fontWeight: '600' }]}>
+                            {isZeroDebtVerified ? 'Safe to Spend · Monthly surplus' : hasAutoDebt ? 'Cards / Loans & Auto' : 'Cards & Loans'}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                          <View style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                            backgroundColor: palette.homePillBg,
+                            borderWidth: isInspire ? 1.5 : 1,
+                            borderColor: isInspire ? palette.brand : palette.homeBorder,
+                          }}>
+                            <Text style={{ color: palette.homeInk, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 }}>
+                              {isZeroDebtVerified ? '$0 OWED' : 'ESTIMATE'}
+                            </Text>
+                          </View>
+                          <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14 }} />
+                        </View>
+                      </View>
+
+                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
+                            {isZeroDebtVerified
+                              ? (monthlyIncomeTotal > 0 && safeExtra ? formatCurrency(safeExtra.safeExtraAmount, currencySymbol) : 'Add income')
+                              : displayEstimateDate}
+                          </Text>
+                        </View>
+                        <View style={{
+                          minWidth: 88,
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 12,
+                          backgroundColor: isInspire ? (isLight ? 'rgba(255,255,255,0.72)' : 'rgba(7,19,26,0.48)') : 'rgba(255,255,255,0.20)',
+                          borderWidth: isInspire ? 1.5 : 1,
+                          borderColor: palette.homeBorder,
+                          borderLeftWidth: isInspire ? 3 : 1,
+                          borderLeftColor: isInspire ? palette.brand : palette.homeBorder,
+                          alignItems: 'flex-start',
+                        }}>
+                          <Text style={{ color: palette.homeInk, fontSize: 23, fontWeight: '800', lineHeight: 25 }}>
+                            {isZeroDebtVerified ? (zeroDebtSavingsRate !== null ? `${zeroDebtSavingsRate}%` : '—') : (plan.monthsToPayoff ?? '—')}
+                          </Text>
+                          <Text style={{ color: palette.homeSecondary, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, lineHeight: 13, marginTop: 2 }}>
+                            {isZeroDebtVerified ? 'SAVINGS\nRATE' : 'MONTHS\nTO GO'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {!isZeroDebtVerified && safeExtra?.status === 'surplus' && safeExtra.safeExtraAmount > 0 && plan.firstTarget ? (
+                        <View style={[ui.row, { gap: 8, flexWrap: 'wrap', alignItems: 'center' }]}>
+                          <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: '#D5F5DC' }}>
+                            <Text style={{ color: '#185A2B', fontSize: 12, fontWeight: '700' }}>{`Safe Extra: ${formatCurrency(safeExtra.safeExtraAmount, currencySymbol)}`}</Text>
+                          </View>
+                          <Pressable accessibilityRole="button" onPress={() => { setStrategyBoostAmount(safeExtra.safeExtraAmount); navigate('debt', 'Strategy'); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1, borderColor: palette.homeBorder }}>
+                            <Text style={{ color: palette.homeInk, fontSize: 12, fontWeight: '700' }}>Boost #1</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {[0, 1, 2, 3, 4, 5, 6].map(segmentIdx => {
+                          const barPercent = isZeroDebtVerified ? Math.max(0, Math.min(100, zeroDebtSavingsRate ?? 0)) : freedomPercent;
+                          const segFill = Math.max(0, Math.min(1, (barPercent / 100) * 7 - segmentIdx));
+                          const segColor = isInspire ? INSPIRE_BAR_COLORS[segmentIdx % INSPIRE_BAR_COLORS.length] : palette.homeFill;
+                          return (
+                            <View
+                              key={segmentIdx}
+                              style={{
+                                flex: 1,
+                                height: 9,
+                                borderRadius: 999,
+                                backgroundColor: palette.homeTrack,
+                                borderWidth: isInspire ? 1.2 : 0,
+                                borderColor: palette.graphOutline,
+                                overflow: 'hidden',
+                              }}
+                            >
+                              {segFill > 0 ? (
+                                <View style={{ width: `${segFill * 100}%`, height: '100%', backgroundColor: segColor, borderRadius: 999 }} />
                               ) : null}
                             </View>
-                            <Text style={ui.small} numberOfLines={1}>{subtitleLabel}</Text>
+                          );
+                        })}
+                      </View>
+
+                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                        {isInspire ? (
+                          <InspireQuote slot="heroFooter" color={palette.homeQuote} style={{ flex: 1, fontSize: 12 }} />
+                        ) : (
+                          <Text style={[ui.small, { flex: 1, color: palette.homeSecondary, fontSize: 11.5 }]}>
+                            {isZeroDebtVerified ? 'Keep your monthly surplus growing.' : 'Keep building your freedom.'}
+                          </Text>
+                        )}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={isZeroDebtVerified
+                            ? (monthlyIncomeTotal > 0 ? 'Open Budget' : 'Add monthly income in Budget')
+                            : `Change payoff strategy. Currently ${onboardingData.strategy === 'avalanche' ? 'Avalanche' : onboardingData.strategy === 'custom' ? 'Custom' : 'Snowball'}`}
+                          style={[
+                            ui.row,
+                            isInspire
+                              ? { gap: 4, alignItems: 'center', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1.5, borderColor: palette.brand }
+                              : { gap: 4, alignItems: 'center', paddingVertical: 4 },
+                          ]}
+                          onPress={() => navigate(isZeroDebtVerified ? 'budget' : 'debt', isZeroDebtVerified ? undefined : 'Strategy')}
+                        >
+                          <Text style={{ color: isInspire ? palette.homeCta : palette.homeInk, fontSize: 13, fontWeight: '700' }}>
+                            {isZeroDebtVerified
+                              ? (monthlyIncomeTotal > 0 ? 'Budget' : 'Add income')
+                              : (onboardingData.strategy === 'avalanche' ? 'Avalanche' : onboardingData.strategy === 'custom' ? 'Custom' : 'Snowball')}
+                          </Text>
+                          <AppIcon name="chevronRight" size={14} color={isInspire ? palette.homeCta : palette.homeInk} />
+                        </Pressable>
+                      </View>
+                    </Card>
+                  ),
+                },
+                    ]),
+                ...(trackingMode !== 'assets' && (pairingAudit.divergentLinks.length > 0 || pairingAudit.invalidLinks.length > 0)
+                  ? [
+                      {
+                        id: 'pairing_review',
+                        title: 'Legacy loan links',
+                        render: () => (
+                          <View onLayout={event => { pairingReviewY.current = event.nativeEvent.layout.y; }}>
+                            <Card>
+                              <Text style={ui.heading}>Legacy loan links to review</Text>
+                              <Text style={ui.text}>Review mismatched or stale loan links.</Text>
+                              {!canEdit ? (
+                                <Text style={ui.small}>Only household members or owners can resolve legacy loan links.</Text>
+                              ) : (
+                                <>
+                                  {pairingAudit.divergentLinks.map(link => (
+                                    <View key={`div:${link.debt.id}`} style={[ui.divider, { gap: 8 }]}>
+                                      <Text style={ui.heading}>{link.debt.name} · {link.debt.category}</Text>
+                                      <Text style={ui.small}>
+                                        {`Loan: ${formatCurrency(link.debt.minimumPayment, currencySymbol)} / month${link.debt.dueDay !== null ? ` · due day ${link.debt.dueDay}` : ' · no due day'}`}
+                                      </Text>
+                                      <Text style={ui.small}>
+                                        {`Legacy bill (${link.bill.name}): ${formatCurrency(moneyToMajor(link.bill.amount), currencySymbol)} / month · due day ${link.bill.dueDay}`}
+                                      </Text>
+                                      <View style={[ui.row, { flexWrap: 'wrap', gap: 8 }]}>
+                                        {link.debt.dueDay !== null && link.debt.minimumPayment > 0 ? (
+                                          <Pressable
+                                            accessibilityRole="button"
+                                            disabled={!canEdit || pairingBusy}
+                                            onPress={() => void handleResolveDivergentLink(link, 'use_loan')}
+                                            style={ui.button}
+                                          >
+                                            <Text style={[ui.buttonText, { color: palette.brand }]}>Use loan terms</Text>
+                                          </Pressable>
+                                        ) : null}
+                                        <Pressable
+                                          accessibilityRole="button"
+                                          disabled={!canEdit || pairingBusy}
+                                          onPress={() => void handleResolveDivergentLink(link, 'use_bill')}
+                                          style={ui.button}
+                                        >
+                                          <Text style={[ui.buttonText, { color: palette.brand }]}>Use bill terms</Text>
+                                        </Pressable>
+                                      </View>
+                                    </View>
+                                  ))}
+                                  {pairingAudit.invalidLinks.map(item => (
+                                    <View key={`inv:${item.debtId}`} style={[ui.divider, { gap: 8 }]}>
+                                      <Text style={ui.heading}>{item.debt?.name ?? item.bill?.name ?? 'Saved loan link'}</Text>
+                                      <Text style={ui.small}>
+                                        {item.reason === 'missing_debt'
+                                          ? 'This legacy link points to a loan account that is no longer available.'
+                                          : item.reason === 'missing_bill' || item.reason === 'inactive_bill'
+                                            ? 'This legacy link points to a recurring bill that is missing or ended.'
+                                            : item.reason === 'duplicate_bill'
+                                              ? 'Multiple loans point to the same legacy recurring bill and cannot be unified automatically.'
+                                              : 'This legacy link points to an incompatible recurring item.'}
+                                      </Text>
+                                    </View>
+                                  ))}
+                                </>
+                              )}
+                            </Card>
                           </View>
-                        </View>
-                        <View style={{ alignItems: 'flex-end', minWidth: 0, flexShrink: 0, gap: 2 }}>
-                          <AmountText
-                            value={isPayment ? `−${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}` : `+${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`}
-                            style={[ui.value, { fontSize: 15.5, color: amountColor }]}
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(trackingMode !== 'assets' && incompleteLoanSchedules.length > 0
+                  ? [
+                      {
+                        id: 'incomplete_loans',
+                        title: 'Loan due dates needed',
+                        render: () => (
+                          <Card>
+                            <Text style={ui.heading}>Loan due dates needed</Text>
+                            <Text style={ui.small}>These accounts are included in Budget but cannot appear in payment reminders until a due day is set.</Text>
+                            {incompleteLoanSchedules.map(debt => (
+                              <Pressable key={debt.id} accessibilityRole="button" disabled={!canEdit} onPress={() => openEditDebtEditor(debt)} style={ui.button}>
+                                <Text style={ui.buttonText}>{debt.name} - Set due day</Text>
+                              </Pressable>
+                            ))}
+                          </Card>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(trackingMode !== 'assets' && !isZeroDebtVerified && homeActiveDebts.length > 0
+                  ? [
+                      {
+                        id: 'snapshot',
+                        title: 'Balance Snapshot',
+                        render: () => (
+                          <SnapshotCard
+                            debts={homeActiveDebts}
+                            referenceDebts={onboardingData.debts}
+                            mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
+                            transactions={transactions}
+                            loanBillPairs={loanBillPairs}
+                            historicalBillIdsByDebtId={historicalLoanBillIds}
+                            todayDate={todayKey}
+                            currencyCode={currencyCode}
+                            currencySymbol={currencySymbol}
+                            onInformationVisibilityChange={setHomeInformationOpen}
                           />
-                          <Text style={ui.small}>{formatShortActivityDate(tx.date)}</Text>
-                        </View>
-                      </Pressable>
-                    );
-                  })
-              )}
-            </Card>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(upcomingItems.length > 0
+                  ? [
+                      {
+                        id: 'upcoming',
+                        title: 'Upcoming',
+                        render: () => (
+                          <View onLayout={event => { upcomingSectionY.current = event.nativeEvent.layout.y; }}>
+                            <Card style={{ padding: 16, gap: 2, borderRadius: 18, overflow: 'hidden' }}>
+                              {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={18} /> : null}
+                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
+                                <Text accessibilityRole="header" style={ui.heading}>Upcoming</Text>
+                                {displaySortedUpcomingItems.length > 4 ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={trackingMode !== 'debt' ? 'See all upcoming obligations in Transactions' : (showAllUpcoming ? 'Show fewer upcoming bills' : 'Show all upcoming bills')}
+                                    style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
+                                    onPress={() => {
+                                      if (trackingMode !== 'debt') {
+                                        navigate('transactions', 'Upcoming');
+                                      } else {
+                                        toggleShowAllUpcoming();
+                                      }
+                                    }}
+                                  >
+                                    <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>
+                                      {trackingMode === 'debt' && showAllUpcoming ? 'Show less' : `See all (${displaySortedUpcomingItems.length})`}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                              {upcomingItems.map((item, idx) => {
+                                const isPrimaryPay = !item.isPendingConfirmation && (isLight || idx === 0);
+                                const statusLabel = item.settlementStatus === 'pending_confirmation'
+                                  ? 'Pending'
+                                  : item.isPartiallyPaid
+                                    ? `Partial - ${formatCurrency(item.totalPaid, currencySymbol)}`
+                                    : 'Unpaid';
+                                return (
+                                  <Pressable
+                                    key={item.id}
+                                    accessibilityRole={canEdit ? 'button' : undefined}
+                                    accessibilityLabel={`Pay ${item.name} due ${item.dueDate}`}
+                                    disabled={!canEdit}
+                                    onPress={() => { if (canEdit) setPayUpcomingTarget(item.payTarget); }}
+                                    style={[
+                                      idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                                      ui.row,
+                                      { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, gap: 10 },
+                                    ]}
+                                  >
+                                    <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 12 }]}>
+                                      <AccountMark name={item.name} category={item.category} size={38} />
+                                      <View style={{ flex: 1, minWidth: 0 }}>
+                                        <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
+                                          <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{item.name}</Text>
+                                          {item.isCritical ? (
+                                            <View style={[ui.badge, { backgroundColor: criticalBg, borderColor: criticalColor, borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
+                                              <Text style={[ui.badgeText, { color: criticalColor, fontSize: 11.5 }]}>
+                                                {item.isPastDue ? 'Past Due' : 'Due Soon'}
+                                              </Text>
+                                            </View>
+                                          ) : null}
+                                        </View>
+                                        <Text style={[ui.small, item.isCritical ? { color: criticalColor } : null]}>
+                                          {`${formatShortActivityDate(item.dueDate)}${item.installmentLabel ? ` · ${item.installmentLabel}` : ''} · `}
+                                          <Text style={statusLabel === 'Unpaid' ? { color: palette.neg } : undefined}>{statusLabel}</Text>
+                                        </Text>
+                                      </View>
+                                    </View>
+                                    <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                                      <View style={{ alignItems: 'flex-end' }}>
+                                        <AmountText
+                                          value={formatCurrency(item.amount, currencySymbol)}
+                                          style={[ui.value, { fontSize: 15.5 }, item.isCritical ? { color: criticalColor } : { color: palette.text }]}
+                                        />
+                                        {item.isPartiallyPaid ? (
+                                          <Text style={[ui.small, { color: palette.posInk }]}>remaining</Text>
+                                        ) : null}
+                                      </View>
+                                      {canEdit ? (
+                                        <Pressable
+                                          accessibilityRole="button"
+                                          accessibilityLabel={`Pay ${item.name}`}
+                                          onPress={() => setPayUpcomingTarget(item.payTarget)}
+                                          hitSlop={4}
+                                          style={{
+                                            backgroundColor: isPrimaryPay ? payColors.background : palette.tint,
+                                            borderColor: isPrimaryPay ? (isInspire ? (isLight ? 'rgba(255,255,255,0.42)' : 'rgba(9,13,20,0.3)') : payColors.background) : item.isPendingConfirmation ? palette.cardBorder : palette.brand,
+                                            borderWidth: isInspire ? 1.5 : 1,
+                                            minHeight: 34,
+                                            paddingHorizontal: 14,
+                                            paddingVertical: 5,
+                                            borderRadius: 999,
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                          }}
+                                        >
+                                          <Text style={{ color: isPrimaryPay ? payColors.text : palette.accentInk, fontWeight: '700', fontSize: 13 }}>
+                                            {item.isPendingConfirmation ? 'Details' : 'Pay'}
+                                          </Text>
+                                        </Pressable>
+                                      ) : null}
+                                    </View>
+                                  </Pressable>
+                                );
+                              })}
+                            </Card>
+                          </View>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(trackingMode !== 'debt' && featuredSavingsGoal
+                  ? [
+                      {
+                        id: 'savings_goal',
+                        title: 'Savings Goal',
+                        render: () => {
+                          const goalProj = calculateGoalProjection(featuredSavingsGoal, todayKey, currencyCode);
+                          return (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Open savings goal ${featuredSavingsGoal.name} in Budget`}
+                              onPress={() => navigate('budget')}
+                            >
+                              <Card style={{ padding: 16, gap: 10, borderRadius: 18, overflow: 'hidden' }}>
+                                <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                                  <Text accessibilityRole="header" style={ui.heading}>Savings Goal</Text>
+                                  <View style={[ui.row, { gap: 4, alignItems: 'center' }]}>
+                                    <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>Budget</Text>
+                                    <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
+                                  </View>
+                                </View>
+                                <View style={{ gap: 6 }}>
+                                  <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
+                                    <Text numberOfLines={1} style={[ui.heading, { flex: 1, fontSize: 15.5 }]}>
+                                      {featuredSavingsGoal.name}
+                                    </Text>
+                                    <AmountText
+                                      style={[ui.small, { fontWeight: '700', color: goalProj.isComplete ? palette.posInk : palette.text }]}
+                                      value={`${formatCurrency(featuredSavingsGoal.savedAmount, currencySymbol)} / ${formatCurrency(featuredSavingsGoal.targetAmount, currencySymbol)}`}
+                                    />
+                                  </View>
+                                  <Bar percent={goalProj.progressPercent} color={goalProj.isComplete ? palette.posInk : palette.brand} />
+                                </View>
+                              </Card>
+                            </Pressable>
+                          );
+                        },
+                      },
+                    ]
+                  : []),
+                ...(trackingMode !== 'assets' && !isZeroDebtVerified && homeActiveDebts.length > 0
+                  ? [
+                      {
+                        id: 'payoff_strategy',
+                        title: 'Payoff Strategy',
+                        render: () => (
+                          <Card style={{ padding: 16, gap: isInspire ? 6 : 2, borderRadius: 18, overflow: 'hidden' }}>
+                            {isInspire ? <InspireCornerArt kind="corner-leaf" borderRadius={18} /> : null}
+                            <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }]}>
+                              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text accessibilityRole="header" style={ui.heading}>Payoff Strategy</Text>
+                                <Text style={ui.small}>
+                                  {`${onboardingData.strategy === 'avalanche' ? 'Avalanche' : 'Snowball'} · Cards & Loans`}
+                                </Text>
+                              </View>
+                              <Pressable accessibilityRole="button" accessibilityLabel="See all payoff strategy details" style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]} onPress={() => navigate('debt', 'Strategy')}>
+                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
+                                <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
+                              </Pressable>
+                            </View>
+                            {plan.payoffOrder.length ? plan.payoffOrder.slice(0, 3).map((item, idx) => {
+                              const rowTone = inspireStrategyRows[idx % inspireStrategyRows.length];
+                              return (
+                                <Pressable
+                                  key={item.id}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Open payoff strategy details for ${item.name}`}
+                                  onPress={() => navigate('debt', 'Strategy')}
+                                  style={[
+                                    !isInspire && idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                                    ui.row,
+                                    isInspire
+                                      ? { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 10, borderRadius: 12, backgroundColor: rowTone.bg, borderWidth: 1.5, borderColor: rowTone.border }
+                                      : { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11 },
+                                  ]}
+                                >
+                                  <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 10 }]}>
+                                    <View style={{
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: 8,
+                                      backgroundColor: isInspire ? palette.surface : palette.raised,
+                                      borderWidth: isInspire ? 1.5 : 0,
+                                      borderColor: palette.cardBorder,
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                    }}>
+                                      <Text style={{ color: isInspire ? palette.accentInk : palette.text, fontSize: 13, fontWeight: '700' }}>{idx + 1}</Text>
+                                    </View>
+                                    <AccountMark name={item.name} category={item.category} size={38} />
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                      <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{item.name}</Text>
+                                      <Text style={ui.small}><Text style={{ color: item.apr < 15 ? palette.posInk : palette.neg }}>{item.apr.toFixed(2)}%</Text> APR</Text>
+                                    </View>
+                                  </View>
+                                  <View style={{
+                                    backgroundColor: isInspire ? palette.surface : palette.selection,
+                                    borderWidth: isInspire ? 1.5 : 0,
+                                    borderColor: palette.cardBorder,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 9,
+                                  }}>
+                                    <Text style={{ color: palette.selectionInk, fontSize: 12.5, fontWeight: '700' }}>{item.projectedPayoffLabel}</Text>
+                                  </View>
+                                </Pressable>
+                              );
+                            }) : <Text style={[ui.small, { paddingVertical: 10 }]}>Add an active debt account to see its payoff order.</Text>}
+                          </Card>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...((trackingMode !== 'debt' ? recentTxs.length > 0 : transactions.length > 0)
+                  ? [
+                      {
+                        id: 'recent_activity',
+                        title: 'Recent Activity',
+                        render: () => (
+                          <Card style={{ padding: 16, gap: 2, borderRadius: 18, overflow: 'hidden' }}>
+                            {isInspire ? <InspireCornerArt kind="corner-wave" borderRadius={18} /> : null}
+                            <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
+                              <Text accessibilityRole="header" style={ui.heading}>Recent Activity</Text>
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="See all recent activity"
+                                style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
+                                onPress={() => navigate('transactions')}
+                              >
+                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
+                                <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
+                              </Pressable>
+                            </View>
+                            {recentTxs.length === 0 ? (
+                              <Text style={ui.text}>No recorded activity yet. Tap + in Transactions to record a payment or purchase.</Text>
+                            ) : (
+                              recentTxs.map((tx, idx) => {
+                                const dir = classifyCategoryDirection(tx.category);
+                                const isCashOnly = dir === 'cash_only';
+                                const isCashInflow = tx.category === 'cash_deposit' || tx.category === 'goal_withdrawal';
+                                const isCashTransfer = tx.category === 'transfer';
+                                const isPayment = dir === 'decrease_debt';
+                                const txDebt = tx.accountId ? debtById.get(tx.accountId) : undefined;
+                                const txCash = tx.cashAccountId ? cashAccountById.get(tx.cashAccountId) : undefined;
+                                const rawAccountLabel = txDebt?.name ?? txCash?.name;
+                                const isPaymentLikePayee = isPayment && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
+                                const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
+                                const cashFallbackTitle =
+                                  tx.category === 'cash_deposit'
+                                    ? 'Deposit'
+                                    : tx.category === 'cash_withdrawal'
+                                      ? 'Withdrawal'
+                                      : tx.category === 'transfer'
+                                        ? 'Transfer'
+                                        : tx.category === 'goal_contribution'
+                                          ? 'Goal Contribution'
+                                          : tx.category === 'goal_withdrawal'
+                                            ? 'Goal Withdrawal'
+                                            : tx.category === 'debit_bill'
+                                              ? 'Bill Payment'
+                                              : 'Expense';
+                                const titleLabel = isCashOnly
+                                  ? (tx.payee || cashFallbackTitle)
+                                  : isPaymentLikePayee
+                                    ? 'Payment'
+                                    : isBalanceAdj
+                                      ? 'Balance Adjustment'
+                                      : (tx.payee || (isPayment ? 'Payment' : 'Charge'));
+                                const subtitleLabel = rawAccountLabel || (isCashOnly
+                                  ? (tx.category === 'goal_contribution' || tx.category === 'goal_withdrawal' ? 'Savings Goal' : 'Cash')
+                                  : (isPayment ? 'Payment' : 'Charge'));
+                                const isPositiveTone = isCashOnly ? isCashInflow : isPayment;
+                                const amountColor = isCashOnly && isCashTransfer
+                                  ? palette.text
+                                  : isPositiveTone
+                                    ? palette.posInk
+                                    : palette.neg;
+                                const amountDisplay = isCashOnly
+                                  ? (isCashInflow
+                                    ? `+${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`
+                                    : isCashTransfer
+                                      ? formatCurrency(moneyToMajor(tx.amount), currencySymbol)
+                                      : `−${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`)
+                                  : (isPayment
+                                    ? `−${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`
+                                    : `+${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`);
+                                return (
+                                  <Pressable
+                                    key={tx.id}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`View transaction ${titleLabel}`}
+                                    onPress={() => navigate('transactions')}
+                                    style={[
+                                      idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                                      ui.row,
+                                      { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11 },
+                                    ]}
+                                  >
+                                    <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 12 }]}>
+                                      {txDebt ? (
+                                        <AccountMark name={txDebt.name} category={txDebt.category} size={38} />
+                                      ) : (
+                                        <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: isCashOnly && isCashTransfer ? palette.raised : isPositiveTone ? palette.posSoft : (isLight ? 'rgba(217, 68, 54, 0.12)' : 'rgba(240, 139, 120, 0.14)'), borderWidth: isInspire ? 1 : 0, borderColor: palette.cardBorder, alignItems: 'center', justifyContent: 'center' }}>
+                                          <Svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={amountColor} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                                            <Path d={isPositiveTone ? 'M12 5v14M18 13l-6 6-6-6' : 'M12 19V5M6 11l6-6 6 6'} />
+                                          </Svg>
+                                        </View>
+                                      )}
+                                      <View style={{ flex: 1, minWidth: 0 }}>
+                                        <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
+                                          <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{titleLabel}</Text>
+                                          {tx.isPending ? (
+                                            <View style={[ui.badge, { backgroundColor: isLight ? '#FEF3C7' : '#2D2514', borderColor: isLight ? '#F59E0B' : '#FBBF24', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
+                                              <Text style={[ui.badgeText, { color: isLight ? '#B45309' : '#FBBF24', fontSize: 11.5 }]}>Pending</Text>
+                                            </View>
+                                          ) : null}
+                                        </View>
+                                        <Text style={ui.small} numberOfLines={1}>{subtitleLabel}</Text>
+                                      </View>
+                                    </View>
+                                    <View style={{ alignItems: 'flex-end', minWidth: 0, flexShrink: 0, gap: 2 }}>
+                                      <AmountText
+                                        value={amountDisplay}
+                                        style={[ui.value, { fontSize: 15.5, color: amountColor }]}
+                                      />
+                                      <Text style={ui.small}>{formatShortActivityDate(tx.date)}</Text>
+                                    </View>
+                                  </Pressable>
+                                );
+                              })
+                            )}
+                          </Card>
+                        ),
+                      },
+                    ]
+                  : []),
+              ];
+              return (
+                <EditableCardStack
+                  tab="home"
+                  ownerKey={scopedCardLayoutOwnerKey(cardLayoutOwnerKey, trackingMode)}
+                  hapticsEnabled={hapticsEnabled}
+                  onDragActiveChange={setHomeScrollBlocked}
+                  cards={homeStackCards}
+                />
+              );
+            })()}
           </PullToRefreshScrollView>
         </View>
       );
     }}</HomeAppearance>
   ), [
+    trackingMode,
+    homeHero,
+    incomeConfigured,
+    featuredSavingsGoal,
     welcomePending,
     appActive,
     showSettings,
@@ -2281,21 +2950,16 @@ export function HomeScreen({
     closeWelcome,
     greetingName,
     householdTimeZone,
-    overdueItems,
-    futureUpcomingItems,
-    pendingTxCount,
+    displayOverdueItems,
+    displayFutureUpcomingItems,
+    displayPendingTxCount,
     reloading,
     localError,
     reloadFeedback,
-    archivedPaidOffIds,
-    cashAccounts,
-    onboardingData.irregularBillScheduleByBillId,
-    onboardingData.loanBillPairingByDebtId,
-    recurringBills,
-    savingsGoals,
+    dismissedReloadFeedback,
     financeRecordsVerified,
     pairingReviewCount,
-    sortedUpcomingItems.length,
+    displaySortedUpcomingItems.length,
     closePaySheet,
     transactions,
     loanBillPairs,
@@ -2330,10 +2994,14 @@ export function HomeScreen({
     toggleShowAllUpcoming,
     recentTxs,
     debtById,
+    cashAccountById,
     todayKey,
     isZeroDebtVerified,
     monthlyIncomeTotal,
     zeroDebtSavingsRate,
+    homeScrollBlocked,
+    cardLayoutOwnerKey,
+    hapticsEnabled,
   ]);
 
   return (
@@ -2353,6 +3021,7 @@ export function HomeScreen({
       budget={renderBudget}
       progress={renderProgress}
       home={renderHome}
+      externalNavigationRequest={externalNavRequest}
     />
   );
 }

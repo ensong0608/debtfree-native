@@ -6,7 +6,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
+import { Pressable, ScrollView, Text, View, appearanceColor, useNativeAppearance } from './NativeAppearance';
 import { AppIcon, type AppIconName } from './AppIcon';
 import Svg, { Path } from 'react-native-svg';
 import { AdaptiveModal } from './ModalOverlay';
@@ -17,6 +17,7 @@ export type DropdownOption<T extends string | number> = {
   label: string;
   subtitle?: string;
   icon?: AppIconName;
+  iconColor?: string;
 };
 
 export type SelectDropdownProps<T extends string | number> = {
@@ -48,12 +49,16 @@ export function SelectDropdown<T extends string | number>({
   accessibilityLabel,
   disabled = false,
 }: SelectDropdownProps<T>) {
-  const { palette } = useNativeAppearance();
+  const { palette, isLight, isInspire, accentColor } = useNativeAppearance();
   const bottomInset = useBottomInset();
   const [modalVisible, setModalVisible] = useState(false);
 
   const selectedOption = options.find(opt => opt.value === value);
   const displayLabel = selectedOption ? selectedOption.label : placeholder;
+  const resolveBadgeColors = (hex: string) => {
+    const fg = appearanceColor(hex, isLight, accentColor, isInspire);
+    return { fg, bg: `${fg}1F`, border: `${fg}45` };
+  };
 
   return (
     <View style={[styles.container, style]}>
@@ -81,9 +86,18 @@ export function SelectDropdown<T extends string | number>({
         ]}
       >
         <View style={styles.triggerContent}>
-          {!compact && selectedOption?.icon && (
-            <AppIcon name={selectedOption.icon} size={18} color={palette.brand} style={styles.leadingIcon} />
-          )}
+          {!compact && selectedOption?.icon ? (
+            selectedOption.iconColor ? (() => {
+              const badge = resolveBadgeColors(selectedOption.iconColor);
+              return (
+                <View style={[styles.iconBadgeSm, { backgroundColor: badge.bg, borderColor: badge.border }]}>
+                  <AppIcon name={selectedOption.icon} size={15} color={selectedOption.iconColor} />
+                </View>
+              );
+            })() : (
+              <AppIcon name={selectedOption.icon} size={18} color={palette.brand} style={styles.leadingIcon} />
+            )
+          ) : null}
           <Text
             numberOfLines={1}
             style={[styles.triggerText, { color: selectedOption ? palette.text : palette.muted }, compact && styles.compactText]}
@@ -147,14 +161,23 @@ export function SelectDropdown<T extends string | number>({
                         ]}
                       >
                         <View style={styles.optionLeft}>
-                          {option.icon && (
-                            <AppIcon
-                              name={option.icon}
-                              size={20}
-                              color={isSelected ? palette.brand : palette.muted}
-                              style={styles.optionIcon}
-                            />
-                          )}
+                          {option.icon ? (
+                            option.iconColor ? (() => {
+                              const badge = resolveBadgeColors(option.iconColor);
+                              return (
+                                <View style={[styles.iconBadgeLg, { backgroundColor: badge.bg, borderColor: badge.border }]}>
+                                  <AppIcon name={option.icon} size={17} color={option.iconColor} />
+                                </View>
+                              );
+                            })() : (
+                              <AppIcon
+                                name={option.icon}
+                                size={20}
+                                color={isSelected ? palette.brand : palette.muted}
+                                style={styles.optionIcon}
+                              />
+                            )
+                          ) : null}
                           <View style={styles.optionTextContainer}>
                             <Text
                               style={[
@@ -233,6 +256,24 @@ const styles = StyleSheet.create({
   },
   leadingIcon: {
     marginRight: 10,
+  },
+  iconBadgeSm: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  iconBadgeLg: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
   },
   triggerText: {
     fontSize: 15,
