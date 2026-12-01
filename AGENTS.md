@@ -42,20 +42,20 @@ All agents (Gemini, Codex, Claude, and delegated subagents) operating in this re
 
 ## Manager & Worker Model Routing
 
-- **Manager Default:** `Gemini 4 Hydrogen` (`antigravity` / `gemini-4-hydrogen`, `thinking_level: "medium"` or `"high"`; reserve `"xhigh"` for hard architecture/debugging). Backup: `GPT-6 Luna (Max)`.
-- **Disallowed Unless Owner Explicitly Requests:** `GPT-6.1 Sol` (`gpt-6.1-sol`) and `GPT-6.2 Sol` (`gpt-6.2-sol`).
+- **Manager Default:** `Gemini 4 Neon` (`antigravity`, `thinking_level: "medium"`). Use `GPT-6.2 Sol` (`codex` / `gpt-6.2-sol`, `reasoningEffort: "medium"`) as backup.
+- **Owner Approval Required:** Use `GPT-6.1 Sol` only on explicit request. Use `GPT-6.2 Sol` for assignments outside the manager backup role only on explicit request.
 
 | Tier / Role | Provider | Model | Default Options |
 | :--- | :--- | :--- | :--- |
 | **Scout (Read-Only)** | `codex` (primary) / `antigravity` | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "medium"` / `thinking_level: "medium"` |
-| **Easy Worker** | `codex` / `antigravity` | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "medium"` (or `"max"`) / `thinking_level: "medium"` |
-| **Medium Worker** | `codex` | `gpt-6.1-terra` | `reasoningEffort: "medium"` or `"high"` |
-| **Hard Worker** | `antigravity` | `gemini-4-hydrogen` | `thinking_level: "high"` (or `"xhigh"` if needed) |
+| **Focused Worker** | `codex` (primary) / `antigravity` (fallback) | `gpt-6-luna` / `gemini-3.8-flash` | `reasoningEffort: "max"` / `thinking_level: "high"` |
+| **Cross-Component Worker** | `codex` | `gpt-6.1-terra` | `reasoningEffort: "high"` |
+| **Complex Debugging Worker** | `antigravity` | `gemini-4-hydrogen` | `thinking_level: "high"` |
 
 ### Routing for Audits and Bug Fixes
 
-- **Manager owns intent and sign-off.** Use Gemini 4 Hydrogen at medium effort by default, with GPT-6 Luna at max as the existing backup. Match the scope to the owner's latest request. Answer guidance questions directly and make changes when the request calls for them. Resolve routine details from the report, product specs, and existing behavior. Ask the owner when a missing product decision or access prevents progress. The manager sets the expected result, decides what evidence is sufficient under [the audit rules](#required-evidence-for-audits-and-bug-fixes), and verifies the result before closing the case.
-- **Use the lowest sufficient worker tier.** Route required scouting and focused reproduction, fixes, and verification to GPT-6 Luna at medium. Use Gemini 3.8 Flash at medium as the configured lower-cost fallback. Keep a focused task with one worker when delegation is needed. Use GPT-6.1 Terra at medium for a demonstrated cross-component issue and reserve Gemini 4 Hydrogen at high effort for complex debugging that needs it. Record why a higher tier is needed before escalating.
+- **Manager owns intent and sign-off.** Match the scope to the owner's latest request. Answer guidance questions directly and make changes when the request calls for them. Resolve routine details from the report, product specs, and existing behavior. Ask the owner when a missing product decision or access prevents progress. The manager sets the expected result, decides what evidence is sufficient under [the audit rules](#required-evidence-for-audits-and-bug-fixes), and verifies the result before closing the case.
+- **Route work by scope.** Use the Scout tier for required read-only scouting. When a focused reproduction, fix, or verification needs delegation, assign one Focused Worker. Use the Cross-Component Worker for a demonstrated cross-component issue or the Complex Debugging Worker for complex debugging. The manager records the reason before escalating.
 - **Keep verification focused.** Give each worker the reported symptom, exact scope, expected result, and minimum checks needed to prove it. Reuse the worker's evidence and have the manager check it directly. Run follow-up checks where the evidence shows a gap.
 
 - **Manager Responsibilities:** Keep [TRACKER.md](./TRACKER.md) **under 100 lines** (archive completed milestones to `C:\Development\AI-Infrastructure\memory\debtfree-native\`; design coupled client/SQL contracts together); before delegating, log Task ID (`T-XXX`), target files, acceptance criteria, and explicit "What NOT to do" boundaries; review & close out when Workers finish.
