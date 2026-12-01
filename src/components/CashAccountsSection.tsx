@@ -17,7 +17,9 @@ import {
   validateCashAccount,
   type CashAccount,
   type CashAccountType,
+  type SavingsGoal,
 } from '../finance/cash-accounts';
+import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, type Money } from '../finance/money';
 import type { RecurringBill } from '../finance/recurring-bills';
 import type { LoanBillPairingMap } from '../finance/loan-bill-pairing';
 import {
@@ -51,8 +53,11 @@ function accountTypeIcon(type: CashAccountType): AppIconName {
   return 'cash';
 }
 
+const EMPTY_SAVINGS_GOALS: readonly SavingsGoal[] = [];
+
 export type CashAccountsSectionProps = {
   cashAccounts: CashAccount[];
+  savingsGoals?: readonly SavingsGoal[];
   debts: DebtItem[];
   recurringBills: RecurringBill[];
   loanBillPairingByDebtId?: LoanBillPairingMap;
@@ -70,6 +75,7 @@ export type CashAccountsSectionProps = {
 
 export const CashAccountsSection = memo(function CashAccountsSection({
   cashAccounts,
+  savingsGoals = EMPTY_SAVINGS_GOALS,
   debts,
   recurringBills,
   loanBillPairingByDebtId,
@@ -99,6 +105,21 @@ export const CashAccountsSection = memo(function CashAccountsSection({
     [cashAccounts, debts, archivedPaidOffDebtIds, currencyCode],
   );
 
+  const allocatedAmountByAccountId = useMemo(() => {
+    const totals = new Map<string, Money>();
+    for (const goal of savingsGoals) {
+      if (!goal.active || !goal.linkedCashAccountId) continue;
+      const saved = moneyFromMajor(Math.max(0, goal.savedAmount), currencyCode);
+      const current = totals.get(goal.linkedCashAccountId) ?? makeMoney(currencyCode, 0);
+      totals.set(goal.linkedCashAccountId, addMoney(current, saved));
+    }
+    const result = new Map<string, number>();
+    for (const [accountId, money] of totals.entries()) {
+      result.set(accountId, moneyToMajor(money));
+    }
+    return result;
+  }, [savingsGoals, currencyCode]);
+
   const runway = useMemo(
     () =>
       calculateEmergencyFundRunway({
@@ -121,16 +142,9 @@ export const CashAccountsSection = memo(function CashAccountsSection({
     ],
   );
 
+  const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const [editingAccount, setEditingAccount] = useState<CashAccount | null>(null);
   const [editorVisible, setEditorVisible] = useState(false);
-  const [draftName, setDraftName] = useState('');
-  const [draftType, setDraftType] = useState<CashAccountType>('checking');
-  const [draftBalance, setDraftBalance] = useState('');
-  const [draftInstitution, setDraftInstitution] = useState('');
-  const [draftApy, setDraftApy] = useState('');
-  const [draftNote, setDraftNote] = useState('');
-  const [editorError, setEditorError] = useState('');
-  const [savingEditor, setSavingEditor] = useState(false);
 
   const [reconcilingAccount, setReconcilingAccount] = useState<CashAccount | null>(null);
   const [reconcileBalanceInput, setReconcileBalanceInput] = useState('');
@@ -141,88 +155,28 @@ export const CashAccountsSection = memo(function CashAccountsSection({
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<CashAccount | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
 
-  const openAddModal = () => {
-    setEditingAccount(null);
-    setDraftName('');
-    setDraftType('checking');
-    setDraftBalance('');
-    setDraftInstitution('');
-    setDraftApy('');
-    setDraftNote('');
-    setEditorError('');
-    setEditorVisible(true);
-  };
+  const detailAccount = useMemo(
+    () => (detailAccountId ? cashAccounts.find(acc => acc.id === detailAccountId) ?? null : null),
+    [cashAccounts, detailAccountId],
+  );
 
   const openEditModal = (account: CashAccount) => {
+    setDetailAccountId(null);
     setEditingAccount(account);
-    setDraftName(account.name);
-    setDraftType(account.accountType);
-    setDraftBalance(formatEditableMoney(account.balance, currencyCode));
-    setDraftInstitution(account.institution ?? '');
-    setDraftApy(account.apy != null ? String(account.apy) : '');
-    setDraftNote(account.note ?? '');
-    setEditorError('');
     setEditorVisible(true);
   };
 
   const openReconcileModal = (account: CashAccount) => {
+    setDetailAccountId(null);
     setReconcilingAccount(account);
     setReconcileBalanceInput(formatEditableMoney(account.balance, currencyCode));
     setReconcileNoteInput('');
     setReconcileError('');
   };
 
-  const handleSaveAccount = async () => {
-    if (!canEdit || savingEditor) return;
-    const trimmedName = draftName.trim();
-    const parsedBalance = draftBalance.trim() === '' ? 0 : parseMoneyInput(draftBalance, currencyCode, true);
-    if (!trimmedName) {
-      setEditorError('Enter an account name.');
-      return;
-    }
-    if (parsedBalance === null || !Number.isFinite(parsedBalance)) {
-      setEditorError('Enter a valid balance.');
-      return;
-    }
-    let parsedApy: number | null = null;
-    if (draftApy.trim() !== '') {
-      const apyVal = parsePercentInput(draftApy);
-      if (apyVal === null || apyVal < 0 || apyVal > 100) {
-        setEditorError('APY must be between 0 and 100.');
-        return;
-      }
-      parsedApy = apyVal;
-    }
-    const now = new Date().toISOString();
-    const candidate: CashAccount = {
-      id: editingAccount?.id ?? Crypto.randomUUID(),
-      name: trimmedName,
-      accountType: draftType,
-      balance: parsedBalance,
-      institution: draftInstitution.trim() ? draftInstitution.trim() : null,
-      note: draftNote.trim() ? draftNote.trim() : null,
-      apy: parsedApy,
-      lastReconciledAt: editingAccount?.lastReconciledAt ?? null,
-      createdAt: editingAccount?.createdAt ?? now,
-      updatedAt: now,
-      serverVersion: editingAccount?.serverVersion,
-    };
-    try {
-      validateCashAccount(candidate, currencyCode);
-    } catch (err) {
-      setEditorError(err instanceof Error ? err.message : 'Invalid cash account details.');
-      return;
-    }
-    setSavingEditor(true);
-    setEditorError('');
-    try {
-      await onUpsertCashAccount(candidate);
-      setEditorVisible(false);
-    } catch (err) {
-      setEditorError(err instanceof Error ? err.message : 'Unable to save cash account.');
-    } finally {
-      setSavingEditor(false);
-    }
+  const openDeleteConfirm = (account: CashAccount) => {
+    setDetailAccountId(null);
+    setConfirmDeleteAccount(account);
   };
 
   const handleSaveReconcile = async () => {
@@ -284,27 +238,6 @@ export const CashAccountsSection = memo(function CashAccountsSection({
                 detail={`Net Worth equals Total Assets (${formatCurrency(netWorth.totalAssets, currencySymbol)}) minus Active Debt (${formatCurrency(netWorth.totalDebt, currencySymbol)}).\n\nEmergency Fund Runway divides Liquid Cash (Checking + Savings + Cash = ${formatCurrency(runway.liquidCash, currencySymbol)}) by monthly core bills & minimum payments (${formatCurrency(runway.monthlyCoreEssentials, currencySymbol)}/mo). Investments & manual assets count toward Net Worth but are excluded from liquid runway.`}
               />
             </View>
-            {canEdit ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Add cash or asset account"
-                onPress={openAddModal}
-                style={{
-                  minHeight: 32,
-                  paddingHorizontal: 11,
-                  borderRadius: 999,
-                  backgroundColor: palette.tint,
-                  borderWidth: 1,
-                  borderColor: palette.brand,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <AppIcon name="plus" size={13} color={palette.brand} />
-                <Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>Add asset</Text>
-              </Pressable>
-            ) : null}
           </View>
 
           <View style={[ui.row, { alignItems: 'stretch', gap: 10 }]}>
@@ -314,7 +247,7 @@ export const CashAccountsSection = memo(function CashAccountsSection({
                 value={`${netWorth.netWorth < 0 ? '-' : ''}${formatCurrency(Math.abs(netWorth.netWorth), currencySymbol)}`}
                 style={[ui.title, { fontSize: 23, color: netWorthColor, letterSpacing: -0.5 }]}
               />
-              <Text numberOfLines={1} style={ui.small}>
+              <Text style={ui.small}>
                 {`Assets ${formatCurrency(netWorth.totalAssets, currencySymbol)} · Debt ${formatCurrency(netWorth.totalDebt, currencySymbol)}`}
               </Text>
             </View>
@@ -352,29 +285,14 @@ export const CashAccountsSection = memo(function CashAccountsSection({
             <Text style={[ui.small, { fontWeight: '700', letterSpacing: 0.2 }]}>
               {`Cash & Assets (${cashAccounts.length})`}
             </Text>
-            {canEdit && !showSummaryCard ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Add cash or asset account" onPress={openAddModal}>
-                <Text style={{ color: palette.brand, fontSize: 13, fontWeight: '700' }}>+ Add cash / asset</Text>
-              </Pressable>
-            ) : null}
           </View>
 
           {cashAccounts.length === 0 ? (
-            <Card style={{ padding: 14, borderRadius: 16, gap: 8, borderColor: palette.cardBorder }}>
+            <Card style={{ padding: 14, borderRadius: 16, gap: 6, borderColor: palette.cardBorder }}>
               <Text style={[ui.heading, { fontSize: 15 }]}>No cash or asset accounts yet</Text>
               <Text style={ui.small}>
-                Add checking, high-yield savings, cash on hand, or investment accounts to track Net Worth and Emergency Fund Runway.
+                Tap + to add checking, high-yield savings, cash on hand, or investment accounts to track Net Worth and Emergency Fund Runway.
               </Text>
-              {canEdit ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Add cash or asset account"
-                  onPress={openAddModal}
-                  style={[ui.button, { alignSelf: 'flex-start', backgroundColor: ctaBg, borderColor: ctaBg }]}
-                >
-                  <Text style={[ui.buttonText, { color: ctaFg }]}>Add cash or asset</Text>
-                </Pressable>
-              ) : null}
             </Card>
           ) : (
             cashAccounts.map(account => {
@@ -382,168 +300,154 @@ export const CashAccountsSection = memo(function CashAccountsSection({
               const metaParts = [typeLabel];
               if (account.institution) metaParts.push(account.institution);
               if (account.apy != null && account.apy > 0) metaParts.push(`${account.apy}% APY`);
+              const allocatedAmount = allocatedAmountByAccountId.get(account.id) ?? 0;
               return (
-                <Card key={account.id} style={{ padding: 14, borderRadius: 16, gap: 10, borderColor: palette.cardBorder }}>
-                  <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 10 }]}>
-                    <View
-                      style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: 13,
-                        backgroundColor: palette.tint,
-                        borderWidth: 1,
-                        borderColor: palette.border,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <AppIcon name={accountTypeIcon(account.accountType)} size={19} color={palette.brand} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text numberOfLines={1} style={[ui.heading, { fontSize: 16 }]}>
-                        {account.name}
-                      </Text>
-                      <Text numberOfLines={1} style={ui.small}>
-                        {metaParts.join(' · ')}
-                      </Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                      <AmountText
-                        value={`${account.balance < 0 ? '-' : ''}${formatCurrency(Math.abs(account.balance), currencySymbol)}`}
-                        style={[ui.value, { fontSize: 18, color: account.balance >= 0 ? posInk : negInk, textAlign: 'right' }]}
-                      />
-                      {account.lastReconciledAt ? (
-                        <Text style={[ui.small, { fontSize: 11.5 }]}>
-                          {`Checked ${account.lastReconciledAt.slice(0, 10)}`}
+                <Pressable
+                  key={account.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${account.name} cash account details`}
+                  onPress={() => setDetailAccountId(account.id)}
+                >
+                  <Card style={{ paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, borderColor: palette.cardBorder }}>
+                    <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
+                      <View
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 12,
+                          backgroundColor: palette.tint,
+                          borderWidth: 1,
+                          borderColor: palette.border,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <AppIcon name={accountTypeIcon(account.accountType)} size={19} color={palette.brand} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text numberOfLines={1} style={[ui.heading, { fontSize: 15.5 }]}>
+                          {account.name}
                         </Text>
-                      ) : null}
+                        <Text numberOfLines={1} style={ui.small}>
+                          {metaParts.join(' · ')}
+                        </Text>
+                        {allocatedAmount > 0 ? (
+                          <Text numberOfLines={1} style={[ui.small, { color: posInk, fontWeight: '600' }]}>
+                            {`Allocated ${formatCurrency(allocatedAmount, currencySymbol)}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={[ui.row, { gap: 6, alignItems: 'center', maxWidth: '46%', minWidth: 0 }]}>
+                        <AmountText
+                          value={`${account.balance < 0 ? '-' : ''}${formatCurrency(Math.abs(account.balance), currencySymbol)}`}
+                          style={[ui.value, { fontSize: 16.5, fontWeight: '800', color: account.balance >= 0 ? posInk : negInk, textAlign: 'right' }]}
+                        />
+                        <AppIcon name="chevronRight" size={16} color={palette.muted} />
+                      </View>
                     </View>
-                  </View>
-
-                  {account.note ? (
-                    <Text numberOfLines={2} style={[ui.small, { color: palette.text }]}>
-                      {account.note}
-                    </Text>
-                  ) : null}
-
-                  {canEdit ? (
-                    <View style={[ui.row, { gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }]}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Reconcile ${account.name}`}
-                        onPress={() => openReconcileModal(account)}
-                        style={[ui.button, { minHeight: 34, paddingVertical: 5, paddingHorizontal: 11 }]}
-                      >
-                        <Text style={[ui.buttonText, { color: palette.brand, fontSize: 12.5 }]}>Reconcile</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Edit ${account.name}`}
-                        onPress={() => openEditModal(account)}
-                        style={[ui.button, { minHeight: 34, paddingVertical: 5, paddingHorizontal: 11 }]}
-                      >
-                        <Text style={[ui.buttonText, { color: palette.text, fontSize: 12.5 }]}>Edit</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Delete ${account.name}`}
-                        onPress={() => setConfirmDeleteAccount(account)}
-                        style={[ui.button, { minHeight: 34, paddingVertical: 5, paddingHorizontal: 11 }]}
-                      >
-                        <Text style={[ui.buttonText, { color: negInk, fontSize: 12.5 }]}>Delete</Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-                </Card>
+                  </Card>
+                </Pressable>
               );
             })
           )}
         </View>
       ) : null}
 
-      <SheetModal visible={editorVisible} onClose={() => setEditorVisible(false)} contentSized>
-        <View style={{ gap: 10 }}>
-          <SheetFormHeader
-            title={editingAccount ? 'Edit cash or asset' : 'Add cash or asset'}
-            subtitle="Checking, savings, cash, or manual asset balance"
-            onClose={() => setEditorVisible(false)}
-          />
-          <Text style={ui.small}>Account name *</Text>
-          <TextInput
-            accessibilityLabel="Cash account name"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
-            value={draftName}
-            onChangeText={setDraftName}
-            placeholder="Main Checking, High-Yield Savings..."
-            placeholderTextColor={palette.muted}
-            maxLength={120}
-          />
-          <Text style={ui.small}>Account type *</Text>
-          <SelectDropdown
-            accessibilityLabel="Cash account type"
-            sheetTitle="Choose account type"
-            value={draftType}
-            options={ACCOUNT_TYPE_OPTIONS}
-            onSelect={setDraftType}
-          />
-          <Text style={ui.small}>{`Current balance (${currencySymbol}) *`}</Text>
-          <TextInput
-            accessibilityLabel="Cash account balance"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
-            keyboardType="decimal-pad"
-            value={draftBalance}
-            onChangeText={value => setDraftBalance(prev => acceptMoneyEdit(prev, value, currencyCode))}
-            placeholder="0.00"
-            placeholderTextColor={palette.muted}
-          />
-          <Text style={ui.small}>Institution (optional)</Text>
-          <TextInput
-            accessibilityLabel="Institution name"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
-            value={draftInstitution}
-            onChangeText={setDraftInstitution}
-            placeholder="Ally, Chase, Fidelity..."
-            placeholderTextColor={palette.muted}
-            maxLength={120}
-          />
-          <Text style={ui.small}>APY % (optional)</Text>
-          <TextInput
-            accessibilityLabel="Annual percentage yield"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
-            keyboardType="decimal-pad"
-            value={draftApy}
-            onChangeText={value => setDraftApy(prev => acceptAprEdit(prev, value))}
-            placeholder="4.25"
-            placeholderTextColor={palette.muted}
-          />
-          <Text style={ui.small}>Note (optional)</Text>
-          <TextInput
-            accessibilityLabel="Account note"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
-            value={draftNote}
-            onChangeText={setDraftNote}
-            placeholder="Optional note"
-            placeholderTextColor={palette.muted}
-            maxLength={500}
-          />
-          {editorError ? (
-            <Text accessibilityRole="alert" style={[ui.small, { color: negInk }]}>
-              {editorError}
-            </Text>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Save cash account"
-            disabled={savingEditor}
-            onPress={() => void handleSaveAccount()}
-            style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', marginTop: 4 }]}
-          >
-            <Text style={[ui.buttonText, { color: ctaFg }]}>
-              {savingEditor ? 'Saving…' : editingAccount ? 'Save changes' : 'Add account'}
-            </Text>
-          </Pressable>
-        </View>
+      <SheetModal visible={detailAccount !== null} onClose={() => setDetailAccountId(null)} contentSized closeLabel="Close cash account details">
+        {detailAccount ? (
+          <View style={{ gap: 14 }}>
+            <SheetFormHeader
+              title={detailAccount.name}
+              subtitle={CASH_ACCOUNT_TYPE_LABELS[detailAccount.accountType]}
+              onClose={() => setDetailAccountId(null)}
+              closeLabel="Close cash account details"
+            />
+            <Card style={{ padding: 16, borderRadius: 16, gap: 4, borderColor: palette.cardBorder }}>
+              <Text style={ui.small}>Current balance</Text>
+              <AmountText
+                value={`${detailAccount.balance < 0 ? '-' : ''}${formatCurrency(Math.abs(detailAccount.balance), currencySymbol)}`}
+                style={[ui.title, { fontSize: 28, color: detailAccount.balance >= 0 ? posInk : negInk, letterSpacing: -0.6 }]}
+              />
+            </Card>
+            <View
+              style={{
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: isLight ? palette.canvas : palette.raised,
+                paddingHorizontal: 14,
+              }}
+            >
+              <View style={[ui.row, { minHeight: 46, paddingVertical: 8, justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: palette.border }]}>
+                <Text style={[ui.text, { color: palette.muted }]}>Type</Text>
+                <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>{CASH_ACCOUNT_TYPE_LABELS[detailAccount.accountType]}</Text>
+              </View>
+              <View style={[ui.row, { minHeight: 46, paddingVertical: 8, justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: palette.border }]}>
+                <Text style={[ui.text, { color: palette.muted }]}>Institution</Text>
+                <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>{detailAccount.institution || 'Not set'}</Text>
+              </View>
+              <View style={[ui.row, { minHeight: 46, paddingVertical: 8, justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: palette.border }]}>
+                <Text style={[ui.text, { color: palette.muted }]}>APY</Text>
+                <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>
+                  {detailAccount.apy != null ? `${detailAccount.apy}%` : 'Not set'}
+                </Text>
+              </View>
+              <View style={[ui.row, { minHeight: 46, paddingVertical: 8, justifyContent: 'space-between', borderBottomWidth: detailAccount.note ? 1 : 0, borderBottomColor: palette.border }]}>
+                <Text style={[ui.text, { color: palette.muted }]}>Last reconciled</Text>
+                <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>
+                  {detailAccount.lastReconciledAt ? detailAccount.lastReconciledAt.slice(0, 10) : 'Not reconciled yet'}
+                </Text>
+              </View>
+              {detailAccount.note ? (
+                <View style={{ paddingVertical: 10, gap: 4 }}>
+                  <Text style={[ui.small, { color: palette.muted }]}>Note</Text>
+                  <Text style={[ui.text, { color: palette.text }]}>{detailAccount.note}</Text>
+                </View>
+              ) : null}
+            </View>
+            {canEdit ? (
+              <View style={{ gap: 8 }}>
+                <View style={[ui.row, { gap: 8 }]}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Reconcile ${detailAccount.name}`}
+                    onPress={() => openReconcileModal(detailAccount)}
+                    style={[ui.button, { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.tint, borderColor: palette.brand }]}
+                  >
+                    <Text style={[ui.buttonText, { color: palette.brand }]}>Reconcile</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${detailAccount.name}`}
+                    onPress={() => openEditModal(detailAccount)}
+                    style={[ui.button, { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center' }]}
+                  >
+                    <Text style={[ui.buttonText, { color: palette.text }]}>Edit</Text>
+                  </Pressable>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${detailAccount.name}`}
+                  onPress={() => openDeleteConfirm(detailAccount)}
+                  style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Text style={{ color: negInk, fontSize: 15, fontWeight: '600' }}>Delete account</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </SheetModal>
+
+      <CashAccountEditorModal
+        visible={editorVisible}
+        editingAccount={editingAccount}
+        currencyCode={currencyCode}
+        currencySymbol={currencySymbol}
+        canEdit={canEdit}
+        onClose={() => setEditorVisible(false)}
+        onUpsertCashAccount={onUpsertCashAccount}
+      />
 
       <SheetModal visible={reconcilingAccount !== null} onClose={() => setReconcilingAccount(null)} contentSized>
         <TouchableWithoutFeedback>
@@ -627,5 +531,190 @@ export const CashAccountsSection = memo(function CashAccountsSection({
         onConfirm={() => void handleConfirmDelete()}
       />
     </View>
+  );
+});
+
+export type CashAccountEditorModalProps = {
+  visible: boolean;
+  editingAccount: CashAccount | null;
+  currencyCode: string;
+  currencySymbol: string;
+  canEdit?: boolean;
+  onClose: () => void;
+  onUpsertCashAccount: (account: CashAccount) => Promise<unknown>;
+};
+
+export const CashAccountEditorModal = memo(function CashAccountEditorModal({
+  visible,
+  editingAccount,
+  currencyCode,
+  currencySymbol,
+  canEdit = true,
+  onClose,
+  onUpsertCashAccount,
+}: CashAccountEditorModalProps) {
+  const { palette, ctaBg, ctaFg } = useNativeAppearance();
+  const [draftName, setDraftName] = useState('');
+  const [draftType, setDraftType] = useState<CashAccountType>('checking');
+  const [draftBalance, setDraftBalance] = useState('');
+  const [draftInstitution, setDraftInstitution] = useState('');
+  const [draftApy, setDraftApy] = useState('');
+  const [draftNote, setDraftNote] = useState('');
+  const [editorError, setEditorError] = useState('');
+  const [savingEditor, setSavingEditor] = useState(false);
+  const [syncKey, setSyncKey] = useState('');
+
+  const nextSyncKey = visible ? `${editingAccount?.id ?? 'new'}:${editingAccount?.updatedAt ?? ''}:${currencyCode}` : '';
+  if (visible && nextSyncKey !== syncKey) {
+    setSyncKey(nextSyncKey);
+    setDraftName(editingAccount?.name ?? '');
+    setDraftType(editingAccount?.accountType ?? 'checking');
+    setDraftBalance(editingAccount ? formatEditableMoney(editingAccount.balance, currencyCode) : '');
+    setDraftInstitution(editingAccount?.institution ?? '');
+    setDraftApy(editingAccount?.apy != null ? String(editingAccount.apy) : '');
+    setDraftNote(editingAccount?.note ?? '');
+    setEditorError('');
+    setSavingEditor(false);
+  } else if (!visible && syncKey !== '') {
+    setSyncKey('');
+  }
+
+  const handleSaveAccount = async () => {
+    if (!canEdit || savingEditor) return;
+    const trimmedName = draftName.trim();
+    const parsedBalance = draftBalance.trim() === '' ? 0 : parseMoneyInput(draftBalance, currencyCode, true);
+    if (!trimmedName) {
+      setEditorError('Enter an account name.');
+      return;
+    }
+    if (parsedBalance === null || !Number.isFinite(parsedBalance)) {
+      setEditorError('Enter a valid balance.');
+      return;
+    }
+    let parsedApy: number | null = null;
+    if (draftApy.trim() !== '') {
+      const apyVal = parsePercentInput(draftApy);
+      if (apyVal === null || apyVal < 0 || apyVal > 100) {
+        setEditorError('APY must be between 0 and 100.');
+        return;
+      }
+      parsedApy = apyVal;
+    }
+    const now = new Date().toISOString();
+    const candidate: CashAccount = {
+      id: editingAccount?.id ?? Crypto.randomUUID(),
+      name: trimmedName,
+      accountType: draftType,
+      balance: parsedBalance,
+      institution: draftInstitution.trim() ? draftInstitution.trim() : null,
+      note: draftNote.trim() ? draftNote.trim() : null,
+      apy: parsedApy,
+      lastReconciledAt: editingAccount?.lastReconciledAt ?? null,
+      createdAt: editingAccount?.createdAt ?? now,
+      updatedAt: now,
+      serverVersion: editingAccount?.serverVersion,
+    };
+    try {
+      validateCashAccount(candidate, currencyCode);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Invalid cash account details.');
+      return;
+    }
+    setSavingEditor(true);
+    setEditorError('');
+    try {
+      await onUpsertCashAccount(candidate);
+      onClose();
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to save cash account.');
+    } finally {
+      setSavingEditor(false);
+    }
+  };
+
+  return (
+    <SheetModal visible={visible} onClose={onClose} contentSized>
+      <View style={{ gap: 10 }}>
+        <SheetFormHeader
+          title={editingAccount ? 'Edit cash or asset' : 'Add cash or asset'}
+          subtitle="Checking, savings, cash, or manual asset balance"
+          onClose={onClose}
+        />
+        <Text style={ui.small}>Account name *</Text>
+        <TextInput
+          accessibilityLabel="Cash account name"
+          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
+          value={draftName}
+          onChangeText={setDraftName}
+          placeholder="Main Checking, High-Yield Savings..."
+          placeholderTextColor={palette.muted}
+          maxLength={120}
+        />
+        <Text style={ui.small}>Account type *</Text>
+        <SelectDropdown
+          accessibilityLabel="Cash account type"
+          sheetTitle="Choose account type"
+          value={draftType}
+          options={ACCOUNT_TYPE_OPTIONS}
+          onSelect={setDraftType}
+        />
+        <Text style={ui.small}>{`Current balance (${currencySymbol}) *`}</Text>
+        <TextInput
+          accessibilityLabel="Cash account balance"
+          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
+          keyboardType="decimal-pad"
+          value={draftBalance}
+          onChangeText={value => setDraftBalance(prev => acceptMoneyEdit(prev, value, currencyCode))}
+          placeholder="0.00"
+          placeholderTextColor={palette.muted}
+        />
+        <Text style={ui.small}>Institution (optional)</Text>
+        <TextInput
+          accessibilityLabel="Institution name"
+          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
+          value={draftInstitution}
+          onChangeText={setDraftInstitution}
+          placeholder="Ally, Chase, Fidelity..."
+          placeholderTextColor={palette.muted}
+          maxLength={120}
+        />
+        <Text style={ui.small}>APY % (optional)</Text>
+        <TextInput
+          accessibilityLabel="Annual percentage yield"
+          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
+          keyboardType="decimal-pad"
+          value={draftApy}
+          onChangeText={value => setDraftApy(prev => acceptAprEdit(prev, value))}
+          placeholder="4.25"
+          placeholderTextColor={palette.muted}
+        />
+        <Text style={ui.small}>Note (optional)</Text>
+        <TextInput
+          accessibilityLabel="Account note"
+          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
+          value={draftNote}
+          onChangeText={setDraftNote}
+          placeholder="Optional note"
+          placeholderTextColor={palette.muted}
+          maxLength={500}
+        />
+        {editorError ? (
+          <Text accessibilityRole="alert" style={[ui.small, { color: palette.neg }]}>
+            {editorError}
+          </Text>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Save cash account"
+          disabled={savingEditor}
+          onPress={() => void handleSaveAccount()}
+          style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', marginTop: 4 }]}
+        >
+          <Text style={[ui.buttonText, { color: ctaFg }]}>
+            {savingEditor ? 'Saving…' : editingAccount ? 'Save changes' : 'Add account'}
+          </Text>
+        </Pressable>
+      </View>
+    </SheetModal>
   );
 });

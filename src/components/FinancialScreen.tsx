@@ -18,9 +18,9 @@ import {
 } from 'react-native';
 import { Pressable, ScrollView, Text, View, appearanceColor, useNativeAppearance } from './NativeAppearance';
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
-import { AppIcon } from './AppIcon';
+import { AppIcon, type AppIconName } from './AppIcon';
 import { PullToRefreshScrollView } from './PullToRefreshScrollView';
-import { useTabRefresh } from './TabShellContext';
+import { useTabRefresh, useTabScrollReset } from './TabShellContext';
 import { AmountText } from './AmountText';
 import { InformationButton } from './InformationSheet';
 import { InspireCornerArt, InspireQuote } from './InspireArt';
@@ -196,7 +196,9 @@ export function FloatingAddButton({
   scale,
   translateX,
   translateY,
+  open = false,
 }: {
+  open?: boolean;
   onPress: () => void;
   label: string;
   opacity: Animated.Value;
@@ -245,7 +247,7 @@ export function FloatingAddButton({
           elevation: 6,
         }}
       >
-        <AppIcon name="plus" size={26} color={ctaFg} strokeWidth={3.2} />
+        <AppIcon name={open ? "close" : "plus"} size={26} color={ctaFg} strokeWidth={3.2} />
       </Pressable>
     </Animated.View>
   );
@@ -253,6 +255,7 @@ export function FloatingAddButton({
 
 type FinancialSwipeContextValue = {
   setSwipeBlocked: (blocked: boolean) => void;
+  setScrollBlocked: (blocked: boolean) => void;
 };
 
 const FinancialSwipeContext = createContext<FinancialSwipeContextValue | null>(null);
@@ -309,6 +312,7 @@ export function FinancialScreen({
   onSettings,
   onAdd,
   addLabel = 'Add item',
+  fabMenuItems,
 }: {
   title: string;
   children?: ReactNode;
@@ -320,19 +324,56 @@ export function FinancialScreen({
   onSettings?: () => void;
   onAdd?: () => void;
   addLabel?: string;
+  fabMenuItems?: readonly { key: string; label: string; icon?: AppIconName; onPress: () => void }[];
 }) {
   const { palette, isInspire } = useNativeAppearance();
   const tabRefresh = useTabRefresh();
+  const tabScrollReset = useTabScrollReset();
+  const singleScrollRef = useRef<ComponentRef<typeof NativeScrollView> | null>(null);
+  const segmentScrollRefs = useRef<Record<string, ComponentRef<typeof NativeScrollView> | null>>({});
+  const lastHandledScrollResetRef = useRef(tabScrollReset);
   const { opacity: fabOpacity, scale: fabScale, translateX: fabTranslateX, translateY: fabTranslateY, show: showFab, scrollHandlers } = useScrollFadeOpacity();
   useEffect(() => {
     showFab();
   }, [selected, showFab]);
+  useEffect(() => {
+    if (tabScrollReset === 0) return;
+    showFab();
+    const scrollAllToTop = () => {
+      singleScrollRef.current?.scrollTo({ y: 0, animated: false });
+      for (const ref of Object.values(segmentScrollRefs.current)) {
+        ref?.scrollTo({ y: 0, animated: false });
+      }
+    };
+    scrollAllToTop();
+    const rafId = requestAnimationFrame(scrollAllToTop);
+    return () => cancelAnimationFrame(rafId);
+  }, [tabScrollReset, showFab]);
   const canSwipeSegments = Boolean(segments && segments.length > 1 && onSelect);
   const useSideBySidePager = Boolean(segments && segments.length > 1 && renderSegment);
+  const selectedKey = selected ?? '';
+  const selectedKeyRef = useRef(selectedKey);
+  useEffect(() => { selectedKeyRef.current = selectedKey; }, [selectedKey]);
+  const [scrollBlockState, setScrollBlockState] = useState<{ blocked: boolean; key: string }>({ blocked: false, key: selectedKey });
+  const scrollBlocked = scrollBlockState.blocked && scrollBlockState.key === selectedKey;
+  const setScrollBlocked = useCallback((blocked: boolean) => {
+    setScrollBlockState({ blocked, key: selectedKeyRef.current });
+  }, []);
+  const menuScopeKey = `${selectedKey}:${fabMenuItems?.length ?? 0}`;
+  const [menuState, setMenuState] = useState<{ open: boolean; key: string }>({ open: false, key: menuScopeKey });
+  const menuOpen = menuState.open && menuState.key === menuScopeKey;
+  const setMenuOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setMenuState(prev => {
+      const currentOpen = prev.open && prev.key === menuScopeKey;
+      const open = typeof next === 'function' ? next(currentOpen) : next;
+      return { open, key: menuScopeKey };
+    });
+  }, [menuScopeKey]);
   const [swipeBlocked, setSwipeBlockedState] = useState(false);
   const swipeBlockedRef = useRef(false);
   const pagerScrollRef = useRef<ComponentRef<typeof NativeScrollView>>(null);
   const swipeContextValue = useMemo<FinancialSwipeContextValue>(() => ({
+    setScrollBlocked,
     setSwipeBlocked: blocked => {
       if (NativeSwipeBlockView) return;
       if (swipeBlockedRef.current === blocked) return;
@@ -404,18 +445,20 @@ export function FinancialScreen({
     if (!useSideBySidePager) return;
     const widthChanged = Math.abs(prevWidthRef.current - pageWidth) > 1;
     const indexChanged = lastSyncedIdxRef.current !== currentIdx;
+    const resetChanged = lastHandledScrollResetRef.current !== tabScrollReset;
     prevWidthRef.current = pageWidth;
     lastSyncedIdxRef.current = currentIdx;
+    lastHandledScrollResetRef.current = tabScrollReset;
     if (draggingRef.current) return;
     const targetX = currentIdx * pageWidth;
-    if (!hasMountedOffsetRef.current || widthChanged) {
+    if (!hasMountedOffsetRef.current || widthChanged || resetChanged) {
       hasMountedOffsetRef.current = true;
       pagerScrollX.setValue(targetX);
       pagerScrollRef.current?.scrollTo({ x: targetX, y: 0, animated: false });
     } else if (indexChanged) {
       pagerScrollRef.current?.scrollTo({ x: targetX, y: 0, animated: true });
     }
-  }, [currentIdx, pageWidth, pagerScrollX, useSideBySidePager]);
+  }, [currentIdx, pageWidth, pagerScrollX, tabScrollReset, useSideBySidePager]);
 
   const swipeStateRef = useRef({ segments, selected, onSelect, canSwipeSegments });
   useEffect(() => {
@@ -474,7 +517,7 @@ export function FinancialScreen({
               )}
             </View>
           </View>
-          {segments && (
+          {segments && segments.length > 1 ? (
             <Segments
               items={segments}
               selected={selected ?? ''}
@@ -483,7 +526,7 @@ export function FinancialScreen({
               trackTranslateX={useSideBySidePager ? trackTranslateX : undefined}
               pageWidth={useSideBySidePager ? pageWidth : undefined}
             />
-          )}
+          ) : null}
         </View>
         <View
           style={{ flex: 1, overflow: 'hidden' }}
@@ -560,7 +603,9 @@ export function FinancialScreen({
                   return (
                     <View key={segment} style={{ width: pageWidth, flex: 1 }}>
                       <PullToRefreshScrollView
-                        contentContainerStyle={[ui.screen, onAdd ? { paddingBottom: 104 } : null]}
+                        scrollViewRef={node => { segmentScrollRefs.current[segment] = node; }}
+                        scrollEnabled={!scrollBlocked}
+                        contentContainerStyle={[ui.screen, onAdd || fabMenuItems?.length ? { paddingBottom: 112 } : null]}
                         keyboardShouldPersistTaps="handled"
                         refreshing={Boolean(tabRefresh?.refreshing)}
                         onRefresh={tabRefresh?.onRefresh}
@@ -591,19 +636,27 @@ export function FinancialScreen({
             </>
           ) : (
             <PullToRefreshScrollView
-              key={selected ?? title}
-              contentContainerStyle={[ui.screen, onAdd ? { paddingBottom: 104 } : null]}
+              key={selected ?? segments?.[0] ?? title}
+              scrollViewRef={singleScrollRef}
+              scrollEnabled={!scrollBlocked}
+              contentContainerStyle={[ui.screen, onAdd || fabMenuItems?.length ? { paddingBottom: 112 } : null]}
               keyboardShouldPersistTaps="handled"
               refreshing={Boolean(tabRefresh?.refreshing)}
               onRefresh={tabRefresh?.onRefresh}
               headerContent={refreshHeaderNotice}
               {...scrollHandlers}
             >
-              {children}
+              {renderSegment && (selected ?? segments?.[0]) ? renderSegment(selected ?? segments![0]) : children}
             </PullToRefreshScrollView>
           )}
         </View>
-        {onAdd ? <FloatingAddButton onPress={onAdd} label={addLabel} opacity={fabOpacity} scale={fabScale} translateX={fabTranslateX} translateY={fabTranslateY} /> : null}
+        {menuOpen && fabMenuItems?.length ? <>
+          <Pressable accessibilityLabel="Close add menu" onPress={() => setMenuOpen(false)} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.25)', zIndex: 18 }} />
+          <View style={{ position: 'absolute', right: 18, bottom: 84, zIndex: 19, gap: 8, alignItems: 'flex-end' }}>
+            {fabMenuItems.map(item => <Pressable key={item.key} accessibilityRole="button" onPress={() => { setMenuOpen(false); item.onPress(); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 20, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, elevation: 5 }}><AppIcon name={item.icon ?? 'plus'} size={18} color={palette.brand} /><Text style={{ color: palette.text, fontWeight: '700' }}>{item.label}</Text></Pressable>)}
+          </View>
+        </> : null}
+        {onAdd || fabMenuItems?.length ? <FloatingAddButton onPress={fabMenuItems?.length ? () => setMenuOpen(value => !value) : onAdd!} open={menuOpen} label={menuOpen ? 'Close add menu' : addLabel} opacity={fabOpacity} scale={fabScale} translateX={fabTranslateX} translateY={fabTranslateY} /> : null}
       </View>
     </FinancialSwipeContext.Provider>
   );

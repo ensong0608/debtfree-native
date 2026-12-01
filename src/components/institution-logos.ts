@@ -73,7 +73,7 @@ export type AccountMarkArtworkKey = keyof typeof accountMarkArtwork;
 
 const institutionAliases: readonly [RegExp, AccountMarkArtworkKey][] = [
   [/\bchase\b/i, 'chase'],
-  [/\bciti\b/i, 'citi'],
+  [/\bciti(?:bank)?(?:\d+|\b)/i, 'citi'],
   [/\bdiscover\b/i, 'discover'],
   [/\bwells\s*fargo\b/i, 'wellsfargo'],
   [/\bcapital\s*(?:one|1)\b/i, 'capone'],

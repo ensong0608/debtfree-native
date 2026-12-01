@@ -360,3 +360,47 @@ test('T-372: zero-debt cashflow trends and non-debt milestones rely on confirmed
   assert.equal(emptyMilestones.find(m => m.id === 'positive_cashflow_streak').currentValue, 0);
   assert.equal(emptyMilestones.find(m => m.id === 'savings_rate_20').status, 'locked');
 });
+
+test('monthly cashflow trends bucket early payments by cycle and separate living spend from debt paydown', () => {
+  const transactions = [
+    {
+      id: 'early-card-payment',
+      accountId: 'card',
+      date: parseDateOnly('2026-11-21'),
+      appliesToDate: parseDateOnly('2026-12-01'),
+      amount: makeMoney('USD', 5000),
+      category: 'payment',
+      payee: 'Card',
+      source: 'manual',
+      reconciled: false,
+      createdAt: '2026-11-21T12:00:00Z',
+      deletedAt: null,
+    },
+    {
+      id: 'december-living-spend',
+      accountId: null,
+      date: parseDateOnly('2026-12-10'),
+      amount: makeMoney('USD', 8000),
+      category: 'debit_spending',
+      payee: 'Groceries',
+      source: 'manual',
+      reconciled: false,
+      createdAt: '2026-12-10T12:00:00Z',
+      deletedAt: null,
+    },
+  ];
+  const trends = calculateMonthlyCashflowTrends({
+    months: ['2026-11', '2026-12'],
+    monthlyIncome: 100,
+    transactions,
+    debts: [{ id: 'card', name: 'Card', category: 'Credit card', balance: 1000, minimumPayment: 50, dueDay: 1 }],
+    currencyCode: 'USD',
+  });
+
+  assert.equal(trends[0].debtPaydown, 0);
+  assert.equal(trends[1].livingSpending, 80);
+  assert.equal(trends[1].spending, 80);
+  assert.equal(trends[1].debtPaydown, 50);
+  assert.equal(trends[1].totalOutflow, 130);
+  assert.equal(trends[1].netSaved, -30);
+});

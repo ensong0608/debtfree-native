@@ -18,8 +18,15 @@
       "expo-secure-store",
       "expo-apple-authentication",
       "expo-web-browser",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow BitLess to use Face ID to unlock your app."
+        }
+      ],
       "./plugins/with-android-preview-build-type",
-      "./plugins/with-android-pull-down-view"
+      "./plugins/with-android-pull-down-view",
+      "./plugins/with-android-home-widget"
     ],
     "extra": {
       "environment": "sandbox-only"

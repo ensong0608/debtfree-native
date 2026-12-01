@@ -55,7 +55,7 @@ export function validateNativeBackup(value: unknown, owner: BackupOwner): assert
   const d = value.onboardingData; object(d, 'onboardingData');
   if (d.version !== 1 || d.userId !== owner.userId || d.householdId !== owner.householdId) fail('Onboarding data belongs to a different user or household');
   if ((d.currencyCode ?? ({US:'USD', CA:'CAD', GB:'GBP', AU:'AUD'} as Record<string,string>)[d.countryCode]) !== value.currency) fail('Onboarding currency mismatch');
-  choice(d.currentStage, ['welcome','signup_1','signup_2','signup_3','signup_4','onboard_1','onboard_2','onboard_3','onboard_4','onboard_5','home'], 'stage');
+  choice(d.currentStage, ['welcome','signup_1','signup_2','signup_3','signup_4','onboard_1','onboard_2','onboard_3','onboard_4','onboard_assets','onboard_5','home'], 'stage');
   choice(d.countryCode, ['US','CA','GB','AU'], 'country'); choice(d.primaryPayFrequency, ['biweekly','monthly','weekly','twice_monthly'], 'frequency'); choice(d.selectedPlan, ['premium','premium_bank_sync'], 'plan'); choice(d.homeStatus, ['Own','Rent','Other'], 'home status'); choice(d.vehicleStatus, ['Finance','Lease','Own','None'], 'vehicle status'); choice(d.strategy, ['snowball','avalanche','custom'], 'strategy'); choice(d.consideredBeforeAi, ['yes','no',null], 'referral answer');
   for (const k of ['signupCompleted','onboardingCompleted']) bool(d[k], k);
   for (const k of ['managesWithPartner','worksWithProfessional']) choice(d[k], [true,false,null], k);
