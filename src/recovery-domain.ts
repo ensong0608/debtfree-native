@@ -1,6 +1,6 @@
 import type { HouseholdContext, HouseholdMembershipSummary } from './household-context';
 export type DebtCategoryDiagnostic = { id: string; name: string; issue: string; version: number | string | undefined; category: string | null };
-export function categoryDiagnostics(rows: Array<{ id: string; name: string; category: string | null; version?: number | string }>, validate: (category: string | null) => unknown): DebtCategoryDiagnostic[] {
+export function categoryDiagnostics(rows: { id: string; name: string; category: string | null; version?: number | string }[], validate: (category: string | null) => unknown): DebtCategoryDiagnostic[] {
   return rows.flatMap(row => {
     try { validate(row.category); return []; }
     catch { return [{ id: row.id, name: row.name, issue: row.category == null || row.category === '' ? 'Missing category' : 'Unsupported category', version: row.version, category: row.category }]; }

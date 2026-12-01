@@ -12,7 +12,7 @@ import type { UserOnboardingData } from './onboarding-domain.ts';
 // @ts-ignore TS5097
 import type { DateOnly } from './finance/calendar.ts';
 // @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
-import { createPendingJournal, createPendingJournalV2, preflightHouseholdPendingJournalsV2, preflightLegacyPendingJournal, pendingJournalV2Key, rowMatches, summarizePendingCommands, type HouseholdPendingCommand, type PendingCommand, type PendingSummary } from './finance/pending-journal.ts';
+import { createPendingJournal, createPendingJournalV2, preflightHouseholdPendingJournalsV2, preflightLegacyPendingJournal, pendingJournalV2Key, summarizePendingCommands, type HouseholdPendingCommand, type PendingCommand, type PendingSummary } from './finance/pending-journal.ts';
 // @ts-ignore TS5097
 import { householdStorageKey, parseHouseholdContext, type HouseholdContext } from './household-context.ts';
 // @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
@@ -277,12 +277,12 @@ export async function assertHouseholdFinanceContextReady(
   let unsafe = household.commands.filter(isBlocking);
   if (unsafe.length > 0 && options.autoReconcileWithServer && options.session?.user?.id === c.userId) {
     try {
-      await withFinanceLock(c.userId, () => recoverPendingFinanceWritesUnlocked({
+      await recoverPendingFinanceWrites({
         householdContext: c,
         userId: c.userId,
         session: options.session!,
         action: 'readback',
-      }), c);
+      });
     } catch {
       // Preserve pending evidence if auto-readback fails; readiness still enforces recovery below.
     }
@@ -500,7 +500,7 @@ async function updatePendingCommand(
   if (context) return scopedJournal(context).update(commandId, patch);
   return pendingJournal.update(userId, commandId, patch);
 }
-async function listPendingCommands(userId: string, context?: HouseholdContext): Promise<Array<PendingCommand | HouseholdPendingCommand>> {
+async function listPendingCommands(userId: string, context?: HouseholdContext): Promise<(PendingCommand | HouseholdPendingCommand)[]> {
   if (context) return scopedJournal(context).list();
   return pendingJournal.list(userId);
 }
@@ -657,7 +657,7 @@ async function readCompleteFinanceDomain(supabase: ReturnType<typeof supabaseCli
   }
 }
 
-async function recoverPendingFinanceWritesUnlocked(params: {
+export async function recoverPendingFinanceWrites(params: {
   householdContext: HouseholdContext;
   userId: string;
   session: Session | null;
@@ -667,14 +667,23 @@ async function recoverPendingFinanceWritesUnlocked(params: {
 }): Promise<FinanceRecoveryResult> {
   const context = parseHouseholdContext(params.userId, params.householdContext);
   const { userId, session, action } = params;
-  if (!session?.user || session.user.id !== userId) throw new Error('Finance recovery requires a matching authenticated user.');
+  if (!session?.user || session.user.id !== userId) {
+    throw new Error('Finance recovery requires a matching authenticated user.');
+  }
   const journalForVersion = (membershipVersion: string) =>
     createPendingJournalV2(chunkedStore, { ...context, membershipVersion });
-  const preflight = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
   const supabase = supabaseClientProvider();
-  let authoritativeRecords: FinanceRecoveryResult['authoritativeRecords'];
-  let resolvedCommandId: string | undefined;
+  invalidateInFlightLoads(userId, context);
+
   if (action === 'readback' || action === 'accept_server_state' || action === 'accept_all_server_state') {
+    if (action === 'accept_server_state') {
+      if (!params.commandId) throw new Error('A commandId is required to accept authoritative server state.');
+      if (params.acknowledgeServerState !== true) throw new Error('Explicit acknowledgement is required to accept authoritative server state.');
+    } else if (action === 'accept_all_server_state' && params.acknowledgeServerState !== true) {
+      throw new Error('Explicit acknowledgement is required to accept authoritative server state.');
+    }
+
+    // Phase 1 (lock-free): fetch authoritative server state without blocking local finance operations.
     const [txs, bills, anchors] = await Promise.all([
       readCompleteTransactions(supabase, context),
       readCompleteFinanceDomain(supabase, 'recurring_bills', context),
@@ -685,31 +694,53 @@ async function recoverPendingFinanceWritesUnlocked(params: {
       bills: { authoritative: true, complete: true, rows: (bills as SupabaseRecurringBillRow[]).map(row => ({ id: row.id, row })) },
       anchors: { authoritative: true, complete: true, rows: (anchors as SupabaseReconciliationAnchorRow[]).map(row => ({ id: row.id, row })) },
     } };
-    authoritativeRecords = { transactions: txs, recurringBills: bills, reconciliationAnchors: anchors };
-    if (action === 'readback') {
-      for (const command of preflight.commands) {
-        if (!command.resolution) {
-          await journalForVersion(command.membershipVersion).evaluateReadback(command.commandId, evidence);
+    const authoritativeRecords: FinanceRecoveryResult['authoritativeRecords'] = {
+      transactions: txs,
+      recurringBills: bills,
+      reconciliationAnchors: anchors,
+    };
+
+    // Phase 2 (locked, local-only): reconcile local pending journals against the fetched server evidence.
+    return withFinanceLock(userId, async () => {
+      const preflight = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
+      let resolvedCommandId: string | undefined;
+      if (action === 'readback') {
+        for (const command of preflight.commands) {
+          if (!command.resolution) {
+            await journalForVersion(command.membershipVersion).evaluateReadback(command.commandId, evidence);
+          }
+        }
+      } else if (action === 'accept_server_state') {
+        const target = preflight.commands.find(command => command.commandId === params.commandId);
+        if (!target) throw new Error('Pending operation was not found.');
+        await journalForVersion(target.membershipVersion).acceptServerState(target.commandId, evidence, params.acknowledgeServerState!);
+        resolvedCommandId = target.commandId;
+      } else {
+        for (const command of preflight.commands) {
+          if (!command.resolution) {
+            await journalForVersion(command.membershipVersion).acceptServerState(command.commandId, evidence, params.acknowledgeServerState!);
+            resolvedCommandId = command.commandId;
+          }
         }
       }
-    } else if (action === 'accept_server_state') {
-      if (!params.commandId) throw new Error('A commandId is required to accept authoritative server state.');
-      if (params.acknowledgeServerState !== true) throw new Error('Explicit acknowledgement is required to accept authoritative server state.');
-      const target = preflight.commands.find(command => command.commandId === params.commandId);
-      if (!target) throw new Error('Pending operation was not found.');
-      await journalForVersion(target.membershipVersion).acceptServerState(target.commandId, evidence, params.acknowledgeServerState);
-      resolvedCommandId = target.commandId;
-    } else {
-      if (params.acknowledgeServerState !== true) throw new Error('Explicit acknowledgement is required to accept authoritative server state.');
-      for (const command of preflight.commands) {
-        if (!command.resolution) {
-          await journalForVersion(command.membershipVersion).acceptServerState(command.commandId, evidence, params.acknowledgeServerState);
-          resolvedCommandId = command.commandId;
-        }
-      }
-    }
-  } else {
+      bumpMutationGeneration(userId, context);
+      invalidateInFlightLoads(userId, context);
+      const latest = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
+      return {
+        summary: summarizePendingCommands(latest.commands),
+        operations: latest.commands,
+        retriedCommandId: undefined,
+        authoritativeRecords,
+        resolvedCommandId,
+      };
+    }, context);
+  }
+
+  // Explicit retry path:
+  // Phase 1 (locked, local-only): validate command and mark dispatched.
+  const prepared = await withFinanceLock(userId, async () => {
     if (!params.commandId) throw new Error('A commandId is required for explicit retry.');
+    const preflight = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
     const command = preflight.commands.find(item => item.commandId === params.commandId);
     if (!command) throw new Error('Pending operation was not found.');
     if (command.membershipVersion !== context.membershipVersion) {
@@ -717,60 +748,65 @@ async function recoverPendingFinanceWritesUnlocked(params: {
     }
     const journal = scopedJournal(context);
     if (!canRetryPendingFinanceOperation(command)) throw new Error('This command is review-only and cannot be retried safely.');
-    await journal.update(command.commandId, { dispatchState: 'dispatched', updatedAt: new Date().toISOString() });
-    try {
-      const payload = command.payload as Record<string, any>;
-      let error: { message: string; code?: string } | null = null;
-      if (command.kind === 'transaction_create' || command.kind === 'transaction_update' || command.kind === 'transaction_delete') {
-        const { rpc_name: rpcName, ...args } = payload;
-        const result = await supabase.rpc(rpcName, args);
-        error = result.error;
-        const retryReceipt = result.data && typeof result.data === 'object' && !Array.isArray(result.data) ? result.data as Record<string, unknown> : null;
-        const expectedRowId = command.kind === 'transaction_delete' ? String(payload.p_tx_id) : String((payload.p_tx as Record<string, unknown> | undefined)?.id ?? '');
-        const retryRow = retryReceipt?.row;
-        if (!error && (!isHouseholdReceipt(retryReceipt, context) || !isHouseholdRow(retryRow, context, expectedRowId)
-            || (command.kind === 'transaction_delete' && (retryRow as Record<string, unknown> | null)?.deleted_at == null))) {
-          error = { message: 'Atomic household transaction retry returned a mismatched household receipt.' };
-        }
-      } else {
-        await journal.update(command.commandId, { state: 'needs_review', dispatchState: 'not_dispatched', reviewReason: 'This command has no supported idempotent retry operation.' });
-        throw new Error('This command has no supported idempotent retry operation.');
-      }
-      if (error) {
-        const rejected = ['42501', '23514', '23502', '23503', '23505', '22P02', '42883', 'PGRST202', 'P0001', 'P0002'].includes(error.code ?? '');
-        if (rejected) await journal.markRejected(command.commandId, error.message);
-        else await journal.update(command.commandId, { dispatchState: 'uncertain', failure: { kind: 'uncertain', message: error.message }, updatedAt: new Date().toISOString() });
-        throw new Error(error.message);
-      }
-      await journal.remove(command.commandId);
-    } catch (error) {
-      const latest = await journal.get(command.commandId);
-      if (latest?.dispatchState === 'dispatched' && latest.failure?.kind !== 'rejected') await journal.update(command.commandId, { dispatchState: 'uncertain', failure: { kind: 'uncertain', message: error instanceof Error ? error.message : String(error) } });
-      throw error;
+    if (command.kind !== 'transaction_create' && command.kind !== 'transaction_update' && command.kind !== 'transaction_delete') {
+      await journal.update(command.commandId, { state: 'needs_review', dispatchState: 'not_dispatched', reviewReason: 'This command has no supported idempotent retry operation.' });
+      throw new Error('This command has no supported idempotent retry operation.');
     }
-  }
-  bumpMutationGeneration(userId, context);
-  const latest = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
-  return {
-    summary: summarizePendingCommands(latest.commands),
-    operations: latest.commands,
-    retriedCommandId: action === 'retry' ? params.commandId : undefined,
-    authoritativeRecords,
-    resolvedCommandId,
-  };
-}
+    await journal.update(command.commandId, { dispatchState: 'dispatched', updatedAt: new Date().toISOString() });
+    return { command, payload: command.payload as Record<string, any> };
+  }, context);
 
-export async function recoverPendingFinanceWrites(params: {
-  householdContext: HouseholdContext;
-  userId: string;
-  session: Session | null;
-  action: 'readback' | 'retry' | 'accept_server_state' | 'accept_all_server_state';
-  commandId?: string;
-  acknowledgeServerState?: true;
-}): Promise<FinanceRecoveryResult> {
-  const context = parseHouseholdContext(params.userId, params.householdContext);
-  invalidateInFlightLoads(params.userId, context);
-  return withFinanceLock(params.userId, () => recoverPendingFinanceWritesUnlocked(params), context);
+  // Phase 2 (lock-free): dispatch the idempotent RPC without holding the household finance lock.
+  let rpcError: { message: string; code?: string } | null = null;
+  let thrownError: unknown = null;
+  try {
+    const { rpc_name: rpcName, ...args } = prepared.payload;
+    const result = await supabase.rpc(rpcName, args);
+    rpcError = result.error;
+    const retryReceipt = result.data && typeof result.data === 'object' && !Array.isArray(result.data) ? result.data as Record<string, unknown> : null;
+    const expectedRowId = prepared.command.kind === 'transaction_delete'
+      ? String(prepared.payload.p_tx_id)
+      : String((prepared.payload.p_tx as Record<string, unknown> | undefined)?.id ?? '');
+    const retryRow = retryReceipt?.row;
+    if (!rpcError && (!isHouseholdReceipt(retryReceipt, context) || !isHouseholdRow(retryRow, context, expectedRowId)
+        || (prepared.command.kind === 'transaction_delete' && (retryRow as Record<string, unknown> | null)?.deleted_at == null))) {
+      rpcError = { message: 'Atomic household transaction retry returned a mismatched household receipt.' };
+    }
+  } catch (error) {
+    thrownError = error;
+  }
+
+  // Phase 3 (locked, local-only): persist outcome to the local pending journal.
+  return withFinanceLock(userId, async () => {
+    const journal = scopedJournal(context);
+    if (thrownError !== null) {
+      const latestCommand = await journal.get(prepared.command.commandId);
+      if (latestCommand?.dispatchState === 'dispatched' && latestCommand.failure?.kind !== 'rejected') {
+        await journal.update(prepared.command.commandId, {
+          dispatchState: 'uncertain',
+          failure: { kind: 'uncertain', message: thrownError instanceof Error ? thrownError.message : String(thrownError) },
+        });
+      }
+      throw thrownError;
+    }
+    if (rpcError) {
+      const rejected = ['42501', '23514', '23502', '23503', '23505', '22P02', '42883', 'PGRST202', 'P0001', 'P0002'].includes(rpcError.code ?? '');
+      if (rejected) await journal.markRejected(prepared.command.commandId, rpcError.message);
+      else await journal.update(prepared.command.commandId, { dispatchState: 'uncertain', failure: { kind: 'uncertain', message: rpcError.message }, updatedAt: new Date().toISOString() });
+      throw new Error(rpcError.message);
+    }
+    await journal.remove(prepared.command.commandId);
+    bumpMutationGeneration(userId, context);
+    invalidateInFlightLoads(userId, context);
+    const latest = await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion);
+    return {
+      summary: summarizePendingCommands(latest.commands),
+      operations: latest.commands,
+      retriedCommandId: params.commandId,
+      authoritativeRecords: undefined,
+      resolvedCommandId: undefined,
+    };
+  }, context);
 }
 export async function getPendingTransactionIds(context: HouseholdContext): Promise<Set<string>> {
   const verified = parseHouseholdContext(context.userId, context);
@@ -2647,7 +2683,7 @@ export function deleteAccountHistoryWithCommit<T extends ConfirmedAccountDeletio
       else await chunkedStore.setItem(deltaKey, JSON.stringify(delta));
     }).catch(() => {});
 
-    const pendingToScan: Array<PendingCommand | HouseholdPendingCommand> = context
+    const pendingToScan: (PendingCommand | HouseholdPendingCommand)[] = context
       ? (await preflightHouseholdPendingJournalsV2(chunkedStore, context.userId, context.householdId, context.membershipVersion)).commands
       : await listPendingCommands(params.userId);
     for (const command of pendingToScan) {
