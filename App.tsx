@@ -65,14 +65,13 @@ import { recoveryFailure, resolveRecoverySourceContext } from './src/recovery-do
 import { AccountRecoveryScreen } from './src/screens/AccountRecoveryScreen';
 import { FontText as Text, NativeAppearanceProvider } from './src/components/NativeAppearance';
 import { repairDebtCategory } from './src/debt-category-repair';
-import { getPendingFinanceSummary, recoverPendingFinanceWrites } from './src/finance-storage';
+import { getPendingFinanceSummary, recoverPendingFinanceWrites, seedPrototypeHouseholdToStorage } from './src/finance-storage';
 import { AppIcon } from './src/components/AppIcon';
 import { DebtFreeFlow } from './src/OnboardingAndHome';
 import { acceptOnboardingSnapshot } from './src/onboarding-snapshot';
 import {
   PROTOTYPE_HOUSEHOLD_ONBOARDING_DATA,
 } from './src/finance/prototype-loader';
-import { seedPrototypeHouseholdToStorage } from './src/finance-storage';
 import { isLocalAcceptanceEnabled, loadLocalAcceptanceFixture, saveLocalAcceptanceFixture } from './src/dev/local-acceptance';
 import { AppLockGate } from './src/components/AppLockGate';
 import { loadAppLockConfig, shouldLockOnForeground, type AppLockConfig } from './src/app-lock';
@@ -362,7 +361,7 @@ function RootApp() {
         void presentPendingInviteAfterBusy().catch(() => {});
       }
     }
-  }, [setStage, presentPendingInviteAfterBusy]);
+  }, [setStage, setAuthScreen, presentPendingInviteAfterBusy]);
 
   const handleRepairDebtCategory = useCallback(async (diagnostic: NonNullable<typeof recoveryIssue>['diagnostics'][number], category: import('./src/debt-category-repair').RepairCategory): Promise<void> => {
     if (busyRef.current) throw new Error('Another account action is already running.');

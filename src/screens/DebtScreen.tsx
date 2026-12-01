@@ -2,7 +2,7 @@ import { transactionHasBillId } from '../finance/bill-identity';
 import { calculateConsolidationComparison } from '../finance/payoff';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import * as Crypto from 'expo-crypto';
-import { Alert, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
+import { Alert, FlatList, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
 import type { AppearancePalette } from '../components/appearance-theme';
@@ -434,7 +434,7 @@ export const DebtScreen = memo(function DebtScreen({
   const searchOpen = uiPreferences.accountsSearchOpen;
   const sort = uiPreferences.accountsSort;
   const setFilter = (value: AccountFilter) => updateUiPreferences({ accountsCategory: value });
-  const setQuery = (value: string) => {
+  const setQuery = useCallback((value: string) => {
     setSearchInput(value);
     if (searchTimerRef.current) {
       clearTimeout(searchTimerRef.current);
@@ -446,7 +446,7 @@ export const DebtScreen = memo(function DebtScreen({
     }
     setSearchDirty(true);
     searchTimerRef.current = setTimeout(() => flushSearch(value), 180);
-  };
+  }, [flushSearch]);
   const clearSearch = () => {
     setSearchInput('');
     flushSearch('');
@@ -762,7 +762,7 @@ export const DebtScreen = memo(function DebtScreen({
       // Clear the local input when its selected category disappears.
       setQuery('');
     }
-  }, [showAssetsInAccounts, filter, activeAccounts.length, cashAccounts.length, archivedAccounts.length, visibleFilters, updateUiPreferences]);
+  }, [showAssetsInAccounts, filter, activeAccounts.length, cashAccounts.length, archivedAccounts.length, visibleFilters, updateUiPreferences, setQuery]);
   const activeScoped = useMemo(
     () => categoryAccounts[filter].filter(item => !isPaidOffAccountArchived(item, archivedPaidOffDebtIds)),
     [categoryAccounts, filter, archivedPaidOffDebtIds],
@@ -2475,21 +2475,29 @@ export const DebtScreen = memo(function DebtScreen({
               </Pressable>
               {timelineExpanded ? (
                 <View style={{ backgroundColor: palette.raised, borderRadius: 12, padding: 10 }}>
-                  <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled>
-                    <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
-                      {['Month', 'Payment', 'Interest', 'Balance'].map((label, column) => (
-                        <Text key={label} style={[ui.small, { flex: 1, fontWeight: '700', textAlign: column ? 'right' : 'left' }]}>{label}</Text>
-                      ))}
-                    </View>
-                    {projection.monthlySchedule.map((row, rowIndex) => (
-                      <View key={`${selected.id}-tl-${rowIndex}`} style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
+                  <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
+                    {['Month', 'Payment', 'Interest', 'Balance'].map((label, column) => (
+                      <Text key={label} style={[ui.small, { flex: 1, fontWeight: '700', textAlign: column ? 'right' : 'left' }]}>{label}</Text>
+                    ))}
+                  </View>
+                  <FlatList
+                    data={projection.monthlySchedule}
+                    keyExtractor={(_, rowIndex) => `${selected.id}-tl-${rowIndex}`}
+                    style={{ maxHeight: 224 }}
+                    nestedScrollEnabled
+                    initialNumToRender={12}
+                    maxToRenderPerBatch={12}
+                    windowSize={5}
+                    removeClippedSubviews
+                    renderItem={({ item: row }) => (
+                      <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
                         <Text style={[ui.text, { flex: 1, fontSize: 13 }]}>{row.month}</Text>
                         <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.payment, currencySymbol)}</Text>
                         <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.interest, currencySymbol)}</Text>
                         <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.balance, currencySymbol)}</Text>
                       </View>
-                    ))}
-                  </ScrollView>
+                    )}
+                  />
                 </View>
               ) : null}
             </Card>

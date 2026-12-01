@@ -380,7 +380,7 @@ export function FinancialScreen({
       swipeBlockedRef.current = blocked;
       setSwipeBlockedState(blocked);
     },
-  }), []);
+  }), [setScrollBlocked]);
   const windowWidth = useWindowDimensions().width;
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const pageWidth = measuredWidth > 0 ? measuredWidth : Math.max(240, windowWidth);

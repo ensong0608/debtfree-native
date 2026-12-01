@@ -97,17 +97,6 @@ const budgetCategoryKey = (key: string) => {
 };
 const budgetCategoryColor = (key: string) => BUDGET_CATEGORY_COLORS[budgetCategoryKey(key)] ?? BUDGET_CATEGORY_COLORS.other_bill;
 
-const expenseCategoryIcon = (categoryKey: string): AppIconName => {
-  const key = budgetCategoryKey(categoryKey);
-  if (key === 'debt' || key === 'subscription') return 'creditCard';
-  if (key === 'housing') return 'homeLoan';
-  if (key === 'charges' || key === 'purchases') return 'progress';
-  if (key === 'transportation' || key === 'auto') return 'auto';
-  if (key === 'utilities') return 'bolt';
-  if (key === 'insurance') return 'shield';
-  return 'calendar';
-};
-
 const BILL_CATEGORIES: readonly DropdownOption<RecurringBillCategory>[] = [
   { value: 'utilities', label: 'Utilities', subtitle: 'Water, Electric, Gas, Internet', icon: 'calendar' },
   { value: 'subscription', label: 'Subscription', subtitle: 'Streaming, Software, Gym', icon: 'creditCard' },

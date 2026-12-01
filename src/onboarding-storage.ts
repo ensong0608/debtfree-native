@@ -19,7 +19,7 @@ import { parseDateOnly } from './finance/calendar';
 import type { UnifiedLoanSettings } from './finance/unified-loan';
 import type { RecurringBill } from './finance/recurring-bills';
 import { validateObligationSchedule } from './finance/obligation-schedule';
-import { assertHouseholdFinanceContextReady, clearUserFinanceStorage, clearUserFinanceStorageForAccountDeletion, deleteAccountHistoryWithCommit, loadFinanceRecords } from './finance-storage';
+import { assertHouseholdFinanceContextReady, clearUserFinanceStorageForAccountDeletion, deleteAccountHistoryWithCommit, loadFinanceRecords } from './finance-storage';
 import { isLocalAcceptanceOwner, saveLocalAcceptanceFixture } from './dev/local-acceptance';
 import { loadVerifiedHouseholdContext } from './household-service';
 import type { HouseholdContext } from './household-context';

@@ -4,6 +4,11 @@
  * and authoritative readback evidence.
  */
 
+// Explicit extension also permits Node's native TypeScript test runner to resolve this module.
+// @ts-ignore -- React Native's bundler supports TypeScript extensions.
+import { parseHouseholdContext, householdStorageKey } from '../household-context.ts';
+import type { HouseholdContext } from '../household-context';
+
 export type KeyValueStore = {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
@@ -309,11 +314,6 @@ export function createPendingJournal(store: KeyValueStore, options: { key?: (use
 /** Commands in v2 must explicitly carry the server-verified membership identity. */
 export type HouseholdPendingCommand = PendingCommand & { householdId: string; membershipVersion: string };
 type HouseholdEnvelope = { version: 2; userId: string; householdId: string; membershipVersion: string; commands: HouseholdPendingCommand[] };
-
-// Explicit extension also permits Node's native TypeScript test runner to resolve this module.
-// @ts-ignore -- React Native's bundler supports TypeScript extensions.
-import { parseHouseholdContext, householdStorageKey } from '../household-context.ts';
-import type { HouseholdContext } from '../household-context';
 
 const v2Adapters = new WeakMap<KeyValueStore, Map<string, KeyValueStore>>();
 

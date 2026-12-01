@@ -1372,6 +1372,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 
   const debtById = useMemo(() => new Map(debts.map(debt => [debt.id, debt])), [debts]);
   const debtNamesById = useMemo(() => new Map(debts.map(debt => [debt.id, debt.name])), [debts]);
+  const billNameById = useMemo(() => new Map(recurringBills.map(bill => [bill.id, bill.name])), [recurringBills]);
   const linkedDebtNameByBillId = useMemo(
     () => new Map<string, string | undefined>(Object.entries(identityLoanBillPairs).map(([debtId, billId]) => [billId, debtNamesById.get(debtId)] as const)),
     [identityLoanBillPairs, debtNamesById],
@@ -2106,20 +2107,15 @@ export const TransactionsScreen = memo(function TransactionsScreen({
                 if (tx.accountId === null && (tx.id.startsWith('bill:') || tx.memo?.includes('bill:'))) {
                   const idBillId = extractBillIdFromTxId(tx.id);
                   const memoBillIds = tx.memo && tx.memo.includes('bill:') ? extractBillIdsFromMemo(tx.memo) : EMPTY_BILL_ID_SET;
-                  if (idBillId || memoBillIds.size > 0) {
-                    for (let i = 0; i < recurringBills.length; i += 1) {
-                      const bill = recurringBills[i];
-                      if (bill.id === idBillId || memoBillIds.has(bill.id)) {
-                        identifiedBillName = bill.name;
-                        break;
-                      }
-                    }
-                    for (let i = 0; i < identityLoanBillEntries.length; i += 1) {
-                      const [debtId, billId] = identityLoanBillEntries[i];
-                      if (billId === idBillId || memoBillIds.has(billId)) {
-                        linkedDebtName = debtNamesById.get(debtId);
-                        if (linkedDebtName) break;
-                      }
+                  if (idBillId) {
+                    identifiedBillName = billNameById.get(idBillId);
+                    linkedDebtName = linkedDebtNameByBillId.get(idBillId);
+                  }
+                  if ((!identifiedBillName || !linkedDebtName) && memoBillIds.size > 0) {
+                    for (const billId of memoBillIds) {
+                      if (!identifiedBillName) identifiedBillName = billNameById.get(billId);
+                      if (!linkedDebtName) linkedDebtName = linkedDebtNameByBillId.get(billId);
+                      if (identifiedBillName && linkedDebtName) break;
                     }
                   }
                 }
