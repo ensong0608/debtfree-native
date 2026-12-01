@@ -2,6 +2,13 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { loadAccountsSort, parseAccountsSort, saveAccountsSort } from '../src/components/tab-preferences.ts';
+import {
+  DEBT_ACCOUNT_TYPE_FILTER_OPTIONS,
+  filterTransactionsByHistoryCriteria,
+  sortHistoryTransactions,
+} from '../src/finance/transaction-history-filter.ts';
+import { makeMoney } from '../src/finance/money.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -95,7 +102,7 @@ test('Transactions History filters use Direction 1 All chips, active chips, and 
 test('T-301: Sub-tabs persist across bottom-tab switches and Phase 3 clarity features are wired', () => {
   const tabCtx = readFileSync(new URL('../src/components/TabShellContext.tsx', import.meta.url), 'utf8');
   assert.match(tabCtx, /debtSection:\s*'Accounts'\s*\|\s*'Strategy'/);
-  assert.match(tabCtx, /transactionsSection:\s*'History'\s*\|\s*'Scheduled'/);
+  assert.match(tabCtx, /transactionsSection:\s*'History'\s*\|\s*'Upcoming'\s*\|\s*'Scheduled'/);
   assert.match(tabCtx, /progressSection:\s*'Overview'\s*\|\s*'Utilization'\s*\|\s*'Milestones'/);
 
   const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
@@ -338,4 +345,72 @@ test('T-347: Auto loans use Actual/365 daily simple interest split with Daily/Mo
 
   const home = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
   assert.match(home, /<SnapshotCard[\s\S]*transactions=\{transactions\}[\s\S]*loanBillPairs=\{loanBillPairs\}[\s\S]*historicalBillIdsByDebtId=\{historicalLoanBillIds\}[\s\S]*todayDate=\{todayKey\}/);
+});
+
+test('T-406: Bottom tab navigation resets sub-pages and scroll position, persists Accounts sort, and adds filter/sort to Debt account transactions', async () => {
+  // 1. Accounts sort persistence across app restarts
+  const storeData = new Map();
+  const mockStore = {
+    getItem: async k => storeData.get(k) ?? null,
+    setItem: async (k, v) => { storeData.set(k, v); },
+  };
+  assert.equal(await loadAccountsSort('user-1', mockStore), 0);
+  await saveAccountsSort('user-1', 2, mockStore); // APR
+  assert.equal(await loadAccountsSort('user-1', mockStore), 2);
+  assert.equal(parseAccountsSort('99'), 0);
+  assert.equal(parseAccountsSort('invalid'), 0);
+
+  // 2. Shell & FinancialScreen contracts: reset sub-pages and scroll to top on bottom tab switches
+  const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
+  assert.match(shell, /loadAccountsSort/);
+  assert.match(shell, /saveAccountsSort/);
+  assert.match(shell, /resetTabSection\(tab\)/);
+  assert.match(shell, /bumpTabScrollReset\(tab\)/);
+  assert.match(shell, /TabScrollResetContext\.Provider/);
+
+  const fin = readFileSync(new URL('../src/components/FinancialScreen.tsx', import.meta.url), 'utf8');
+  assert.match(fin, /useTabScrollReset/);
+  assert.match(fin, /scrollTo\(\{\s*y:\s*0,\s*animated:\s*false\s*\}\)/);
+
+  // 3. Debt account Transactions panel filters & sorts without account selection
+  const panelSrc = readFileSync(new URL('../src/components/DebtAccountTransactionsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panelSrc, /DEBT_ACCOUNT_TYPE_FILTER_OPTIONS/);
+  assert.match(panelSrc, /HISTORY_SORT_OPTIONS/);
+  assert.match(panelSrc, /PeriodDateSheet/);
+  assert.doesNotMatch(panelSrc, /Choose specific accounts/);
+  assert.doesNotMatch(panelSrc, /Accounts & bills/);
+  assert.equal(DEBT_ACCOUNT_TYPE_FILTER_OPTIONS.some(o => o.key === 'transfers'), false);
+
+  const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  assert.match(debtSrc, /<DebtAccountTransactionsPanel\b/);
+
+  // 4. Filter & sort behavior on single account ledger
+  const sampleTxs = [
+    { id: 't1', accountId: 'cc-1', date: '2026-11-05', payee: 'Payment', category: 'payment', amount: makeMoney('USD', 20000), memo: '', source: 'manual', reconciled: false, createdAt: '2026-11-05T00:00:00Z', deletedAt: null },
+    { id: 't2', accountId: 'cc-1', date: '2026-11-12', payee: 'Coffee Shop', category: 'purchase', amount: makeMoney('USD', 1250), memo: 'morning latte', source: 'manual', reconciled: false, createdAt: '2026-11-12T00:00:00Z', deletedAt: null },
+    { id: 't3', accountId: 'cc-1', date: '2026-11-28', payee: 'Interest', category: 'interest', amount: makeMoney('USD', 4500), memo: '', source: 'manual', reconciled: false, createdAt: '2026-11-28T00:00:00Z', deletedAt: null },
+    { id: 't4', accountId: 'cc-1', date: '2026-10-15', payee: 'Oct Charge', category: 'purchase', amount: makeMoney('USD', 9900), memo: '', source: 'manual', reconciled: false, createdAt: '2026-10-15T00:00:00Z', deletedAt: null },
+    { id: 't5', accountId: 'cc-1', date: '2026-11-20', payee: 'Deleted Row', category: 'payment', amount: makeMoney('USD', 99900), memo: '', source: 'manual', reconciled: false, createdAt: '2026-11-20T00:00:00Z', deletedAt: '2026-11-21T00:00:00Z' },
+  ];
+  const novFiltered = filterTransactionsByHistoryCriteria({
+    transactions: sampleTxs,
+    period: { scope: 'month', value: '2026-11' },
+    currentMonthStr: '2026-11',
+    types: [],
+  });
+  assert.deepEqual(novFiltered.map(t => t.id), ['t1', 't2', 't3']);
+
+  const purchaseSearch = filterTransactionsByHistoryCriteria({
+    transactions: sampleTxs,
+    period: { scope: 'lifetime', value: '' },
+    currentMonthStr: '2026-11',
+    types: ['purchases'],
+    query: 'latte',
+  });
+  assert.deepEqual(purchaseSearch.map(t => t.id), ['t2']);
+
+  assert.deepEqual(sortHistoryTransactions(novFiltered, 'highest_amount').map(t => t.id), ['t1', 't3', 't2']);
+  assert.deepEqual(sortHistoryTransactions(novFiltered, 'lowest_amount').map(t => t.id), ['t2', 't3', 't1']);
+  assert.deepEqual(sortHistoryTransactions(novFiltered, 'oldest').map(t => t.id), ['t1', 't2', 't3']);
+  assert.deepEqual(sortHistoryTransactions(novFiltered, 'newest').map(t => t.id), ['t3', 't2', 't1']);
 });

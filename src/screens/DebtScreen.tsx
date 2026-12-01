@@ -13,12 +13,17 @@ import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../componen
 import { AppIcon, type AppIconName } from '../components/AppIcon';
 import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, defaultFirstPaymentDate, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
 import { CashAccountsSection } from '../components/CashAccountsSection';
-import type { CashAccount } from '../finance/cash-accounts';
-import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
+import { DebtAccountTransactionsPanel } from '../components/DebtAccountTransactionsPanel';
+import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
+import { scopedCardLayoutOwnerKey } from '../components/card-layout';
+import { UnifiedAccountEditorModal } from '../components/UnifiedAccountEditorModal';
+import { calculateNetWorth, type CashAccount, type SavingsGoal } from '../finance/cash-accounts';
+import { resolveAccountsHeroState } from '../finance/focus-scope';
+import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { getObligationCycle, type ObligationSchedules } from '../finance/obligation-schedule';
-import { addMoney, moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
+import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
-import { calculateTransactionBalanceDelta, classifyCategoryDirection, isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor, type TransactionCategory } from '../finance/ledger';
+import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor, type TransactionCategory } from '../finance/ledger';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { historicalBillIdsByDebtId, uniqueHistoricalBillIdByDebtId } from '../finance/loan-bill-pairing';
@@ -110,6 +115,7 @@ function getAccountReductionDisplay(
 type AccountFilter = AccountsCategoryFilter;
 const accountFilterOrder: AccountFilter[] = ['All', 'Cash & Assets', 'Credit Cards', 'Personal Loans', 'Auto', 'Home', 'Paid Off'];
 const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
+const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 const EMPTY_ARCHIVED_DEBT_IDS: readonly string[] = [];
 function AccountBalanceTrack({ percent }: { percent: number }) {
   const { isInspire, palette } = useNativeAppearance();
@@ -165,8 +171,6 @@ const sortOptions: readonly DropdownOption<number>[] = [
   { value: 2, label: 'APR', icon: 'sort' }, { value: 3, label: 'Payoff', icon: 'calendar' },
 ];
 const detailSections = ['Overview', 'Transactions', 'Detail'] as const;
-const txPeriods = ['Current month', 'Previous month', 'Lifetime'] as const;
-const txPeriodOptions: readonly DropdownOption<string>[] = txPeriods.map(value => ({ value, label: value, icon: 'calendar' }));
 const detailCategoryOptions: readonly DropdownOption<DebtCategory>[] = [
   { value: 'Mortgage', label: 'Mortgage', subtitle: 'Home loan with separate escrow tracking', icon: 'homeLoan' },
   { value: 'Credit card', label: 'Credit card', subtitle: 'Revolving line of credit', icon: 'creditCard' },
@@ -326,18 +330,26 @@ export const DebtScreen = memo(function DebtScreen({
   promoTermsByDebtId, onSavePromoTerms, customPayoffOrder, onCustomPayoffOrder,
   minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
+  savingsGoals = EMPTY_SAVINGS_GOALS,
   irregularBillScheduleByBillId,
   onUpsertCashAccount,
   onDeleteCashAccount,
   onReconcileCashAccount,
+  onSaveNewDebt,
+  cardLayoutOwnerKey,
+  hapticsEnabled = true,
 }: {
   debts: DebtItem[];
   archivedPaidOffDebtIds?: readonly string[];
   cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   irregularBillScheduleByBillId?: Readonly<Record<string, IrregularBillSchedule>>;
   onUpsertCashAccount?: (account: CashAccount) => Promise<unknown>;
   onDeleteCashAccount?: (accountId: string) => Promise<unknown>;
   onReconcileCashAccount?: (account: CashAccount, verifiedBalance: number, note?: string) => Promise<unknown>;
+  onSaveNewDebt?: (draft: DebtDetailsDraft) => Promise<boolean>;
+  cardLayoutOwnerKey?: string;
+  hapticsEnabled?: boolean;
   plan: PayoffPlanResult;
   currencySymbol: string;
   editor: ReactNode;
@@ -624,7 +636,6 @@ export const DebtScreen = memo(function DebtScreen({
   }, []);
   const { showInformation, informationSheet } = useInformationSheet();
   const [section, setSection] = useState<string>(detailSections[0]);
-  const [txPeriod, setTxPeriod] = useState<string>(txPeriods[0]);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
   const [detailAdvancedOpen, setDetailAdvancedOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
@@ -645,6 +656,7 @@ export const DebtScreen = memo(function DebtScreen({
   const [deleteConfirmDebt, setDeleteConfirmDebt] = useState<DebtItem | null>(null);
   const { opacity: detailFabOpacity, scale: detailFabScale, translateX: detailFabTranslateX, translateY: detailFabTranslateY, scrollHandlers: detailScrollHandlers } = useScrollFadeOpacity();
   const [showAccountTxModal, setShowAccountTxModal] = useState(false);
+  const [unifiedAddOpen, setUnifiedAddOpen] = useState(false);
   const detailSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
@@ -686,11 +698,19 @@ export const DebtScreen = memo(function DebtScreen({
     }
   }
 
-  const { isLight, isInspire, palette, ctaBg, ctaFg } = useNativeAppearance();
+  const { isLight, isInspire, palette, ctaBg, ctaFg, trackingMode } = useNativeAppearance();
   const insets = useSafeAreaInsets();
   const isArchivedDebt = (item: DebtItem) => isPaidOffAccountArchived(item, archivedPaidOffDebtIds);
   const activeAccounts = useMemo(() => debts.filter(item => !isPaidOffAccountArchived(item, archivedPaidOffDebtIds)), [debts, archivedPaidOffDebtIds]);
   const archivedAccounts = useMemo(() => debts.filter(item => isPaidOffAccountArchived(item, archivedPaidOffDebtIds)), [debts, archivedPaidOffDebtIds]);
+  const hasActiveDebt = useMemo(() => activeAccounts.some(item => item.balance > 0), [activeAccounts]);
+  const strategyUnavailable = trackingMode === 'assets' || (trackingMode === 'all' && !hasActiveDebt);
+  useEffect(() => {
+    if (strategyUnavailable && view === 'Strategy') {
+      updateUiPreferences({ debtSection: 'Accounts' });
+    }
+  }, [strategyUnavailable, view, updateUiPreferences]);
+  const showAssetsInAccounts = trackingMode === 'assets' || trackingMode === 'all';
   const categoryAccounts = useMemo<Record<AccountFilter, DebtItem[]>>(() => ({
     All: activeAccounts,
     'Cash & Assets': [],
@@ -701,35 +721,135 @@ export const DebtScreen = memo(function DebtScreen({
     'Paid Off': archivedAccounts,
   }), [activeAccounts, archivedAccounts]);
   const filteredCashAccounts = useMemo(() => {
-    if (filter !== 'All' && filter !== 'Cash & Assets') return EMPTY_CASH_ACCOUNTS;
+    if (!showAssetsInAccounts) return EMPTY_CASH_ACCOUNTS;
+    if (trackingMode !== 'assets' && filter !== 'All' && filter !== 'Cash & Assets') return EMPTY_CASH_ACCOUNTS;
     const normalizedQuery = query.trim().toLowerCase();
-    if (!normalizedQuery) return cashAccounts;
-    return cashAccounts.filter(acc =>
-      acc.name.toLowerCase().includes(normalizedQuery) ||
-      (acc.institution?.toLowerCase().includes(normalizedQuery) ?? false),
+    const matched = normalizedQuery
+      ? cashAccounts.filter(acc =>
+          acc.name.toLowerCase().includes(normalizedQuery) ||
+          (acc.institution?.toLowerCase().includes(normalizedQuery) ?? false),
+        )
+      : cashAccounts;
+    return [...matched].sort((a, b) =>
+      sort === 0 ? a.name.localeCompare(b.name) : b.balance - a.balance,
     );
-  }, [cashAccounts, filter, query]);
-  const visibleFilters = useMemo(() => accountFilterOrder.filter(value =>
-    value === 'All' ||
-    (value === 'Cash & Assets' ? cashAccounts.length > 0 : categoryAccounts[value].length > 0),
-  ), [categoryAccounts, cashAccounts.length]);
+  }, [cashAccounts, filter, query, showAssetsInAccounts, sort, trackingMode]);
+  const visibleFilters = useMemo(() => {
+    if (trackingMode === 'assets') return [];
+    return accountFilterOrder.filter(value =>
+      value === 'All' ||
+      (value === 'Cash & Assets'
+        ? showAssetsInAccounts && cashAccounts.length > 0
+        : categoryAccounts[value].length > 0),
+    );
+  }, [categoryAccounts, cashAccounts.length, showAssetsInAccounts, trackingMode]);
   useEffect(() => {
-    if (!visibleFilters.includes(filter) && visibleFilters.length > 0) {
-      setFilter(activeAccounts.length > 0 || cashAccounts.length > 0 ? 'All' : archivedAccounts.length > 0 ? 'Paid Off' : 'All');
-      // Clear the local input when its selected category disappears.
+    if (!showAssetsInAccounts && filter === 'Cash & Assets') {
+      updateUiPreferences({ accountsCategory: 'All' });
+      // Clear local search input when leaving Cash & Assets on mode switch.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setQuery('');
+      return;
     }
-  }, [filter, activeAccounts.length, cashAccounts.length, archivedAccounts.length, visibleFilters]);
+    if (!visibleFilters.includes(filter) && visibleFilters.length > 0) {
+      updateUiPreferences({
+        accountsCategory: activeAccounts.length > 0 || (showAssetsInAccounts && cashAccounts.length > 0)
+          ? 'All'
+          : archivedAccounts.length > 0
+            ? 'Paid Off'
+            : 'All',
+      });
+      // Clear the local input when its selected category disappears.
+      setQuery('');
+    }
+  }, [showAssetsInAccounts, filter, activeAccounts.length, cashAccounts.length, archivedAccounts.length, visibleFilters, updateUiPreferences]);
   const activeScoped = useMemo(
     () => categoryAccounts[filter].filter(item => !isPaidOffAccountArchived(item, archivedPaidOffDebtIds)),
     [categoryAccounts, filter, archivedPaidOffDebtIds],
   );
-  const scopedAccountCount = filter === 'Paid Off' ? categoryAccounts['Paid Off'].length : activeScoped.length;
-  const scopedAccountCountLabel = filter === 'Paid Off'
-    ? `${scopedAccountCount} paid-off ${scopedAccountCount === 1 ? 'account' : 'accounts'}`
-    : `${scopedAccountCount} active ${scopedAccountCount === 1 ? 'account' : 'accounts'}`;
+  const cashTotalBalance = useMemo(
+    () =>
+      moneyToMajor(
+        filteredCashAccounts.reduce(
+          (sum, acc) => addMoney(sum, moneyFromMajor(acc.balance, currencyCode)),
+          makeMoney(currencyCode, 0),
+        ),
+      ),
+    [filteredCashAccounts, currencyCode],
+  );
+  const scopedAccountCount =
+    trackingMode === 'assets'
+      ? filteredCashAccounts.length
+      : filter === 'Paid Off'
+        ? categoryAccounts['Paid Off'].length
+        : filter === 'Cash & Assets'
+          ? filteredCashAccounts.length
+          : activeScoped.length;
+  const scopedAccountCountLabel =
+    trackingMode === 'assets'
+      ? `${scopedAccountCount} active ${scopedAccountCount === 1 ? 'account' : 'accounts'}`
+      : filter === 'Paid Off'
+        ? `${scopedAccountCount} paid-off ${scopedAccountCount === 1 ? 'account' : 'accounts'}`
+        : filter === 'All'
+          ? showAssetsInAccounts && cashAccounts.length > 0
+            ? `${activeAccounts.length} debt · ${cashAccounts.length} cash`
+            : `${activeAccounts.length} active debt ${activeAccounts.length === 1 ? 'account' : 'accounts'}`
+          : `${scopedAccountCount} active ${scopedAccountCount === 1 ? 'account' : 'accounts'}`;
   const stats = snapshot(activeScoped);
+  const heroBalance = (trackingMode === 'assets' || filter === 'Cash & Assets') ? cashTotalBalance : stats.balance;
+  const heroTitle =
+    trackingMode === 'assets' || filter === 'Cash & Assets'
+      ? 'Total Cash & Assets'
+      : filter === 'All'
+        ? (!showAssetsInAccounts || cashAccounts.length > 0 ? 'Total Debt Balance' : 'Total Balance')
+        : filter;
+  const netWorthSummary = useMemo(
+    () => calculateNetWorth({
+      cashAccounts,
+      debts,
+      archivedPaidOffDebtIds,
+      currencyCode,
+    }),
+    [cashAccounts, debts, archivedPaidOffDebtIds, currencyCode],
+  );
+  const accountsHeroState = useMemo(
+    () =>
+      trackingMode === 'debt'
+        ? null
+        : resolveAccountsHeroState({
+            trackingMode,
+            activeFilter: filter,
+            netWorthSummary,
+            assetCount: cashAccounts.length,
+            activeDebtCount: netWorthSummary.activeDebtCount,
+            paidOffCount: categoryAccounts['Paid Off'].length,
+            categoryDebtBalance: stats.balance,
+            paidOffBalance: 0,
+            categoryDebtCount: activeScoped.length,
+            currencyCode,
+          }),
+    [
+      trackingMode,
+      filter,
+      netWorthSummary,
+      cashAccounts.length,
+      categoryAccounts,
+      stats.balance,
+      activeScoped.length,
+      currencyCode,
+    ],
+  );
+  const displayHeroTitle = accountsHeroState ? accountsHeroState.title : heroTitle;
+  const displayHeroBalance = accountsHeroState ? accountsHeroState.amount : heroBalance;
+  const displayHeroLeft = accountsHeroState
+    ? (accountsHeroState.leftMeta ?? accountsHeroState.rightMeta ?? scopedAccountCountLabel)
+    : scopedAccountCountLabel;
+  const displayHeroRight = accountsHeroState?.leftMeta
+    ? (accountsHeroState.rightMeta ?? '')
+    : (trackingMode === 'assets' || filter === 'Cash & Assets' ? 'Cash & Assets' : filter === 'All' ? 'All active categories' : filter);
+  const showHeroInfoIcon = trackingMode === 'debt'
+    ? filter !== 'Cash & Assets'
+    : (trackingMode !== 'assets' && filter !== 'Cash & Assets' && accountsHeroState?.title !== 'Total Assets');
   // Invalidate the cached projections when the household date rolls over.
   const projectionDay = currentHouseholdDate(householdTimeZone);
   const oneTimeCycleInfo = useMemo(
@@ -949,7 +1069,7 @@ export const DebtScreen = memo(function DebtScreen({
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <Text numberOfLines={1} style={[ui.heading, { fontSize: 15.5 }]}>{item.name}</Text>
               <Text style={ui.small} numberOfLines={1}>
-                {archived ? 'Paid off · history retained' : <>{item.category} · <Text style={{ color: item.apr < 15 ? palette.posInk : palette.neg }}>{item.apr.toFixed(2)}%</Text> APR</>}
+                {archived ? 'Paid off · history retained' : <><Text style={{ color: item.apr < 15 ? palette.posInk : palette.neg }}>{item.apr.toFixed(2)}%</Text> APR</>}
               </Text>
             </View>
             <View style={[ui.row, { gap: 6, alignItems: 'center', maxWidth: '46%', minWidth: 0 }]}>
@@ -1146,18 +1266,133 @@ export const DebtScreen = memo(function DebtScreen({
 
   const filterOptions = visibleFilters.map(value => ({
     value,
-    label: value === 'All' ? `All (${activeAccounts.length + cashAccounts.length})` : value === 'Cash & Assets' ? `Cash & Assets (${cashAccounts.length})` : value,
+    label: value === 'All'
+      ? `All (${trackingMode === 'debt' ? activeAccounts.length : activeAccounts.length + cashAccounts.length})`
+      : value === 'Cash & Assets'
+        ? `Cash & Assets (${cashAccounts.length})`
+        : value,
   }));
 
   const parsedReconcile = parseMoneyInput(reconcileInput, currencyCode, true);
   const drift = selected ? (parsedReconcile ?? 0) - selected.balance : 0;
 
+  const canUseUnifiedAdd = Boolean(onSaveNewDebt || onUpsertCashAccount);
+  const handlePressAddAccount = useCallback(() => {
+    if (canUseUnifiedAdd) {
+      setUnifiedAddOpen(true);
+    } else {
+      onAdd?.();
+    }
+  }, [canUseUnifiedAdd, onAdd]);
+
+  const nonEmptyVisibleGroups = visibleGroups.filter(group => group.items.length > 0);
+  const hasCashActions = Boolean(onUpsertCashAccount && onDeleteCashAccount && onReconcileCashAccount);
+  const showCashAccountsCard = showAssetsInAccounts && (trackingMode === 'assets' || filter === 'All' || filter === 'Cash & Assets') && filteredCashAccounts.length > 0 && hasCashActions;
+  const hasSortableAccounts = (trackingMode !== 'assets' && (nonEmptyVisibleGroups.length > 0 || (filter === 'Paid Off' && visibleArchived.length > 0))) || showCashAccountsCard;
+
+  const accountsHeroCard = (
+    <View style={{
+      position: 'relative',
+      minHeight: 132,
+      paddingHorizontal: 17,
+      paddingVertical: 16,
+      borderRadius: 18,
+      backgroundColor: palette.hero,
+      borderWidth: isInspire ? 1.5 : 1,
+      borderColor: palette.heroBorder,
+      justifyContent: 'space-between',
+      gap: 6,
+      overflow: 'hidden',
+    }}>
+      <HeroGradient borderRadius={18} kind="hero-accounts" />
+      {!isInspire ? <HeroOrbit /> : null}
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+        <Text style={[ui.small, { color: palette.heroSecondary, fontWeight: '600' }]}>{displayHeroTitle}</Text>
+        {showHeroInfoIcon ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="About balance snapshot" hitSlop={8} onPress={() => showInformation('Balance snapshot', 'Balance change compares current balances with the higher of each current and entered original balance. It may include corrections or credits and is not recorded payment history.')}>
+            <AppIcon name="info" size={15} color={palette.onHero} />
+          </Pressable>
+        ) : null}
+      </View>
+      <AmountText
+        style={[ui.title, { fontSize: 32, color: palette.onHero, letterSpacing: -0.8 }]}
+        value={`${displayHeroBalance < 0 ? '-' : ''}${formatCurrency(Math.abs(displayHeroBalance), currencySymbol)}`}
+      />
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
+        <Text numberOfLines={trackingMode === 'debt' ? undefined : 1} style={[ui.small, { color: palette.heroSecondary, fontWeight: '500', flexShrink: 1 }]}>{displayHeroLeft}</Text>
+        {isInspire ? (
+          <InspireQuote slot="accountsRight" color={palette.heroSecondary} style={{ fontSize: 12 }} />
+        ) : (
+          <Text numberOfLines={1} style={[ui.small, { color: palette.heroSecondary, fontWeight: '500', flexShrink: 1, textAlign: 'right' }]}>
+            {displayHeroRight}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+
+  const accountStackCards: EditableCardItem[] = [
+    ...(trackingMode !== 'assets'
+      ? nonEmptyVisibleGroups.map(group => ({
+          id: `group-${group.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+          title: group.label,
+          render: () => (
+            <View style={{ marginTop: 2, gap: 10 }}>
+              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 2 }]}>
+                <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>{group.label}</Text>
+              </View>
+              {group.items.map((item, cardIndex) => renderAccountCard(item, false, cardIndex))}
+            </View>
+          ),
+        }))
+      : []),
+    ...(trackingMode !== 'assets' && filter === 'Paid Off' && visibleArchived.length > 0
+      ? [{
+          id: 'group-paid-off',
+          title: 'Archived · Paid Off',
+          render: () => (
+            <View style={{ marginTop: 2, gap: 10 }}>
+              <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 2 }]}>
+                <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>Archived · Paid Off</Text>
+              </View>
+              {visibleArchived.map((item, cardIndex) => renderAccountCard(item, true, cardIndex))}
+            </View>
+          ),
+        }]
+      : []),
+    ...(showCashAccountsCard
+      ? [{
+          id: 'cash-assets',
+          title: 'Cash & Assets',
+          render: () => (
+            <CashAccountsSection
+              cashAccounts={filteredCashAccounts}
+              savingsGoals={savingsGoals}
+              debts={debts}
+              recurringBills={recurringBills}
+              loanBillPairingByDebtId={loanBillPairings}
+              archivedPaidOffDebtIds={archivedPaidOffDebtIds}
+              irregularBillScheduleByBillId={irregularBillScheduleByBillId}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              canEdit={canEdit}
+              showSummaryCard={false}
+              showAccountsList
+              onUpsertCashAccount={onUpsertCashAccount!}
+              onDeleteCashAccount={onDeleteCashAccount!}
+              onReconcileCashAccount={onReconcileCashAccount!}
+            />
+          ),
+        }]
+      : []),
+  ];
+
   return (
     <>
     <FinancialScreen
       title="Accounts"
-      segments={['Accounts', 'Strategy']}
-      selected={view}
+      segments={strategyUnavailable ? ['Accounts'] : ['Accounts', 'Strategy']}
+      selected={strategyUnavailable ? 'Accounts' : view}
       onSelect={value => {
         const nextView = value === 'Strategy' ? 'Strategy' : 'Accounts';
         if (nextView !== 'Strategy') {
@@ -1174,47 +1409,15 @@ export const DebtScreen = memo(function DebtScreen({
         }
       }}
       onSettings={onSettings}
-      onAdd={canEdit && !editor && !editorOpen && view === 'Accounts' ? onAdd : undefined}
-      addLabel="Add Debt Account"
-      renderSegment={segment => (segment === 'Accounts' ? <>
+      onAdd={canEdit && !editor && !editorOpen && view === 'Accounts' && (canUseUnifiedAdd || onAdd) ? handlePressAddAccount : undefined}
+      addLabel="Add Account"
+      renderSegment={segment => (segment === 'Accounts' ? <View style={{ gap: 14, paddingBottom: 24 }}>
       {!canEdit ? (
         <View style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.tint }}>
           <Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>View-only access · You can inspect accounts and payoff projections, while edits are disabled for Viewers.</Text>
         </View>
       ) : null}
-      <View style={{
-        position: 'relative',
-        minHeight: 132,
-        paddingHorizontal: 17,
-        paddingVertical: 16,
-        borderRadius: 18,
-        backgroundColor: palette.hero,
-        borderWidth: isInspire ? 1.5 : 1,
-        borderColor: palette.heroBorder,
-        justifyContent: 'space-between',
-        gap: 6,
-        overflow: 'hidden',
-      }}>
-        <HeroGradient borderRadius={18} kind="hero-accounts" />
-        {!isInspire ? <HeroOrbit /> : null}
-        <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-          <Text style={[ui.small, { color: palette.heroSecondary, fontWeight: '600' }]}>{filter === 'All' ? 'Total Balance' : filter}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="About balance snapshot" hitSlop={8} onPress={() => showInformation('Balance snapshot', 'Balance change compares current balances with the higher of each current and entered original balance. It may include corrections or credits and is not recorded payment history.')}>
-            <AppIcon name="info" size={15} color={palette.onHero} />
-          </Pressable>
-        </View>
-        <AmountText style={[ui.title, { fontSize: 32, color: palette.onHero, letterSpacing: -0.8 }]} value={formatCurrency(stats.balance, currencySymbol)} />
-        <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-          <Text style={[ui.small, { color: palette.heroSecondary, fontWeight: '500' }]}>{scopedAccountCountLabel}</Text>
-          {isInspire ? (
-            <InspireQuote slot="accountsRight" color={palette.heroSecondary} style={{ fontSize: 12 }} />
-          ) : (
-            <Text style={[ui.small, { color: palette.heroSecondary, fontWeight: '500' }]}>
-              {filter === 'All' ? 'All active categories' : filter}
-            </Text>
-          )}
-        </View>
-      </View>
+      {accountsHeroCard}
       <View style={[ui.row, { gap: 8, alignItems: 'center' }]}>
         {searchOpen ? (
           <View style={[ui.row, { width: 150, flexShrink: 0, minHeight: 40, gap: 6, paddingLeft: 10, paddingRight: 4, backgroundColor: palette.surface, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.cardBorder, borderRadius: 12 }]}>
@@ -1229,109 +1432,109 @@ export const DebtScreen = memo(function DebtScreen({
             <AppIcon name="search" size={18} color={palette.accentInk} />
           </Pressable>
         )}
-        <SwipeProtectedHorizontalArea style={{ flex: 1, minWidth: 0, position: 'relative', justifyContent: 'center' }}>
-          <ScrollView
-            horizontal
-            nestedScrollEnabled
-            style={{ width: '100%' }}
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 }}
-            scrollEventThrottle={16}
-            onLayout={event => {
-              const width = event.nativeEvent.layout.width;
-              setCatScrollMetrics(prev => (prev.containerWidth === width ? prev : { ...prev, containerWidth: width }));
-            }}
-            onContentSizeChange={contentWidth => {
-              setCatScrollMetrics(prev => (prev.contentWidth === contentWidth ? prev : { ...prev, contentWidth }));
-            }}
-            onScroll={event => {
-              const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-              setCatScrollMetrics({
-                offsetX: Math.max(0, contentOffset.x),
-                contentWidth: contentSize.width,
-                containerWidth: layoutMeasurement.width,
-              });
-            }}
-          >
-            {filterOptions.map(option => {
-              const active = filter === option.value;
-              return <Pressable key={option.value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { setFilter(option.value); setQuery(''); setMarkPaidError(''); }} style={{ flexShrink: 0, minHeight: 38, paddingHorizontal: 14, borderRadius: 19, borderWidth: isInspire || active ? 1.5 : 1, borderColor: active ? (isInspire ? (isLight ? 'rgba(255,255,255,0.45)' : 'rgba(9,13,20,0.35)') : ctaBg) : palette.cardBorder, backgroundColor: active ? ctaBg : palette.surface, alignItems: 'center', justifyContent: 'center' }}>
-                <Text numberOfLines={1} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{option.label}</Text>
-              </Pressable>;
-            })}
-          </ScrollView>
-          {canScrollCatLeft ? (
-            <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 24, zIndex: 2 }}>
-              <Svg width="100%" height="100%">
-                <Defs>
-                  <LinearGradient id={`${catFadeIdPrefix}_catLeftFade`} x1="0%" y1="0%" x2="100%" y2="0%">
-                    <Stop offset="0%" stopColor={palette.canvas} stopOpacity="1" />
-                    <Stop offset="100%" stopColor={palette.canvas} stopOpacity="0" />
-                  </LinearGradient>
-                </Defs>
-                <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${catFadeIdPrefix}_catLeftFade)`} />
-              </Svg>
-            </View>
-          ) : null}
-          {canScrollCatRight ? (
-            <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 24, zIndex: 2 }}>
-              <Svg width="100%" height="100%">
-                <Defs>
-                  <LinearGradient id={`${catFadeIdPrefix}_catRightFade`} x1="0%" y1="0%" x2="100%" y2="0%">
-                    <Stop offset="0%" stopColor={palette.canvas} stopOpacity="0" />
-                    <Stop offset="100%" stopColor={palette.canvas} stopOpacity="1" />
-                  </LinearGradient>
-                </Defs>
-                <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${catFadeIdPrefix}_catRightFade)`} />
-              </Svg>
-            </View>
-          ) : null}
-        </SwipeProtectedHorizontalArea>
+        {trackingMode !== 'assets' && filterOptions.length > 0 ? (
+          <SwipeProtectedHorizontalArea style={{ flex: 1, minWidth: 0, position: 'relative', justifyContent: 'center' }}>
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              style={{ width: '100%' }}
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 }}
+              scrollEventThrottle={16}
+              onLayout={event => {
+                const width = event.nativeEvent.layout.width;
+                setCatScrollMetrics(prev => (prev.containerWidth === width ? prev : { ...prev, containerWidth: width }));
+              }}
+              onContentSizeChange={contentWidth => {
+                setCatScrollMetrics(prev => (prev.contentWidth === contentWidth ? prev : { ...prev, contentWidth }));
+              }}
+              onScroll={event => {
+                const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+                setCatScrollMetrics({
+                  offsetX: Math.max(0, contentOffset.x),
+                  contentWidth: contentSize.width,
+                  containerWidth: layoutMeasurement.width,
+                });
+              }}
+            >
+              {filterOptions.map(option => {
+                const active = filter === option.value;
+                return <Pressable key={option.value} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { setFilter(option.value); setQuery(''); setMarkPaidError(''); }} style={{ flexShrink: 0, minHeight: 38, paddingHorizontal: 14, borderRadius: 19, borderWidth: isInspire || active ? 1.5 : 1, borderColor: active ? (isInspire ? (isLight ? 'rgba(255,255,255,0.45)' : 'rgba(9,13,20,0.35)') : ctaBg) : palette.cardBorder, backgroundColor: active ? ctaBg : palette.surface, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text numberOfLines={1} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{option.label}</Text>
+                </Pressable>;
+              })}
+            </ScrollView>
+            {canScrollCatLeft ? (
+              <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 24, zIndex: 2 }}>
+                <Svg width="100%" height="100%">
+                  <Defs>
+                    <LinearGradient id={`${catFadeIdPrefix}_catLeftFade`} x1="0%" y1="0%" x2="100%" y2="0%">
+                      <Stop offset="0%" stopColor={palette.canvas} stopOpacity="1" />
+                      <Stop offset="100%" stopColor={palette.canvas} stopOpacity="0" />
+                    </LinearGradient>
+                  </Defs>
+                  <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${catFadeIdPrefix}_catLeftFade)`} />
+                </Svg>
+              </View>
+            ) : null}
+            {canScrollCatRight ? (
+              <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 24, zIndex: 2 }}>
+                <Svg width="100%" height="100%">
+                  <Defs>
+                    <LinearGradient id={`${catFadeIdPrefix}_catRightFade`} x1="0%" y1="0%" x2="100%" y2="0%">
+                      <Stop offset="0%" stopColor={palette.canvas} stopOpacity="0" />
+                      <Stop offset="100%" stopColor={palette.canvas} stopOpacity="1" />
+                    </LinearGradient>
+                  </Defs>
+                  <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${catFadeIdPrefix}_catRightFade)`} />
+                </Svg>
+              </View>
+            ) : null}
+          </SwipeProtectedHorizontalArea>
+        ) : null}
       </View>
       {!!error && !editor && !editorOpen && !selected && <Text accessibilityRole="alert" style={ui.text}>{error}</Text>}
-      {(filter === 'All' || filter === 'Cash & Assets') && onUpsertCashAccount && onDeleteCashAccount && onReconcileCashAccount ? (
-        <CashAccountsSection
-          cashAccounts={filteredCashAccounts}
-          debts={debts}
-          recurringBills={recurringBills}
-          loanBillPairingByDebtId={loanBillPairings}
-          archivedPaidOffDebtIds={archivedPaidOffDebtIds}
-          irregularBillScheduleByBillId={irregularBillScheduleByBillId}
-          currencyCode={currencyCode}
-          currencySymbol={currencySymbol}
-          canEdit={canEdit}
-          showSummaryCard={filter === 'All' && !query.trim()}
-          showAccountsList={filter === 'Cash & Assets' || filteredCashAccounts.length > 0}
-          onUpsertCashAccount={onUpsertCashAccount}
-          onDeleteCashAccount={onDeleteCashAccount}
-          onReconcileCashAccount={onReconcileCashAccount}
-        />
-      ) : null}
-      {filter !== 'Cash & Assets' && visible.length === 0 && filteredCashAccounts.length === 0 && <View style={{ paddingVertical: 24, paddingHorizontal: 16, gap: 4 }}>
-        <Text style={ui.heading}>{query ? 'No matching accounts' : debts.length === 0 ? 'No debt accounts yet' : 'No accounts in this category'}</Text>
-        <Text style={ui.small}>{query ? 'Try a different search.' : debts.length === 0 ? 'Tap + to add a debt account, or add a cash or asset account above.' : 'Try another category or tap + to add an account.'}</Text>
-      </View>}
-      {visibleGroups.filter(group => group.items.length > 0).map((group, groupIndex) => {
-        const groupItems = group.items;
-        return <View key={group.label} style={{ marginTop: 6, gap: 10 }}>
-          <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 2 }]}>
-            <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>{group.label}</Text>
-            {groupIndex === 0 ? (
-              <SelectDropdown compact accessibilityLabel="Sort debts" value={sort} options={sortOptions} onSelect={setSort} sheetTitle="Sort debt accounts" style={{ width: 110 }} />
-            ) : null}
-          </View>
-          {groupItems.map((item, cardIndex) => renderAccountCard(item, false, cardIndex))}
-        </View>;
-      })}
-      {filter === 'Paid Off' && visibleArchived.length > 0 && <View style={{ marginTop: 8, gap: 10 }}>
-        <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 2 }]}>
-          <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>Archived · Paid Off</Text>
-          <SelectDropdown compact accessibilityLabel="Sort debts" value={sort} options={sortOptions} onSelect={setSort} sheetTitle="Sort debt accounts" style={{ width: 110 }} />
+      {hasSortableAccounts ? (
+        <View style={[ui.row, { justifyContent: 'flex-end', alignItems: 'center', paddingHorizontal: 2 }]}>
+          <SelectDropdown compact accessibilityLabel="Sort accounts" value={sort} options={sortOptions} onSelect={setSort} sheetTitle="Sort accounts" style={{ width: 110 }} />
         </View>
-        {visibleArchived.map((item, cardIndex) => renderAccountCard(item, true, cardIndex))}
-      </View>}
-      </> : segment === 'Strategy' ? (
+      ) : null}
+      <EditableCardStack
+        tab="accounts"
+        ownerKey={scopedCardLayoutOwnerKey(cardLayoutOwnerKey ?? 'local:default', trackingMode)}
+        hapticsEnabled={hapticsEnabled}
+        cards={accountStackCards}
+      />
+      {(trackingMode === 'assets'
+        ? filteredCashAccounts.length === 0
+        : !showAssetsInAccounts
+          ? visible.length === 0
+          : (filter === 'Cash & Assets' && filteredCashAccounts.length === 0) || (filter !== 'Cash & Assets' && visible.length === 0 && filteredCashAccounts.length === 0)) && (
+        <View style={{ paddingVertical: 24, paddingHorizontal: 16, gap: 4 }}>
+          <Text style={ui.heading}>
+            {query
+              ? 'No matching accounts'
+              : trackingMode === 'assets'
+                ? (cashAccounts.length === 0 ? 'No cash or asset accounts' : 'No matching accounts')
+                : trackingMode === 'debt'
+                  ? (debts.length === 0 ? 'No debt accounts yet' : 'No accounts in this category')
+                  : debts.length === 0 && cashAccounts.length === 0
+                    ? 'No accounts yet'
+                    : 'No accounts in this category'}
+          </Text>
+          <Text style={ui.small}>
+            {query
+              ? 'Try a different search.'
+              : trackingMode === 'assets'
+                ? 'Tap + to add a cash or asset account.'
+                : trackingMode === 'debt'
+                  ? 'Tap + to add a debt account.'
+                  : 'Tap + to add a debt, cash, or asset account.'}
+          </Text>
+        </View>
+      )}
+      </View> : segment === 'Strategy' ? (
         <Pressable
           accessible={false}
           disabled={!extraFocused && !oneTimeFocused && !focusedMortgageId}
@@ -1465,7 +1668,7 @@ export const DebtScreen = memo(function DebtScreen({
                 style={{
                   flex: 1,
                   minHeight: 38,
-                  paddingHorizontal: 12,
+                  paddingHorizontal: 10,
                   borderRadius: 19,
                   borderWidth: isInspire || active ? 1.5 : 1,
                   borderColor: active ? (isInspire ? (isLight ? 'rgba(255,255,255,0.45)' : 'rgba(9,13,20,0.35)') : ctaBg) : palette.cardBorder,
@@ -1474,7 +1677,7 @@ export const DebtScreen = memo(function DebtScreen({
                   justifyContent: 'center',
                 }}
               >
-                <Text numberOfLines={1} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{value}</Text>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{value}</Text>
               </Pressable>
             );
           })}
@@ -2321,147 +2524,20 @@ export const DebtScreen = memo(function DebtScreen({
             </View>
           ) : null}
         </>}
-        {section === 'Transactions' && (() => {
-          const currentMonthStr = currentHouseholdMonth(householdTimeZone);
-          const prevMonthStr = getPreviousMonthString(currentMonthStr);
-
-          const periodTx = accountTransactions.filter(tx => {
-            if (txPeriod === 'Current month') return tx.date.slice(0, 7) === currentMonthStr;
-            if (txPeriod === 'Previous month') return tx.date.slice(0, 7) === prevMonthStr;
-            return true; // Lifetime
-          });
-
-          let pPayments = 0;
-          let pInterestFees = 0;
-          let pAdjustments = 0;
-          let pNetChange = 0;
-
-          for (const tx of periodTx) {
-            const dir = classifyCategoryDirection(tx.category);
-            const amt = moneyToMajor(tx.amount);
-            if (tx.category === 'payment') {
-              pPayments += amt;
-            }
-            if (['interest', 'fee', 'annual_fee'].includes(tx.category)) {
-              pInterestFees += amt;
-            }
-            if (['interest_adjustment', 'balance_adjustment', 'credit_adjustment'].includes(tx.category)) {
-              pAdjustments += amt;
-            }
-            if (dir === 'increase_debt') {
-              pNetChange += amt;
-            } else if (dir === 'decrease_debt') {
-              pNetChange -= amt;
-            }
-          }
-
-          return (
-            <>
-              <SelectDropdown label="Transaction period" value={txPeriod} options={txPeriodOptions} onSelect={setTxPeriod} sheetTitle="Choose transaction period" />
-
-              <View style={[ui.row, { gap: 8, marginVertical: 4 }]}>
-                <View style={[ui.card, { flex: 1, padding: 12, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }]}>
-                  <View style={[ui.row, { gap: 5 }]}>
-                    <AppIcon name="trendDown" size={14} color={appearanceColor('#76DCB9', isLight)} />
-                    <Text numberOfLines={1} style={ui.small}>Payments</Text>
-                  </View>
-                  <Text style={[ui.heading, { fontSize: 16, color: palette.text }]}>{formatCurrency(pPayments, currencySymbol)}</Text>
-                </View>
-                <View style={[ui.card, { flex: 1, padding: 12, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }]}>
-                  <View style={[ui.row, { gap: 5 }]}>
-                    <AppIcon name="brandRise" size={14} color={appearanceColor('#F08B78', isLight)} />
-                    <Text numberOfLines={1} style={ui.small}>Interest & Fees</Text>
-                  </View>
-                  <Text style={[ui.heading, { fontSize: 16, color: palette.text }]}>{formatCurrency(pInterestFees, currencySymbol)}</Text>
-                </View>
-              </View>
-
-              <View style={[ui.row, { gap: 8, marginBottom: 8 }]}>
-                <View style={[ui.card, { flex: 1, padding: 12, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }]}>
-                  <View style={[ui.row, { gap: 5 }]}>
-                    <AppIcon name="sort" size={14} color={palette.muted} />
-                    <Text numberOfLines={1} style={ui.small}>Adjustments</Text>
-                  </View>
-                  <Text style={[ui.heading, { fontSize: 16, color: palette.text }]}>{formatCurrency(pAdjustments, currencySymbol)}</Text>
-                </View>
-                <View style={[ui.card, { flex: 1, padding: 12, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }]}>
-                  <View style={[ui.row, { gap: 5 }]}>
-                    <AppIcon name="trendDown" size={14} color={pNetChange < 0 ? appearanceColor('#76DCB9', isLight) : pNetChange > 0 ? appearanceColor('#F08B78', isLight) : palette.muted} />
-                    <Text numberOfLines={1} style={ui.small}>Net balance</Text>
-                  </View>
-                  <Text style={[ui.heading, { fontSize: 16, color: pNetChange < 0 ? appearanceColor('#76DCB9', isLight) : pNetChange > 0 ? appearanceColor('#F08B78', isLight) : palette.text }]}>
-                    {pNetChange < 0 ? `-${formatCurrency(Math.abs(pNetChange), currencySymbol)}` : pNetChange > 0 ? `+${formatCurrency(pNetChange, currencySymbol)}` : formatCurrency(0, currencySymbol)}
-                  </Text>
-                </View>
-              </View>
-
-              <Card>
-                <Text style={ui.heading}>Account activity ({periodTx.length})</Text>
-                {periodTx.length === 0 ? (
-                  <Text style={ui.text}>
-                    {canEdit && onAddTransaction
-                      ? 'No transactions for this account in the selected period. Tap + to add one.'
-                      : 'No transactions for this account in the selected period.'}
-                  </Text>
-                ) : (
-                  periodTx.map(tx => {
-                    const direction = classifyCategoryDirection(tx.category);
-                    const amount = moneyToMajor(tx.amount);
-                    const signed = direction === 'decrease_debt' ? `\u2212${formatCurrency(amount, currencySymbol)}` : `+${formatCurrency(amount, currencySymbol)}`;
-                    const isPaymentLike = direction === 'decrease_debt' && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
-                    const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
-                    const displayPayee = isPaymentLike ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : tx.payee;
-                    const displayCategory = (tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment')
-                      ? 'Updated'
-                      : tx.category === 'interest_adjustment'
-                        ? 'Interest Adjusted'
-                        : tx.category.replace(/_/g, ' ');
-                    const rowContent = (
-                      <>
-                        <View style={{ flex: 1 }}>
-                          <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                            <Text style={[ui.heading, { fontSize: 16 }]}>{displayPayee}</Text>
-                            {tx.isPending ? (
-                              <View style={[ui.badge, { backgroundColor: '#38321E', borderColor: '#F2C94C', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 8 }]}>
-                                <Text style={[ui.badgeText, { color: '#F2C94C', fontSize: 12 }]}>Pending</Text>
-                              </View>
-                            ) : null}
-                          </View>
-                          <Text style={ui.small}>{`${tx.date} \u00b7 ${displayCategory}`}</Text>
-                        </View>
-                        <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                          <Text style={[ui.value, { color: direction === 'decrease_debt' ? appearanceColor('#86E3B8', isLight) : appearanceColor('#F08B78', isLight) }]}>{signed}</Text>
-                          {onSelectTransaction ? <AppIcon name="chevronRight" size={16} color={palette.muted} /> : null}
-                        </View>
-                      </>
-                    );
-                    if (onSelectTransaction) {
-                      return (
-                        <Pressable
-                          key={tx.id}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${displayPayee}, ${tx.date}, ${signed}`}
-                          onPress={() => {
-                            backToAccounts();
-                            onSelectTransaction(tx);
-                          }}
-                          style={[ui.divider, ui.row, { justifyContent: 'space-between', minHeight: 44 }]}
-                        >
-                          {rowContent}
-                        </Pressable>
-                      );
-                    }
-                    return (
-                      <View key={tx.id} style={[ui.divider, ui.row, { justifyContent: 'space-between' }]}>
-                        {rowContent}
-                      </View>
-                    );
-                  })
-                )}
-              </Card>
-            </>
-          );
-        })()}
+        {section === 'Transactions' && (
+          <DebtAccountTransactionsPanel
+            key={selected.id}
+            accountTransactions={accountTransactions}
+            currencySymbol={currencySymbol}
+            householdTimeZone={householdTimeZone}
+            canEdit={canEdit}
+            hasAddTransaction={Boolean(onAddTransaction)}
+            onSelectTransaction={onSelectTransaction ? tx => {
+              backToAccounts();
+              onSelectTransaction(tx);
+            } : undefined}
+          />
+        )}
         {section === 'Detail' && (() => {
           const detailRowStyle = {
             minHeight: 48,
@@ -3184,6 +3260,21 @@ export const DebtScreen = memo(function DebtScreen({
       />
     ) : null}
     {!selected ? informationSheet : null}
+    <UnifiedAccountEditorModal
+      visible={unifiedAddOpen}
+      initialFilter={filter}
+      activeDebtCount={activeAccounts.length}
+      trackingMode={trackingMode}
+      currencyCode={currencyCode}
+      currencySymbol={currencySymbol}
+      householdTimeZone={householdTimeZone}
+      canEdit={canEdit}
+      externalError={error}
+      onClose={() => setUnifiedAddOpen(false)}
+      onSaveNewDebt={onSaveNewDebt}
+      onFallbackDebtAdd={onAdd}
+      onUpsertCashAccount={onUpsertCashAccount}
+    />
     </>
   );
 });

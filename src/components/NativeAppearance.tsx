@@ -1,6 +1,7 @@
 import React, { createContext, forwardRef, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable as NativePressable, ScrollView as NativeScrollView, StyleSheet, Switch as NativeSwitch, Text as NativeText, TextInput as NativeTextInput, View as NativeView, useColorScheme, type PressableProps, type PressableStateCallbackType, type ScrollViewProps, type SwitchProps, type TextInputProps, type TextProps, type TextStyle, type ViewProps } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { DEFAULT_TRACKING_MODE, loadTrackingMode, saveTrackingMode, subscribeTrackingMode, type TrackingMode } from '../tracking-mode';
 import { StatusBar } from 'expo-status-bar';
 import {
   appearanceStorageKeys, DEFAULT_APPEARANCE, defaultAccentColor, getAppearancePalette,
@@ -9,8 +10,18 @@ import {
 } from './appearance-theme';
 export type { AccentColor, AppearancePalette, ThemeMode, ThemeStyle } from './appearance-theme';
 
+export type FontSizeScale = 0.95 | 1.05 | 1.15;
+export const FONT_SIZE_PRESETS: readonly { scale: FontSizeScale; label: string; shortLabel: string }[] = [
+  { scale: 0.95, label: 'Small - 95%', shortLabel: 'Small' },
+  { scale: 1.05, label: 'Medium - 105%', shortLabel: 'Medium' },
+  { scale: 1.15, label: 'Large - 115%', shortLabel: 'Large' },
+] as const;
+const DEFAULT_FONT_SIZE_SCALE: FontSizeScale = 1.05;
+
 type Appearance = {
+  trackingMode: TrackingMode; setTrackingMode: (mode: TrackingMode) => Promise<void>;
   isLight: boolean; isInspire: boolean; textScaling: boolean; setTextScaling: (enabled: boolean) => void;
+  fontSizeScale: FontSizeScale; setFontSizeScale: (scale: FontSizeScale) => void;
   appearanceError: string | null; palette: AppearancePalette; themeStyle: ThemeStyle; themeMode: ThemeMode;
   accentColor: AccentColor; setAccentColor: (color: AccentColor) => Promise<void>;
   setThemeStyle: (style: ThemeStyle) => Promise<void>; setThemeMode: (mode: ThemeMode) => Promise<void>;
@@ -18,13 +29,21 @@ type Appearance = {
 };
 const initialPalette = getAppearancePalette('Fresh', defaultAccentColor, false);
 const AppearanceContext = createContext<Appearance>({
-  isLight: false, isInspire: false, textScaling: true, setTextScaling: () => {}, appearanceError: null,
+  trackingMode: DEFAULT_TRACKING_MODE, setTrackingMode: async () => {},
+  isLight: false, isInspire: false, textScaling: true, setTextScaling: () => {},
+  fontSizeScale: DEFAULT_FONT_SIZE_SCALE, setFontSizeScale: () => {},
+  appearanceError: null,
   palette: initialPalette, themeStyle: 'Fresh', themeMode: 'System', accentColor: defaultAccentColor,
   setAccentColor: async () => {}, setThemeStyle: async () => {}, setThemeMode: async () => {},
   ctaBg: initialPalette.brand, ctaFg: initialPalette.onBrand,
 });
 export const useNativeAppearance = () => useContext(AppearanceContext);
 const scalingKey = (id: string) => `debtfree-pref-text-scaling.${id.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+const fontScaleKey = (id: string) => `debtfree-pref-font-scale.${id.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+function parseFontSizeScale(raw: string | null): FontSizeScale {
+  const numeric = Number(raw);
+  return numeric === 0.95 || numeric === 1.05 || numeric === 1.15 ? numeric : DEFAULT_FONT_SIZE_SCALE;
+}
 const preferenceWrites = new Map<string, Promise<AppearancePreferences>>();
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
@@ -41,12 +60,43 @@ async function loadAppearance(userId: string) {
 
 export function NativeAppearanceProvider({ userId, children }: { userId?: string; children: React.ReactNode }) {
   const scheme = useColorScheme();
+  const [trackingState, setTrackingState] = useState<{ userId?: string; mode: TrackingMode }>({ userId, mode: DEFAULT_TRACKING_MODE });
+  const trackingRevision = useRef(0);
   const [scalingState, setScalingState] = useState<{ userId?: string; enabled: boolean }>({ userId, enabled: true });
   const scalingRevision = useRef(0);
+  const [fontScaleState, setFontScaleState] = useState<{ userId?: string; scale: FontSizeScale }>({ userId, scale: DEFAULT_FONT_SIZE_SCALE });
+  const fontScaleRevision = useRef(0);
   const [state, setState] = useState<{ userId?: string; preferences: AppearancePreferences }>({ userId, preferences: DEFAULT_APPEARANCE });
   const [errorState, setErrorState] = useState<{ userId?: string; message: string | null }>({ userId, message: null });
   const activeUser = useRef(userId);
   const preferenceRevision = useRef(0);
+  useEffect(() => {
+    let active = true;
+    const revision = ++trackingRevision.current;
+    if (!userId) return () => { active = false; };
+    const unsubscribe = subscribeTrackingMode(userId, mode => { trackingRevision.current++; setTrackingState({ userId, mode }); });
+    void loadTrackingMode(userId).then(mode => { if (active && revision === trackingRevision.current) setTrackingState({ userId, mode }); }).catch(() => {});
+    return () => { active = false; unsubscribe(); };
+  }, [userId]);
+  const setTrackingMode = useCallback(async (mode: TrackingMode) => {
+    const revision = ++trackingRevision.current;
+    setTrackingState({ userId, mode });
+    if (!userId) return;
+    try {
+      await saveTrackingMode(userId, mode);
+      if (activeUser.current === userId) setErrorState({ userId, message: null });
+    } catch (error) {
+      if (activeUser.current === userId && revision === trackingRevision.current) {
+        const lastSaved = await loadTrackingMode(userId).catch(() => DEFAULT_TRACKING_MODE);
+        if (activeUser.current === userId && revision === trackingRevision.current) {
+          setTrackingState({ userId, mode: lastSaved });
+          setErrorState({ userId, message: 'Unable to save focus mode.' });
+        }
+      }
+      throw error;
+    }
+  }, [userId]);
+  const trackingMode = trackingState.userId === userId ? trackingState.mode : DEFAULT_TRACKING_MODE;
 
   useEffect(() => {
     activeUser.current = userId;
@@ -110,6 +160,22 @@ export function NativeAppearanceProvider({ userId, children }: { userId?: string
     if (userId) void SecureStore.setItemAsync(scalingKey(userId), String(enabled), secureOptions).catch(() => {});
   }, [userId]);
 
+  useEffect(() => {
+    const revision = ++fontScaleRevision.current;
+    let active = true;
+    if (userId) void SecureStore.getItemAsync(fontScaleKey(userId)).then(value => {
+      if (active && fontScaleRevision.current === revision) {
+        setFontScaleState({ userId, scale: parseFontSizeScale(value) });
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [userId]);
+  const setFontSizeScale = useCallback((scale: FontSizeScale) => {
+    fontScaleRevision.current++;
+    setFontScaleState({ userId, scale });
+    if (userId) void SecureStore.setItemAsync(fontScaleKey(userId), String(scale), secureOptions).catch(() => {});
+  }, [userId]);
+
   const setThemeStyle = useCallback((style: ThemeStyle) => updatePreferences({ style }), [updatePreferences]);
   const setThemeMode = useCallback((mode: ThemeMode) => updatePreferences({ mode }), [updatePreferences]);
   const setAccentColor = useCallback((accent: AccentColor) => updatePreferences({ accent }), [updatePreferences]);
@@ -120,18 +186,22 @@ export function NativeAppearanceProvider({ userId, children }: { userId?: string
   const palette = useMemo(() => getAppearancePalette(themeStyle, accentColor, isLight), [themeStyle, accentColor, isLight]);
   const appearanceError = errorState.userId === userId ? errorState.message : null;
   const textScaling = scalingState.userId === userId ? scalingState.enabled : true;
+  const fontSizeScale = fontScaleState.userId === userId ? fontScaleState.scale : DEFAULT_FONT_SIZE_SCALE;
   const appearance = useMemo<Appearance>(() => ({
     themeStyle, themeMode, accentColor, isInspire, isLight, palette,
+    trackingMode, setTrackingMode,
     appearanceError,
     textScaling,
     setTextScaling,
+    fontSizeScale,
+    setFontSizeScale,
     setThemeStyle,
     setThemeMode,
     setAccentColor,
     ctaBg: palette.brand, ctaFg: palette.onBrand,
   }), [
     themeStyle, themeMode, accentColor, isInspire, isLight, palette,
-    appearanceError, textScaling, setTextScaling, setThemeStyle, setThemeMode, setAccentColor,
+    trackingMode, setTrackingMode, appearanceError, textScaling, setTextScaling, fontSizeScale, setFontSizeScale, setThemeStyle, setThemeMode, setAccentColor,
   ]);
   return <AppearanceContext.Provider value={appearance}><StatusBar style={isLight ? 'dark' : 'light'} />{children}</AppearanceContext.Provider>;
 }
@@ -239,6 +309,27 @@ export const View = forwardRef<React.ComponentRef<typeof NativeView>, ViewProps>
 View.displayName = 'NativeAppearanceView';
 type FontWeight = 'regular' | 'medium' | 'bold';
 const InheritedFontWeight = createContext<FontWeight>('regular');
+const NestedTextContext = createContext(false);
+function scaledTypographyStyle(
+  flattened: Record<string, unknown> | undefined,
+  fontSizeScale: FontSizeScale,
+  isNested: boolean,
+): TextStyle | undefined {
+  const rawFontSize = typeof flattened?.fontSize === 'number' ? flattened.fontSize : undefined;
+  const rawLineHeight = typeof flattened?.lineHeight === 'number' ? flattened.lineHeight : undefined;
+  // Nested <Text> without an explicit fontSize inherits its parent's already-scaled size.
+  const fontSize = rawFontSize != null
+    ? Math.round(rawFontSize * fontSizeScale * 10) / 10
+    : !isNested
+      ? Math.round(14 * fontSizeScale * 10) / 10
+      : undefined;
+  const lineHeight = rawLineHeight != null ? Math.round(rawLineHeight * fontSizeScale * 10) / 10 : undefined;
+  if (fontSize === undefined && lineHeight === undefined) return undefined;
+  return {
+    ...(fontSize !== undefined ? { fontSize } : null),
+    ...(lineHeight !== undefined ? { lineHeight } : null),
+  };
+}
 function montserratStyleFromFlattened(flattened: TextStyle | undefined, inherited: FontWeight) {
   const weight = flattened?.fontWeight;
   const numeric = weight === 'bold' ? 700 : weight === 'normal' ? 400 : Number(weight);
@@ -278,25 +369,36 @@ export const FontText = forwardRef<React.ComponentRef<typeof NativeText>, TextPr
 });
 FontText.displayName = 'MontserratText';
 export const Text = forwardRef<React.ComponentRef<typeof NativeText>, TextProps>(({ style, children, ...props }, ref) => {
-  const { isLight, isInspire, textScaling, accentColor, palette } = useNativeAppearance();
+  const { isLight, isInspire, textScaling, fontSizeScale, accentColor, palette } = useNativeAppearance();
   const { mapped, flattened } = mapStyleDetails(style, isLight, accentColor, isInspire, palette);
   const inherited = useContext(InheritedFontWeight);
+  const isNested = useContext(NestedTextContext);
   const { font, wrapChildren } = resolveFontTextProps(inherited, flattened as TextStyle | undefined, children);
+  const scaledStyle = scaledTypographyStyle(flattened, fontSizeScale, isNested);
+  const needsNestedProvider = !isNested && hasNestedElements(children);
+  let content = children;
+  if (wrapChildren) {
+    content = <InheritedFontWeight.Provider value={font.resolved}>{content}</InheritedFontWeight.Provider>;
+  }
+  if (needsNestedProvider) {
+    content = <NestedTextContext.Provider value={true}>{content}</NestedTextContext.Provider>;
+  }
   return (
-    <NativeText ref={ref} {...props} allowFontScaling={textScaling} style={[mapped, font.style]}>
-      {wrapChildren ? <InheritedFontWeight.Provider value={font.resolved}>{children}</InheritedFontWeight.Provider> : children}
+    <NativeText ref={ref} {...props} allowFontScaling={textScaling} style={[mapped, font.style, scaledStyle]}>
+      {content}
     </NativeText>
   );
 });
 Text.displayName = 'NativeAppearanceText';
 export const TextInput = forwardRef<React.ComponentRef<typeof NativeTextInput>, TextInputProps>(({ style, placeholderTextColor, ...props }, ref) => {
-  const { isLight, isInspire, textScaling, accentColor, palette } = useNativeAppearance();
+  const { isLight, isInspire, textScaling, fontSizeScale, accentColor, palette } = useNativeAppearance();
   const color = typeof placeholderTextColor === 'string' ? resolveAppearanceColor(placeholderTextColor, isLight, palette) : placeholderTextColor;
   const { mapped, flattened } = mapStyleDetails(style, isLight, accentColor, isInspire, palette);
   const border = flattened?.borderColor;
   const neutralBorder = typeof border === 'string' && Boolean(neutralTokens[border.toLowerCase()]);
   const font = montserratStyleFromFlattened(flattened as TextStyle | undefined, 'regular');
-  return <NativeTextInput ref={ref} {...props} allowFontScaling={textScaling} placeholderTextColor={color} style={[mapped, neutralBorder && { borderColor: palette.inputBorder }, font.style]} />;
+  const scaledStyle = scaledTypographyStyle(flattened, fontSizeScale, false);
+  return <NativeTextInput ref={ref} {...props} allowFontScaling={textScaling} placeholderTextColor={color} style={[mapped, neutralBorder && { borderColor: palette.inputBorder }, font.style, scaledStyle]} />;
 });
 TextInput.displayName = 'NativeAppearanceTextInput';
 export const Pressable = forwardRef<React.ComponentRef<typeof NativePressable>, PressableProps>(({ style, ...props }, ref) => { const { isLight, isInspire, accentColor, palette } = useNativeAppearance(); return <NativePressable ref={ref} {...props} style={typeof style === 'function' ? (state: PressableStateCallbackType) => mapStyle(style(state), isLight, accentColor, isInspire, palette) : mapStyle(style, isLight, accentColor, isInspire, palette)} />; });

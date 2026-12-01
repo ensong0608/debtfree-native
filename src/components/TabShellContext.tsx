@@ -11,7 +11,7 @@ export type TabUiPreferences = {
   accountsSearchOpen: boolean;
   accountsSort: number;
   debtSection: 'Accounts' | 'Strategy';
-  transactionsSection: 'History' | 'Scheduled';
+  transactionsSection: 'History' | 'Upcoming' | 'Scheduled';
   budgetSection: 'Budget' | 'Expense';
   progressSection: 'Overview' | 'Utilization' | 'Milestones';
   transactionsDateFilter: TransactionsDateFilter;
@@ -90,3 +90,6 @@ export const useBudgetUiPreferences = () => useContext(BudgetUiContext);
 export type ProgressUiPreferences = Pick<TabUiPreferences, 'progressSection'>;
 export const ProgressUiContext = createContext<ProgressUiPreferences | null>(null);
 export const useProgressUiPreferences = () => useContext(ProgressUiContext);
+
+export const TabScrollResetContext = createContext<number>(0);
+export const useTabScrollReset = () => useContext(TabScrollResetContext);

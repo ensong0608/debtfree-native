@@ -1,4 +1,4 @@
-import { createContext, useCallback, useMemo, useState, type ReactNode, type ComponentProps } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import { StyleSheet } from 'react-native';
 import { NativeAppearanceProvider, Pressable, Text, View, useNativeAppearance } from './components/NativeAppearance';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +10,7 @@ import {
   DEFAULT_TAB_UI_PREFERENCES,
   ProgressUiContext,
   TabRefreshContext,
+  TabScrollResetContext,
   TabShellContext,
   TabUiActionsContext,
   TransactionsUiContext,
@@ -20,6 +21,7 @@ import {
   type TabUiPreferences,
   type TransactionsUiPreferences,
 } from './components/TabShellContext';
+import { loadAccountsSort, saveAccountsSort } from './components/tab-preferences';
 import { bottomInsetPadding } from './components/bottom-inset';
 import { InspireBackdrop } from './components/InspireArt';
 
@@ -41,6 +43,7 @@ type FiveTabShellProps = {
   refreshing?: boolean;
   refreshFeedback?: RefreshFeedback;
   settingsSaveWarning?: { checking: boolean; onCheck: () => void };
+  externalNavigationRequest?: { nonce: number; tab: NavigationTabIconName; section?: string };
 };
 
 export function FiveTabShell(props: FiveTabShellProps) {
@@ -60,9 +63,12 @@ function FiveTabShellContent({
   settings,
   settingsVisible = false,
   onCloseSettings,
+  userId,
   overlay,
-  onRefresh, refreshing = false, refreshFeedback, settingsSaveWarning,
+  onRefresh, refreshing = false, refreshFeedback, settingsSaveWarning, externalNavigationRequest,
 }: FiveTabShellProps) {
+  const { trackingMode } = useNativeAppearance();
+  const ownerKey = userId ?? 'local:default';
   const [selectedTab, setSelectedTab] = useState<NavigationTabIconName>('home');
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<NavigationTabIconName, boolean>>>({ home: true });
   const [targetTransactionId, setTargetTransactionId] = useState<string | null>(null);
@@ -71,43 +77,140 @@ function FiveTabShellContent({
   const [debtSection, setDebtSection] = useState('Cards & Loans');
   const [debtResetKey, setDebtResetKey] = useState(0);
   const [transactionSection, setTransactionSection] = useState('History');
+  const [tabScrollResetKeys, setTabScrollResetKeys] = useState<Record<NavigationTabIconName, number>>({
+    home: 0,
+    debt: 0,
+    transactions: 0,
+    budget: 0,
+    progress: 0,
+  });
 
   const showSettings = Boolean(settingsVisible && settings);
 
+  const accountsSortLoadedOwnerRef = useRef<string | null>(null);
+  const userMutatedAccountsSortRef = useRef(false);
+  const lastSavedAccountsSortRef = useRef<{ owner: string; sort: number } | null>(null);
+  useEffect(() => {
+    let active = true;
+    userMutatedAccountsSortRef.current = false;
+    void loadAccountsSort(ownerKey).then(loadedSort => {
+      if (!active) return;
+      accountsSortLoadedOwnerRef.current = ownerKey;
+      lastSavedAccountsSortRef.current = { owner: ownerKey, sort: loadedSort };
+      if (!userMutatedAccountsSortRef.current) {
+        setUiPreferences(current => (current.accountsSort === loadedSort ? current : { ...current, accountsSort: loadedSort }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [ownerKey]);
+
+  const setUiPreferencesPersistingSort = useCallback<typeof setUiPreferences>(updater => {
+    setUiPreferences(current => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      if (next.accountsSort !== current.accountsSort) {
+        userMutatedAccountsSortRef.current = true;
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (accountsSortLoadedOwnerRef.current !== ownerKey && !userMutatedAccountsSortRef.current) return;
+    if (lastSavedAccountsSortRef.current?.owner === ownerKey && lastSavedAccountsSortRef.current.sort === uiPreferences.accountsSort) {
+      return;
+    }
+    lastSavedAccountsSortRef.current = { owner: ownerKey, sort: uiPreferences.accountsSort };
+    void saveAccountsSort(ownerKey, uiPreferences.accountsSort);
+  }, [ownerKey, uiPreferences.accountsSort]);
+
+  const bumpTabScrollReset = useCallback((tab: NavigationTabIconName) => {
+    setTabScrollResetKeys(current => ({ ...current, [tab]: current[tab] + 1 }));
+  }, []);
+
+  const resetTabSection = useCallback((tab: NavigationTabIconName) => {
+    if (tab === 'debt') {
+      setDebtSection('Cards & Loans');
+      setUiPreferences(current => (current.debtSection === 'Accounts' ? current : { ...current, debtSection: 'Accounts' }));
+    } else if (tab === 'transactions') {
+      setTransactionSection('History');
+      setUiPreferences(current => (current.transactionsSection === 'History' ? current : { ...current, transactionsSection: 'History' }));
+    } else if (tab === 'budget') {
+      setUiPreferences(current => (current.budgetSection === 'Budget' ? current : { ...current, budgetSection: 'Budget' }));
+    } else if (tab === 'progress') {
+      setUiPreferences(current => (current.progressSection === 'Overview' ? current : { ...current, progressSection: 'Overview' }));
+    }
+  }, []);
+
   const activateTab = useCallback((tab: NavigationTabIconName) => {
     setVisitedTabs(current => (current[tab] ? current : { ...current, [tab]: true }));
-    setSelectedTab(tab);
-  }, []);
+    setSelectedTab(prev => {
+      if (prev !== tab) resetTabSection(prev);
+      return tab;
+    });
+  }, [resetTabSection]);
 
   const navigate = useCallback<Navigate>((tab, section) => {
     if (tab === 'debt' && section === 'Scheduled') {
       setTransactionSection('Scheduled');
       setUiPreferences(current => current.transactionsSection === 'Scheduled' ? current : { ...current, transactionsSection: 'Scheduled' });
       setTargetTransactionId(null);
+      bumpTabScrollReset('transactions');
       activateTab('transactions');
       return;
     }
     if (tab === 'debt') {
-      const nextDebtSection = section === 'Strategy' ? 'Strategy' : 'Accounts';
-      setDebtSection(section === 'Strategy' ? 'Strategy' : 'Cards & Loans');
+      const nextDebtSection = section === 'Strategy' && trackingMode !== 'assets' ? 'Strategy' : 'Accounts';
+      setDebtSection(nextDebtSection === 'Strategy' ? 'Strategy' : 'Cards & Loans');
       setUiPreferences(current => current.debtSection === nextDebtSection ? current : { ...current, debtSection: nextDebtSection });
       setTargetDebtId(section && section !== 'Strategy' && section !== 'Scheduled' && section !== 'Cards & Loans' && section !== 'Accounts' ? section : null);
       setDebtResetKey(value => value + 1);
-    }
-    if (tab === 'transactions') {
-      const nextTxSection = section === 'Scheduled' ? 'Scheduled' : 'History';
+    } else if (tab === 'transactions') {
+      const nextTxSection = section === 'Scheduled' || (section === 'Upcoming' && trackingMode === 'debt') ? 'Scheduled' : section === 'Upcoming' ? 'Upcoming' : 'History';
       setTransactionSection(nextTxSection);
       setUiPreferences(current => current.transactionsSection === nextTxSection ? current : { ...current, transactionsSection: nextTxSection });
-      setTargetTransactionId(section && !['History', 'Scheduled'].includes(section) ? section : null);
+      setTargetTransactionId(section && !['History', 'Upcoming', 'Scheduled'].includes(section) ? section : null);
+    } else if (tab === 'budget') {
+      const nextBudgetSection = section === 'Expense' ? 'Expense' : 'Budget';
+      setUiPreferences(current => current.budgetSection === nextBudgetSection ? current : { ...current, budgetSection: nextBudgetSection });
+    } else if (tab === 'progress') {
+      const nextProgressSection = section === 'Utilization' ? 'Utilization' : section === 'Milestones' ? 'Milestones' : 'Overview';
+      setUiPreferences(current => current.progressSection === nextProgressSection ? current : { ...current, progressSection: nextProgressSection });
     }
+    bumpTabScrollReset(tab);
     activateTab(tab);
-  }, [activateTab]);
+  }, [activateTab, bumpTabScrollReset, trackingMode]);
+
+  useEffect(() => {
+    if (trackingMode === 'debt') {
+      // Focus changes must clear a previously selected unsupported section.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTransactionSection(current => current === 'Upcoming' ? 'Scheduled' : current);
+    }
+    if (trackingMode === 'assets') {
+      setDebtSection(current => current === 'Strategy' ? 'Cards & Loans' : current);
+    }
+    setUiPreferences(current => {
+      const transactionsSection = trackingMode === 'debt' && current.transactionsSection === 'Upcoming' ? 'Scheduled' : current.transactionsSection;
+      const debtSection = trackingMode === 'assets' && current.debtSection === 'Strategy' ? 'Accounts' : current.debtSection;
+      return transactionsSection === current.transactionsSection && debtSection === current.debtSection ? current : { ...current, transactionsSection, debtSection };
+    });
+  }, [trackingMode]);
+
+  const lastExternalNavNonceRef = useRef(0);
+  useEffect(() => {
+    if (externalNavigationRequest && externalNavigationRequest.nonce > 0 && externalNavigationRequest.nonce > lastExternalNavNonceRef.current) {
+      lastExternalNavNonceRef.current = externalNavigationRequest.nonce;
+      navigate(externalNavigationRequest.tab, externalNavigationRequest.section);
+    }
+  }, [externalNavigationRequest, navigate]);
 
   const clearDebtTarget = useCallback(() => setTargetDebtId(null), []);
   const clearTransactionTarget = useCallback(() => setTargetTransactionId(null), []);
   const shell = useMemo(
-    () => ({ onRefresh, refreshing, refreshFeedback, uiPreferences, setUiPreferences }),
-    [onRefresh, refreshing, refreshFeedback, uiPreferences],
+    () => ({ onRefresh, refreshing, refreshFeedback, uiPreferences, setUiPreferences: setUiPreferencesPersistingSort }),
+    [onRefresh, refreshing, refreshFeedback, uiPreferences, setUiPreferencesPersistingSort],
   );
   const refreshValue = useMemo(
     () => ({ onRefresh, refreshing, refreshFeedback }),
@@ -183,7 +286,9 @@ function FiveTabShellContent({
         accessibilityElementsHidden={!active}
         importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
       >
-        {content}
+        <TabScrollResetContext.Provider value={tabScrollResetKeys[tab]}>
+          {content}
+        </TabScrollResetContext.Provider>
       </View>
     );
   };
@@ -191,7 +296,7 @@ function FiveTabShellContent({
   return (
     <TabShellContext.Provider value={shell}>
     <TabRefreshContext.Provider value={refreshValue}>
-    <TabUiActionsContext.Provider value={setUiPreferences}>
+    <TabUiActionsContext.Provider value={setUiPreferencesPersistingSort}>
     <AccountsUiContext.Provider value={accountsUi}>
     <TransactionsUiContext.Provider value={transactionsUi}>
     <BudgetUiContext.Provider value={budgetUi}>
@@ -213,10 +318,10 @@ function FiveTabShellContent({
         selectedTab={selectedTab}
         hidden={showSettings}
         onSelect={tab => {
-          if (tab !== selectedTab) {
-            if (tab === 'transactions') setTargetTransactionId(null);
-            if (tab === 'debt') setTargetDebtId(null);
-          }
+          resetTabSection(tab);
+          if (tab === 'transactions') setTargetTransactionId(null);
+          if (tab === 'debt') setTargetDebtId(null);
+          bumpTabScrollReset(tab);
           activateTab(tab);
         }}
       />

@@ -104,7 +104,7 @@ test('split transaction payloads require exact sum and recurring purchases match
   assert.equal(candidates.length, 1); assert.deepEqual(candidates[0].transactionIds, ['jan', 'feb']);
 });
 
-test('custom strategy comparison, budget Payoff Budget label, UI contracts, and SQL settings allowlist align', () => {
+test('custom strategy comparison, budget Card Payments label, UI contracts, and SQL settings allowlist align', () => {
   const debt = (id, apr) => ({ id, name: id, category: 'Credit card', balance: 1000, originalBalance: null, apr, minimumPayment: 100, dueDay: null, creditLimit: null });
   const comparison = comparePayoffStrategies([debt('high-apr', 30), debt('custom-first', 10)], 'custom', 100, new Date('2026-01-01T12:00:00Z'), 'USD', 'UTC', [], 0, 1, undefined, ['custom-first', 'high-apr']);
   assert.equal(comparison.activePlan.payoffOrder[0].id, 'custom-first');
@@ -113,7 +113,7 @@ test('custom strategy comparison, budget Payoff Budget label, UI contracts, and 
   assert.equal(scenario.firstPayment.allocations[0].scenarioExtraPaid, 100);
 
   const rows = calculateCategoryBreakdown({ recurringBills: [], monthlyIncome: 1000, monthlyDebtPlanPayment: 250, currencyCode: 'USD' });
-  assert.equal(rows[0].label, 'Payoff Budget');
+  assert.equal(rows[0].label, 'Card Payments');
 
   const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
   assert.match(debtSrc, /accessibilityLabel="Advanced account options"/);
@@ -124,7 +124,7 @@ test('custom strategy comparison, budget Payoff Budget label, UI contracts, and 
   assert.match(txSrc, /accessibilityLabel="Import CSV"/);
 
   const budgetSrc = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
-  assert.match(budgetSrc, /'Minimum \+ extra'/);
+  assert.match(budgetSrc, /'Minimums \+ planned extra'/);
 
   const sql = readFileSync(new URL('../supabase/migrations/20261124100000_quiet_complexity_household_settings.sql', import.meta.url), 'utf8');
   for (const field of ['promoTermsByDebtId', 'customPayoffOrder', 'minimumModeByDebtId', 'variableCategoryCaps', 'irregularBillScheduleByBillId']) {

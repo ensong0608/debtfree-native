@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useR
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Linking,
   Platform,
   Pressable,
@@ -73,6 +74,9 @@ import {
 } from './src/finance/prototype-loader';
 import { seedPrototypeHouseholdToStorage } from './src/finance-storage';
 import { isLocalAcceptanceEnabled, loadLocalAcceptanceFixture, saveLocalAcceptanceFixture } from './src/dev/local-acceptance';
+import { AppLockGate } from './src/components/AppLockGate';
+import { loadAppLockConfig, shouldLockOnForeground, type AppLockConfig } from './src/app-lock';
+import { clearAndroidHomeWidget, isAddExpenseDeepLink } from './src/widget-bridge';
 
 type AuthScreenState = 'checking' | 'ready' | 'unavailable' | 'deletion_pending' | 'invitation' | 'recovery';
 
@@ -151,6 +155,19 @@ function RootApp() {
   const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
   const [recoveryError, setRecoveryError] = useState('');
+  const [pendingAddExpenseNonce, setPendingAddExpenseNonce] = useState(0);
+  const [appLockState, setAppLockState] = useState<{
+    userId: string;
+    config: AppLockConfig | null;
+    locked: boolean;
+    loadError: boolean;
+    lockGeneration: number;
+  } | null>(null);
+  const [appLockRetryNonce, setAppLockRetryNonce] = useState(0);
+  const appLockStateRef = useRef<{ userId: string; config: AppLockConfig | null; locked: boolean; loadError: boolean; lockGeneration: number } | null>(null);
+  const appLockGenerationRef = useRef(0);
+  const backgroundedAtRef = useRef<number | null>(null);
+  const [pendingForegroundLock, setPendingForegroundLock] = useState(false);
 
   const [recoveryIssue, setRecoveryIssue] = useState<HouseholdDataUnavailableError | null>(null);
   const recoveryContextRef = useRef<HouseholdContext | null>(null);
@@ -192,6 +209,72 @@ function RootApp() {
   useEffect(() => {
     onboardingDataRef.current = onboardingData;
   }, [onboardingData]);
+
+  useEffect(() => {
+    appLockStateRef.current = appLockState;
+  }, [appLockState]);
+
+  const appLockUserId = session?.user.id ?? onboardingData?.userId ?? null;
+
+  useEffect(() => {
+    if (!appLockUserId) {
+      appLockStateRef.current = null;
+      clearAndroidHomeWidget();
+      return;
+    }
+    if (appLockStateRef.current?.userId === appLockUserId && !appLockStateRef.current.loadError && appLockRetryNonce === 0) return;
+    let active = true;
+    void loadAppLockConfig(appLockUserId)
+      .then(loaded => {
+        const liveUserId = sessionRef.current?.user.id ?? onboardingDataRef.current?.userId ?? null;
+        if (!active || liveUserId !== appLockUserId) return;
+        const shouldLock = Boolean(loaded?.enabled);
+        const lockGeneration = shouldLock ? ++appLockGenerationRef.current : appLockGenerationRef.current;
+        setPendingForegroundLock(false);
+        const next = { userId: appLockUserId, config: loaded, locked: shouldLock, loadError: false, lockGeneration };
+        appLockStateRef.current = next;
+        setAppLockState(next);
+      })
+      .catch(() => {
+        const liveUserId = sessionRef.current?.user.id ?? onboardingDataRef.current?.userId ?? null;
+        if (!active || liveUserId !== appLockUserId) return;
+        const next = { userId: appLockUserId, config: null, locked: false, loadError: true, lockGeneration: ++appLockGenerationRef.current };
+        appLockStateRef.current = next;
+        setAppLockState(next);
+      });
+    return () => { active = false; };
+  }, [appLockUserId, appLockRetryNonce]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'background') {
+        backgroundedAtRef.current = Date.now();
+        return;
+      }
+      if (nextState === 'active') {
+        const bgAt = backgroundedAtRef.current;
+        backgroundedAtRef.current = null;
+        if (!shouldLockOnForeground(bgAt, Date.now())) return;
+        const currentUserId = sessionRef.current?.user.id ?? onboardingDataRef.current?.userId ?? null;
+        const currentLock = appLockStateRef.current;
+        if (
+          currentUserId !== null &&
+          onboardingDataRef.current !== null &&
+          stageRef.current === 'home' &&
+          currentLock?.userId === currentUserId &&
+          currentLock.config?.enabled
+        ) {
+          setPendingForegroundLock(false);
+          const next = { ...currentLock, locked: true, lockGeneration: ++appLockGenerationRef.current };
+          appLockStateRef.current = next;
+          setAppLockState(next);
+        } else if (currentUserId !== null && stageRef.current === 'home') {
+          setPendingForegroundLock(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const refreshHouseholdContexts = useCallback(async (): Promise<HouseholdMembershipSummary[]> => {
     const currentSession = sessionRef.current;
@@ -588,6 +671,9 @@ function RootApp() {
     void (async () => {
       try {
         const url = await Linking.getInitialURL();
+        if (isAddExpenseDeepLink(url) && mounted.current) {
+          setPendingAddExpenseNonce(value => value + 1);
+        }
         const recovered = url ? await completePasswordResetCallback(url).catch(err => {
           if (mounted.current) setError(err instanceof Error ? err.message : 'Unable to verify password reset link.');
           return null;
@@ -620,6 +706,10 @@ function RootApp() {
     }
     const handleIncomingUrl = (url: string | null | undefined) => {
       if (!url || !mounted.current) return;
+      if (isAddExpenseDeepLink(url)) {
+        setPendingAddExpenseNonce(value => value + 1);
+        return;
+      }
       void completePasswordResetCallback(url)
         .then(recovered => {
           if (recovered && mounted.current) {
@@ -744,7 +834,7 @@ function RootApp() {
           else void listVerifiedHouseholdContexts(verified).then(items => { if (mounted.current && request === generation.current && sessionRef.current?.user.id === verified?.user.id) setHouseholdSummaries(items); }).catch(() => {});
           const intent = invitationForUser(pendingInviteRef.current, verified.user.id);
           setAuthScreen(intent && deferredInviteRef.current !== `${verified.user.id}:${intent.token}` ? 'invitation' : recoveryFailure(true, detail?.context ?? null, detail?.summaries ?? [], detail?.diagnostics ?? []).route);
-        } else { sessionRef.current = null; setSession(null); setHouseholdSummaries([]); recoveryContextRef.current = null; setRecoveryIssue(null); setAuthScreen('unavailable'); }
+        } else { sessionRef.current = null; setSession(null); setHouseholdSummaries([]); recoveryContextRef.current = null; setRecoveryIssue(null); setAuthScreen('ready'); }
         setError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
       }
       return null;
@@ -1118,9 +1208,9 @@ function RootApp() {
       <View style={styles.root}>
         <StatusBar style="light" />
         <SafeAreaView style={styles.unavailableWrap} edges={['top', 'bottom', 'left', 'right']}>
-          <View style={styles.logoBrand} accessible accessibilityRole="header" accessibilityLabel="DebtFree">
+          <View style={styles.logoBrand} accessible accessibilityRole="header" accessibilityLabel="BitLess">
             <View style={styles.brandMark}><AppIcon name="brandRise" size={17} color="#FFFFFF" /></View>
-            <Text style={styles.logoText}>Debt<Text style={styles.logoTextAccent}>Free</Text></Text>
+            <Text style={styles.logoText}>Bit<Text style={styles.logoTextAccent}>Less</Text></Text>
           </View>
           <Text style={styles.unavailableTitle} accessibilityRole="header">Account deletion is pending</Text>
           <Text style={styles.unavailableError} accessibilityRole="alert">
@@ -1146,12 +1236,12 @@ function RootApp() {
       <View style={styles.root}>
         <StatusBar style="light" />
         <SafeAreaView style={styles.unavailableWrap} edges={['top', 'bottom', 'left', 'right']}>
-          <View style={styles.logoBrand} accessible accessibilityRole="header" accessibilityLabel="DebtFree">
+          <View style={styles.logoBrand} accessible accessibilityRole="header" accessibilityLabel="BitLess">
             <View style={styles.brandMark}>
               <AppIcon name="brandRise" size={17} color="#FFFFFF" />
             </View>
             <Text style={styles.logoText}>
-              Debt<Text style={styles.logoTextAccent}>Free</Text>
+              Bit<Text style={styles.logoTextAccent}>Less</Text>
             </Text>
           </View>
           <Text style={styles.unavailableTitle} accessibilityRole="header">
@@ -1195,9 +1285,62 @@ function RootApp() {
     void seedPrototypeHouseholdToStorage('test-user-preview');
   };
 
+  const activeAppLock = appLockUserId && appLockState?.userId === appLockUserId ? appLockState : null;
+  const appLockChecking = Boolean(appLockUserId && onboardingData && stage === 'home' && !activeAppLock);
+  const appLockFailed = Boolean(appLockUserId && onboardingData && stage === 'home' && activeAppLock?.loadError);
+  const isAppLocked = Boolean(
+    (activeAppLock?.locked || pendingForegroundLock) &&
+      activeAppLock?.config?.enabled &&
+      appLockUserId &&
+      onboardingData &&
+      stage === 'home',
+  );
+
+  if (appLockChecking) {
+    return (
+      <View style={styles.root}>
+        <StatusBar style="light" />
+        <SafeAreaView style={styles.centered} edges={['top', 'bottom', 'left', 'right']}>
+          <ActivityIndicator size="large" color="#58CBD0" />
+        </SafeAreaView>
+      </View>
+    );
+  }
+
+  if (appLockFailed) {
+    return (
+      <View style={styles.root}>
+        <StatusBar style="light" />
+        <SafeAreaView style={styles.unavailableWrap} edges={['top', 'bottom', 'left', 'right']}>
+          <Text style={styles.unavailableTitle} accessibilityRole="header">
+            App Lock verification failed
+          </Text>
+          <Text style={styles.unavailableError} accessibilityRole="alert">
+            Unable to read your device security preferences. Retry or sign out to keep your account protected.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.primaryButton}
+            onPress={() => {
+              appLockStateRef.current = null;
+              setAppLockState(null);
+              setAppLockRetryNonce(n => n + 1);
+            }}
+          >
+            <Text style={styles.primaryButtonText}>Try Again</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => void logout()}>
+            <Text style={styles.secondaryButtonText}>Sign out on this device</Text>
+          </Pressable>
+        </SafeAreaView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
+      <View style={{ flex: 1, display: isAppLocked ? 'none' : 'flex' }} pointerEvents={isAppLocked ? 'none' : 'auto'}>
       <DebtFreeFlow
         key={`${session?.user.id ?? onboardingData?.userId ?? 'signed-out'}:${onboardingData?.householdId ?? 'none'}-${resetKey}`}
         session={session}
@@ -1232,7 +1375,44 @@ function RootApp() {
         authError={error}
         authNotice={notice}
         onClearAuthError={() => setError('')}
+        householdMemberCount={onboardingData?.managesWithPartner ? 2 : 1}
+        onAppLockConfigChange={next => {
+          const userId = sessionRef.current?.user.id ?? onboardingDataRef.current?.userId ?? null;
+          if (!userId) return;
+          setPendingForegroundLock(false);
+          const updated = { userId, config: next, locked: false, loadError: false, lockGeneration: ++appLockGenerationRef.current };
+          appLockStateRef.current = updated;
+          setAppLockState(updated);
+        }}
+        pendingAddExpenseNonce={pendingAddExpenseNonce}
+        onConsumePendingAddExpense={() => setPendingAddExpenseNonce(0)}
       />
+      </View>
+      {isAppLocked && appLockUserId && activeAppLock?.config ? (
+        <View style={StyleSheet.absoluteFill} accessibilityViewIsModal>
+          <NativeAppearanceProvider userId={appLockUserId}>
+            <AppLockGate
+              key={`${appLockUserId}:${activeAppLock.lockGeneration}`}
+              userId={appLockUserId}
+              userEmail={session?.user.email}
+              config={activeAppLock.config}
+              onUnlocked={() => {
+                const expectedGeneration = activeAppLock.lockGeneration;
+                const currentRef = appLockStateRef.current;
+                if (!currentRef || currentRef.userId !== appLockUserId || currentRef.lockGeneration !== expectedGeneration) return;
+                setPendingForegroundLock(false);
+                appLockStateRef.current = { ...currentRef, locked: false };
+                setAppLockState(current =>
+                  current && current.userId === appLockUserId && current.lockGeneration === expectedGeneration
+                    ? { ...current, locked: false }
+                    : current,
+                );
+              }}
+              onSignOut={session ? () => void logout() : undefined}
+            />
+          </NativeAppearanceProvider>
+        </View>
+      ) : null}
       {__DEV__ && stage === 'welcome' ? (
         <Pressable
           accessibilityRole="button"

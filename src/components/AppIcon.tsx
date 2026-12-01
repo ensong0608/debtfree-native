@@ -43,7 +43,8 @@ export type AppIconName =
   | 'edit'
   | 'cash'
   | 'layers'
-  | 'box';
+  | 'box'
+  | 'moreVertical';
 
 export const NAVIGATION_TAB_ICONS: readonly {
   name: NavigationTabIconName;
@@ -697,6 +698,15 @@ function renderIconContent(name: AppIconName, color: string, selected: boolean, 
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        </>
+      );
+
+    case 'moreVertical':
+      return (
+        <>
+          <Circle cx={12} cy={5.5} r={1.75} fill={color} />
+          <Circle cx={12} cy={12} r={1.75} fill={color} />
+          <Circle cx={12} cy={18.5} r={1.75} fill={color} />
         </>
       );
   }

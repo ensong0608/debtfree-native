@@ -456,6 +456,9 @@ export type MonthlyCashflowTrendPoint = Readonly<{
   month: string;
   income: number;
   spending: number;
+  livingSpending: number;
+  debtPaydown: number;
+  totalOutflow: number;
   cardCharges: number;
   netSaved: number;
   savingsRatePercent: number | null;
@@ -501,6 +504,7 @@ export function calculateMonthlyCashflowTrends(params: {
     const summary = summarizeMonthlyExpenses({
       month,
       currencyCode,
+      bucketByCycleMonth: true,
       transactions,
       debts,
       recurringBills,
@@ -508,13 +512,18 @@ export function calculateMonthlyCashflowTrends(params: {
       archivedPaidOffDebtIds,
       historicalBillIdsByDebtId,
     });
-    const spending = roundToCurrency(summary.cashOutflow, currencyCode);
-    const netSaved = roundToCurrency(safeIncome - spending, currencyCode);
-    const savingsRatePercent = safeIncome > 0 ? Math.round(((safeIncome - spending) / safeIncome) * 100) : null;
+    const spending = roundToCurrency(summary.others, currencyCode);
+    const debtPaydown = roundToCurrency(summary.totalDebtPayments, currencyCode);
+    const totalOutflow = roundToCurrency(summary.cashOutflow, currencyCode);
+    const netSaved = roundToCurrency(safeIncome - totalOutflow, currencyCode);
+    const savingsRatePercent = safeIncome > 0 ? Math.round((netSaved / safeIncome) * 100) : null;
     return {
       month,
       income: safeIncome,
       spending,
+      livingSpending: spending,
+      debtPaydown,
+      totalOutflow,
       cardCharges: roundToCurrency(summary.unpaidCharges, currencyCode),
       netSaved,
       savingsRatePercent,
@@ -564,7 +573,7 @@ export function calculateZeroDebtMilestones(params: {
       title: 'First budget month',
       description: firstBudgetEarned
         ? 'Monthly income and tracked bills or expenses are active.'
-        : 'Add your monthly income and at least one bill or expense to begin.',
+        : 'Needs income and 1 bill or expense',
       targetValue: 1,
       currentValue: firstBudgetEarned ? 1 : 0,
       percent: firstBudgetEarned ? 100 : 0,

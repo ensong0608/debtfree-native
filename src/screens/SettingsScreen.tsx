@@ -1,7 +1,23 @@
+import { TRACKING_MODE_OPTIONS } from '../tracking-mode';
 import { settingsFailureSnapshot } from '../settings-contract';
+import * as Crypto from 'expo-crypto';
+import {
+  authenticateAppLock,
+  formatBiometricError,
+  getBiometricCapability,
+  hashAppPin,
+  isBiometricsEnabled,
+  loadAppLockConfig,
+  sanitizePinInput,
+  saveAppLockConfig,
+  verifyAppPin,
+  type AppLockConfig,
+  type BiometricCapability,
+} from '../app-lock';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   Alert,
   Modal,
@@ -20,16 +36,12 @@ import * as WebBrowser from 'expo-web-browser';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { Card, Segments, ui } from '../components/FinancialScreen';
+import { resetAllFocusCardLayouts } from '../components/card-layout';
 import { InspireBackdrop, InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { ACCENT_COLORS, accentDetails, THEME_MODES, THEME_STYLES } from '../components/appearance-theme';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
 import {
   CURRENCY_OPTIONS,
-  acceptMoneyEdit,
-  formatCurrency,
-  formatEditableMoney,
-  validateExtraPaymentInput,
-  type PayoffStrategy,
   type UserOnboardingData,
 } from '../onboarding-domain';
 import {
@@ -83,7 +95,7 @@ function toDisplayRole(role: ContextHouseholdRole): HouseholdRole {
 }
 
 type SupportDocumentKey = 'guides' | 'privacy' | 'terms';
-type SettingsPage = 'appearance' | 'household' | 'preferences' | 'notifications' | 'security' | 'support' | 'data';
+type SettingsPage = 'appearance' | 'theme' | 'style' | 'focus' | 'household' | 'notifications' | 'security' | 'support' | 'data';
 
 const COMMON_TIMEZONES: readonly { value: string; label: string; subtitle: string }[] = [
   { value: 'America/Los_Angeles', label: 'Pacific Time (US & Canada)', subtitle: 'America/Los_Angeles' },
@@ -251,6 +263,7 @@ export type SettingsScreenProps = {
   onUpdateSavingsGoals?: (next: SavingsGoal[]) => void;
   onSignOut: () => void | Promise<void>;
   onDeleteAccount?: () => Promise<void>;
+  onAppLockConfigChange?: (config: AppLockConfig) => void;
   accountDeletionEnabled?: boolean;
   settingsUncertain?: boolean;
   onSettingsUncertain?: () => void;
@@ -282,6 +295,7 @@ export function SettingsScreen({
   onUpdateSavingsGoals,
   onSignOut,
   onDeleteAccount,
+  onAppLockConfigChange,
   accountDeletionEnabled = false,
 }: SettingsScreenProps) {
   const { fontScale } = useWindowDimensions();
@@ -292,7 +306,7 @@ export function SettingsScreen({
   const canEdit = session ? (verifiedContext ? canEditHousehold(verifiedContext) : false) : true;
 
   // Local device preferences (Appearance, Haptics, Dynamic Text)
-  const { textScaling: dynamicTextEnabled, setTextScaling, appearanceError, palette, isLight, isInspire, accentColor, setAccentColor, themeStyle, themeMode, setThemeStyle, setThemeMode, ctaBg, ctaFg } = useNativeAppearance();
+  const { trackingMode, setTrackingMode, textScaling: dynamicTextEnabled, setTextScaling, fontSizeScale, setFontSizeScale, appearanceError, palette, isLight, isInspire, accentColor, setAccentColor, themeStyle, themeMode, setThemeStyle, setThemeMode, ctaBg, ctaFg } = useNativeAppearance();
   const dangerColor = appearanceColor('#F08B78', isLight, accentColor, isInspire);
   const warnColor = appearanceColor('#F5C563', isLight, accentColor, isInspire);
   const styles = useMemo(
@@ -300,6 +314,213 @@ export function SettingsScreen({
     [palette, isLight, isInspire, accentColor, ctaBg, ctaFg],
   );
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
+  const [lockConfig, setLockConfig] = useState<AppLockConfig | null>(null);
+  const [lockLoadedUser, setLockLoadedUser] = useState<string | null>(null);
+  const lockLoaded = lockLoadedUser === userId;
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState('');
+  const [lockNotice, setLockNotice] = useState('');
+  const [lockCapability, setLockCapability] = useState<BiometricCapability>({
+    available: false,
+    enrolled: false,
+    label: 'Checking biometrics...',
+    biometricKind: 'none',
+  });
+  const [lockAction, setLockAction] = useState<'set' | 'remove' | 'disable' | null>(null);
+  const [lockCurrentPin, setLockCurrentPin] = useState('');
+  const [lockNewPin, setLockNewPin] = useState('');
+  const [lockConfirmPin, setLockConfirmPin] = useState('');
+  useEffect(() => {
+    let active = true;
+    void Promise.all([loadAppLockConfig(userId), getBiometricCapability()]).then(([config, capability]) => {
+      if (active) {
+        setLockConfig(config ?? { enabled: false, pinHash: null, pinSalt: null, biometricsEnabled: false, updatedAt: new Date().toISOString() });
+        setLockCapability(capability);
+        setLockError('');
+        setLockLoadedUser(userId);
+      }
+    }).catch(() => { if (active) setLockError('App Lock settings could not be loaded.'); });
+    const appStateSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        void getBiometricCapability().then(cap => { if (active) setLockCapability(cap); });
+      }
+    });
+    return () => { active = false; appStateSub.remove(); };
+  }, [userId]);
+  const persistLock = async (config: AppLockConfig) => {
+    const next = { ...config, updatedAt: new Date().toISOString() };
+    await saveAppLockConfig(userId, next);
+    setLockConfig(next); onAppLockConfigChange?.(next);
+  };
+  const lockBiometricsOn = Boolean(lockConfig?.enabled && isBiometricsEnabled(lockConfig) && lockCapability.enrolled);
+  const handleToggleAppLock = async () => {
+    if (!lockLoaded || !lockConfig || lockBusy) return;
+    setLockError(''); setLockNotice('');
+    if (lockConfig.enabled) {
+      const freshCap = await getBiometricCapability();
+      setLockCapability(freshCap);
+      if (!lockConfig.pinHash && !freshCap.enrolled) {
+        setLockBusy(true);
+        try {
+          const auth = await authenticateAppLock({
+            promptMessage: 'Turn off BitLess App Lock',
+            fallbackLabel: 'Use device passcode',
+            disableDeviceFallback: false,
+          });
+          if (!auth.success && auth.error !== 'not_enrolled' && auth.error !== 'no_hardware' && auth.error !== 'not_available') {
+            setLockError(formatBiometricError(auth.error));
+            return;
+          }
+          await persistLock({ ...lockConfig, enabled: false, biometricsEnabled: false });
+          setLockNotice('App Lock turned off.');
+        } catch {
+          setLockError('App Lock could not be updated.');
+        } finally {
+          setLockBusy(false);
+        }
+        return;
+      }
+      setLockAction('disable');
+      return;
+    }
+    const freshCap = await getBiometricCapability();
+    setLockCapability(freshCap);
+    if (lockConfig.pinHash) {
+      setLockBusy(true);
+      try {
+        await persistLock({ ...lockConfig, enabled: true });
+        setLockNotice('App Lock is on.');
+      } catch {
+        setLockError('App Lock could not be enabled.');
+      } finally {
+        setLockBusy(false);
+      }
+      return;
+    }
+    if (freshCap.enrolled) {
+      setLockBusy(true);
+      try {
+        const auth = await authenticateAppLock({
+          promptMessage: 'Enable BitLess App Lock',
+          fallbackLabel: 'Use device passcode',
+          disableDeviceFallback: false,
+        });
+        if (!auth.success) {
+          setLockError(formatBiometricError(auth.error));
+          return;
+        }
+        await persistLock({ ...lockConfig, enabled: true, biometricsEnabled: true });
+        setLockNotice('App Lock enabled with biometrics.');
+      } catch {
+        setLockError('App Lock could not be enabled.');
+      } finally {
+        setLockBusy(false);
+      }
+      return;
+    }
+    setLockAction('set');
+  };
+  const handleToggleBiometrics = async () => {
+    if (!lockLoaded || !lockConfig || lockBusy) return;
+    setLockError(''); setLockNotice('');
+    const freshCap = await getBiometricCapability();
+    setLockCapability(freshCap);
+    if (lockBiometricsOn) {
+      if (!lockConfig.pinHash) {
+        setLockAction('disable');
+        return;
+      }
+      setLockBusy(true);
+      try {
+        await persistLock({ ...lockConfig, biometricsEnabled: false });
+        setLockNotice('Biometrics off. App PIN stays active.');
+      } catch {
+        setLockError('Biometric setting could not be updated.');
+      } finally {
+        setLockBusy(false);
+      }
+      return;
+    }
+    if (!freshCap.enrolled) {
+      setLockError(formatBiometricError(freshCap.available ? 'not_enrolled' : 'no_hardware'));
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const auth = await authenticateAppLock({
+        promptMessage: 'Enable biometric unlock',
+        fallbackLabel: 'Use device passcode',
+        disableDeviceFallback: false,
+      });
+      if (!auth.success) {
+        setLockError(formatBiometricError(auth.error));
+        return;
+      }
+      await persistLock({ ...lockConfig, enabled: true, biometricsEnabled: true });
+      setLockNotice('Biometric unlock enabled.');
+    } catch {
+      setLockError('Biometric unlock could not be enabled.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+  const applyLockAction = async (useBiometrics = false) => {
+    if (!lockLoaded || !lockConfig || !lockAction || lockBusy) return;
+    setLockBusy(true); setLockError(''); setLockNotice('');
+    try {
+      const needsVerification = Boolean(
+        (lockConfig.enabled && (lockConfig.pinHash || lockCapability.enrolled)) ||
+        (lockAction !== 'disable' && lockConfig.pinHash),
+      );
+      if (needsVerification) {
+        if (useBiometrics) {
+          if (!lockCapability.enrolled || !isBiometricsEnabled(lockConfig)) {
+            setLockError('Biometric verification is disabled. Enter your current app PIN.');
+            return;
+          }
+          const auth = await authenticateAppLock({
+            promptMessage: 'Confirm App Lock change',
+            fallbackLabel: lockConfig.pinHash ? 'Use App PIN' : 'Use device passcode',
+            disableDeviceFallback: Boolean(lockConfig.pinHash),
+          });
+          if (!auth.success) { setLockError(formatBiometricError(auth.error)); return; }
+        } else {
+          const verified = await verifyAppPin(lockConfig, sanitizePinInput(lockCurrentPin));
+          if (!verified) { setLockError('Incorrect current PIN.'); return; }
+        }
+      }
+      if (lockAction === 'set') {
+        const cleanedNew = sanitizePinInput(lockNewPin);
+        const cleanedConfirm = sanitizePinInput(lockConfirmPin);
+        if (!/^\d{4,6}$/.test(cleanedNew) || cleanedNew !== cleanedConfirm) {
+          setLockError('Enter matching PINs of 4 to 6 digits.');
+          return;
+        }
+        const hadPin = Boolean(lockConfig.pinHash);
+        const salt = Array.from(await Crypto.getRandomBytesAsync(16), b => b.toString(16).padStart(2, '0')).join('');
+        await persistLock({
+          ...lockConfig,
+          enabled: true,
+          biometricsEnabled: typeof lockConfig.biometricsEnabled === 'boolean' ? lockConfig.biometricsEnabled : lockCapability.enrolled,
+          pinSalt: salt,
+          pinHash: await hashAppPin(cleanedNew, salt),
+        });
+        setLockNotice(hadPin ? 'App PIN updated.' : 'App PIN saved. App Lock is on.');
+      } else if (lockAction === 'remove') {
+        if (lockConfig.enabled && (!lockCapability.enrolled || !isBiometricsEnabled(lockConfig))) {
+          setLockError('Enable biometrics or turn off App Lock before removing your PIN.');
+          return;
+        }
+        await persistLock({ ...lockConfig, pinHash: null, pinSalt: null });
+        setLockNotice('App PIN removed.');
+      } else {
+        await persistLock({ ...lockConfig, enabled: false, biometricsEnabled: false });
+        setLockNotice('App Lock turned off.');
+      }
+      setLockAction(null); setLockCurrentPin(''); setLockNewPin(''); setLockConfirmPin('');
+    } catch { setLockError('App Lock could not be updated. Try again.'); }
+    finally { setLockBusy(false); }
+  };
   const [confirmPrompt, setConfirmPrompt] = useState<{
     title: string;
     message: string;
@@ -310,13 +531,6 @@ export function SettingsScreen({
     onConfirm: () => void;
   } | null>(null);
 
-  // Synced financial preferences state
-  const committedExtraKey = `${currencyCode}:${onboardingData.extraMonthlyPayment}`;
-  const [extraDraft, setExtraDraft] = useState<{ key: string; text: string } | null>(null);
-  const extraInput =
-    extraDraft && extraDraft.key === committedExtraKey
-      ? extraDraft.text
-      : formatEditableMoney(onboardingData.extraMonthlyPayment, currencyCode);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsError, setPrefsError] = useState('');
   const [prefsNotice, setPrefsNotice] = useState('');
@@ -1093,31 +1307,6 @@ export function SettingsScreen({
     );
   };
 
-  // Handlers: Section 4 (Preferences)
-  const handleSelectStrategy = (strategy: PayoffStrategy) => {
-    if (!canEdit) { setPrefsError('View-only members cannot change payoff strategy.'); return; }
-    if (onboardingData.strategy === strategy) return;
-    void persistOnboardingPatch(
-      { strategy },
-      `Payoff strategy set to ${strategy === 'snowball' ? 'Snowball' : strategy === 'custom' ? 'Custom' : 'Avalanche'}.`,
-    );
-  };
-
-  const handleSaveExtraPayment = () => {
-    if (!canEdit) { setPrefsError('View-only members cannot change extra monthly payment.'); return; }
-    const check = validateExtraPaymentInput(extraInput, currencyCode);
-    if (!check.valid) {
-      setPrefsError(check.error);
-      return;
-    }
-    void persistOnboardingPatch(
-      { extraMonthlyPayment: check.extraMonthlyPayment },
-      `Extra monthly payment saved (${formatCurrency(check.extraMonthlyPayment, currencyCode)}/mo).`,
-    ).then(() => {
-      setExtraDraft(null);
-    });
-  };
-
   const handleToggleNotification = async (
     key: 'upcomingReminders' | 'overdueAlerts' | 'milestonesAndProgress',
   ) => {
@@ -1177,41 +1366,52 @@ export function SettingsScreen({
 
   const fontScalePercent = Math.round((fontScale || 1) * 100);
   const displayedMemberCount = session && rosterMembers.length > 0 ? rosterMembers.length : householdMembers.length;
+  const focusLabel = TRACKING_MODE_OPTIONS.find(option => option.value === trackingMode)?.label ?? 'All';
   const settingsPageTitle: Record<SettingsPage, string> = {
-    appearance: 'Appearance',
+    appearance: 'Font Size',
+    theme: 'Theme',
+    style: 'Style',
+    focus: 'Focus',
     household: 'Household',
-    preferences: 'Payoff preferences',
     notifications: 'Notifications',
     security: 'Security',
-    support: 'Help & information',
-    data: 'Data & security',
+    support: 'Help',
+    data: 'Backup & recovery',
   };
   const SETTING_ROW_ICONS: Record<string, AppIconName> = {
-    'Text size': 'textSize',
-    'Notifications': 'bell',
-    'Payoff preferences': 'flag',
+    'Font Size': 'textSize',
+    'Theme': 'theme',
+    'Style': 'palette',
+    'Focus': 'layers',
+    'Alerts & reminders': 'bell',
     'Members': 'users',
     'Currency & timezone': 'globe',
-    'Security': 'shield',
+    'Security & App Lock': 'shield',
     'Backup & recovery': 'reset',
     'Help & support': 'info',
   };
   const settingGroups: { title: string; art: InspireArtKind; rows: { label: string; detail?: string; page?: SettingsPage }[] }[] = [
-    { title: 'PREFERENCES', art: 'corner-wave', rows: [
-      { label: 'Text size', detail: `${fontScalePercent}%`, page: 'appearance' },
-      { label: 'Notifications', detail: 'Payment & progress alerts', page: 'notifications' },
-      { label: 'Payoff preferences', detail: 'Strategy and extra payment', page: 'preferences' },
+    { title: 'STYLE & APPEARANCE', art: 'corner-wave', rows: [
+      { label: 'Theme', detail: themeMode, page: 'theme' },
+      { label: 'Style', detail: `${themeStyle} · ${accentDetails(themeStyle, accentColor).label}`, page: 'style' },
+      { label: 'Font Size', detail: fontSizeScale === 0.95 ? 'Small - 95%' : fontSizeScale === 1.15 ? 'Large - 115%' : 'Medium - 105%', page: 'appearance' },
+    ] },
+    { title: 'NOTIFICATIONS', art: 'corner-wave', rows: [
+      { label: 'Alerts & reminders', page: 'notifications' },
+    ] },
+    { title: 'FOCUS', art: 'corner-ridge', rows: [
+      { label: 'Focus', detail: focusLabel, page: 'focus' },
     ] },
     { title: 'HOUSEHOLD', art: 'corner-ridge', rows: [
       { label: 'Members', detail: `${displayedMemberCount} ${displayedMemberCount === 1 ? 'member' : 'members'}`, page: 'household' },
       { label: 'Currency & timezone', detail: currencyCode, page: 'household' },
     ] },
-    { title: 'DATA & SECURITY', art: 'corner-leaf', rows: [
-      { label: 'Security', detail: 'Account and sign-in', page: 'security' },
-      { label: 'Backup & recovery', detail: 'Export and review backups', page: 'data' },
+    { title: 'SECURITY', art: 'corner-leaf', rows: [
+      { label: 'Security & App Lock', detail: lockLoaded && lockConfig?.enabled ? 'App Lock on' : undefined, page: 'security' },
+      { label: 'Backup & recovery', page: 'data' },
     ] },
-    { title: 'HELP & INFORMATION', art: 'corner-wave', rows: [
-      { label: 'Help & support', detail: 'Guides, privacy and terms', page: 'support' },
+    { title: 'HELP', art: 'corner-wave', rows: [
+      { label: 'Help & support', page: 'support' },
     ] },
   ];
 
@@ -1261,50 +1461,8 @@ export function SettingsScreen({
                 <Text style={[styles.sectionHeader, { color: palette.brand }]}>{group.title}</Text>
                 <Card style={styles.menuCard}>
                   <InspireCornerArt kind={group.art} />
-                  {group.title === 'PREFERENCES' ? (
-                    <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 10, gap: 10 }}>
-                      <View style={[ui.row, { gap: 8 }]}>
-                        <AppIcon name="theme" size={18} color={palette.muted} />
-                        <Text style={styles.menuRowTitle}>Theme Style</Text>
-                      </View>
-                      <Segments items={THEME_STYLES} selected={themeStyle} onSelect={value => {
-                        const style = THEME_STYLES.find(option => option === value);
-                        if (style) saveAppearance(setThemeStyle(style));
-                      }} />
-                      <Text style={styles.menuRowTitle}>Brightness</Text>
-                      <Segments items={THEME_MODES} selected={themeMode} onSelect={value => {
-                        const mode = THEME_MODES.find(option => option === value);
-                        if (mode) saveAppearance(setThemeMode(mode));
-                      }} />
-                      <View style={[ui.row, { gap: 8 }]}>
-                        <AppIcon name="palette" size={18} color={palette.muted} />
-                        <Text style={[styles.menuRowTitle, styles.flex1]}>{isInspire ? 'Horizon mood' : 'Accent color'}</Text>
-                        <Text style={[styles.menuRowDetail, { color: palette.accentInk }]}>{accentDetails(themeStyle, accentColor).label}</Text>
-                      </View>
-                      <View accessibilityRole="radiogroup" accessibilityLabel={isInspire ? 'Horizon mood' : 'Accent color'} style={{ gap: 6 }}>
-                        {[ACCENT_COLORS.slice(0, 5), ACCENT_COLORS.slice(5)].map(row => (
-                          <View key={row[0]} style={{ flexDirection: 'row', gap: 6 }}>
-                            {row.map(color => {
-                              const { label, swatch } = accentDetails(themeStyle, color);
-                              const checked = accentColor === color;
-                              return (
-                                <Pressable key={color} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked }}
-                                  onPress={() => saveAppearance(setAccentColor(color))}
-                                  style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10,
-                                    borderWidth: checked ? 2 : 1, borderColor: checked ? palette.accentInk : palette.cardBorder,
-                                    backgroundColor: checked ? palette.selection : palette.surface }}>
-                                  <View style={{ width: 21, height: 21, borderRadius: 11, backgroundColor: swatch }} />
-                                </Pressable>
-                              );
-                            })}
-                          </View>
-                        ))}
-                      </View>
-                      {appearanceError ? <Text accessibilityRole="alert" style={{ color: palette.neg }}>{appearanceError}</Text> : null}
-                    </View>
-                  ) : null}
                   {group.rows.map((row, index) => (
-                    <Pressable key={row.label} accessibilityRole="button" accessibilityState={{ disabled: !row.page }} accessibilityLabel={`${row.label}${row.detail ? `, ${row.detail}` : ''}`} disabled={!row.page} onPress={() => row.page && setActiveSettingsPage(row.page)} style={[styles.menuRow, (index > 0 || group.title === 'PREFERENCES') && ui.divider, !row.page && styles.disabledMenuRow]}>
+                    <Pressable key={row.label} accessibilityRole="button" accessibilityState={{ disabled: !row.page }} accessibilityLabel={`${row.label}${row.detail ? `, ${row.detail}` : ''}`} disabled={!row.page} onPress={() => row.page && setActiveSettingsPage(row.page)} style={[styles.menuRow, index > 0 && ui.divider, !row.page && styles.disabledMenuRow]}>
                       <AppIcon name={SETTING_ROW_ICONS[row.label] ?? 'info'} size={18} color={palette.muted} />
                       <View style={[styles.flex1, { gap: 3 }]}><Text style={styles.menuRowTitle}>{row.label}</Text>{row.detail && row.detail.length > 16 ? <Text style={[styles.menuRowDetail, { fontSize: 12 }]}>{row.detail}</Text> : null}</View>
                       {row.detail && row.detail.length <= 16 ? <Text style={styles.menuRowDetail}>{row.detail}</Text> : null}
@@ -1322,6 +1480,104 @@ export function SettingsScreen({
         {activeSettingsPage === 'security' && <>
         {/* SECTION 1: ACCOUNT & SECURITY                                    */}
         {/* ================================================================ */}
+        <Text style={[styles.sectionHeader, { color: palette.brand }]}>APP LOCK</Text>
+        <Card>
+          <SettingSwitchRow
+            title="App Lock"
+            checked={!!lockConfig?.enabled}
+            disabled={!lockLoaded || lockBusy}
+            onToggle={() => void handleToggleAppLock()}
+          />
+          <SettingSwitchRow
+            title={lockCapability.biometricKind === 'face' ? 'Face ID' : lockCapability.biometricKind === 'fingerprint' ? 'Fingerprint' : 'Biometrics'}
+            subtitle={lockCapability.label}
+            checked={lockBiometricsOn}
+            disabled={!lockLoaded || lockBusy}
+            onToggle={() => void handleToggleBiometrics()}
+          />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!lockLoaded || lockBusy}
+              onPress={() => { setLockAction('set'); setLockError(''); setLockNotice(''); }}
+              style={styles.devSecondaryButton}
+            >
+              <Text style={styles.devSecondaryButtonText}>{lockConfig?.pinHash ? 'Change App PIN' : 'Set App PIN'}</Text>
+            </Pressable>
+            {lockConfig?.pinHash ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={lockBusy}
+                onPress={() => { setLockAction('remove'); setLockError(''); setLockNotice(''); }}
+                style={styles.devSecondaryButton}
+              >
+                <Text style={styles.devSecondaryButtonText}>Remove App PIN</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {lockAction ? <View style={{ gap: 10, marginTop: 12 }}>
+            <Text style={styles.rowTitle}>
+              {lockAction === 'disable' ? 'Verify to turn off App Lock' : lockAction === 'remove' ? 'Verify to remove App PIN' : lockConfig?.pinHash ? 'Change App PIN' : 'Set App PIN'}
+            </Text>
+            {(lockConfig?.enabled || lockConfig?.pinHash) && lockConfig?.pinHash ? (
+              <TextInput
+                accessibilityLabel="Current app PIN"
+                value={lockCurrentPin}
+                onChangeText={value => { setLockCurrentPin(sanitizePinInput(value)); if (lockError) setLockError(''); }}
+                secureTextEntry
+                keyboardType="number-pad"
+                returnKeyType={lockAction === 'set' ? 'next' : 'done'}
+                onSubmitEditing={lockAction === 'set' ? undefined : () => void applyLockAction()}
+                maxLength={6}
+                placeholder="Current app PIN"
+                placeholderTextColor={palette.muted}
+                style={{ color: palette.text, borderColor: palette.border, borderWidth: 1, borderRadius: 10, padding: 12 }}
+              />
+            ) : null}
+            {lockAction === 'set' ? <>
+              <TextInput
+                accessibilityLabel="New app PIN"
+                value={lockNewPin}
+                onChangeText={value => { setLockNewPin(sanitizePinInput(value)); if (lockError) setLockError(''); }}
+                secureTextEntry
+                keyboardType="number-pad"
+                returnKeyType="next"
+                maxLength={6}
+                placeholder="New PIN (4-6 digits)"
+                placeholderTextColor={palette.muted}
+                style={{ color: palette.text, borderColor: palette.border, borderWidth: 1, borderRadius: 10, padding: 12 }}
+              />
+              <TextInput
+                accessibilityLabel="Confirm new app PIN"
+                value={lockConfirmPin}
+                onChangeText={value => { setLockConfirmPin(sanitizePinInput(value)); if (lockError) setLockError(''); }}
+                secureTextEntry
+                keyboardType="number-pad"
+                returnKeyType="done"
+                onSubmitEditing={() => void applyLockAction()}
+                maxLength={6}
+                placeholder="Confirm new PIN"
+                placeholderTextColor={palette.muted}
+                style={{ color: palette.text, borderColor: palette.border, borderWidth: 1, borderRadius: 10, padding: 12 }}
+              />
+            </> : null}
+            {(!lockConfig?.enabled && !lockConfig?.pinHash) || lockConfig?.pinHash ? (
+              <Pressable accessibilityRole="button" disabled={lockBusy} onPress={() => void applyLockAction()} style={styles.devSecondaryButton}>
+                <Text style={styles.devSecondaryButtonText}>{lockAction === 'set' && !lockConfig?.pinHash ? 'Save PIN' : lockConfig?.pinHash ? 'Confirm with PIN' : 'Confirm'}</Text>
+              </Pressable>
+            ) : null}
+            {lockCapability.enrolled && isBiometricsEnabled(lockConfig) && (lockConfig?.enabled || lockConfig?.pinHash) ? (
+              <Pressable accessibilityRole="button" disabled={lockBusy} onPress={() => void applyLockAction(true)} style={styles.devSecondaryButton}>
+                <Text style={styles.devSecondaryButtonText}>Confirm with biometrics</Text>
+              </Pressable>
+            ) : null}
+            <Pressable accessibilityRole="button" onPress={() => { setLockAction(null); setLockCurrentPin(''); setLockNewPin(''); setLockConfirmPin(''); setLockError(''); }}>
+              <Text style={{ color: palette.brand }}>Cancel</Text>
+            </Pressable>
+          </View> : null}
+          {lockNotice ? <Text style={{ color: palette.brand, marginTop: 8 }}>{lockNotice}</Text> : null}
+          {lockError ? <Text accessibilityRole="alert" style={{ color: dangerColor, marginTop: 8 }}>{lockError}</Text> : null}
+        </Card>
         <Text style={[styles.sectionHeader, { color: palette.brand }]}>ACCOUNT & SECURITY</Text>
         <Card>
           <View style={styles.profileRow}>
@@ -1386,11 +1642,83 @@ export function SettingsScreen({
 
         {/* ================================================================ */}
         </>}
+        {activeSettingsPage === 'focus' && <Card>
+          <Text style={styles.rowTitle}>Focus</Text>
+          <Segments
+            items={TRACKING_MODE_OPTIONS.map(option => option.label)}
+            selected={focusLabel}
+            onSelect={label => {
+              const option = TRACKING_MODE_OPTIONS.find(item => item.label === label);
+              if (!option) return;
+              setPrefsError('');
+              void setTrackingMode(option.value).catch(() => setPrefsError('Unable to save focus mode.'));
+            }}
+          />
+        </Card>}
+        {activeSettingsPage === 'theme' && <Card>
+          <Text style={styles.rowTitle}>Theme</Text>
+          <Segments items={THEME_MODES} selected={themeMode} onSelect={value => {
+            const mode = THEME_MODES.find(option => option === value);
+            if (mode) saveAppearance(setThemeMode(mode));
+          }} />
+          {appearanceError ? <Text accessibilityRole="alert" style={{ color: palette.neg }}>{appearanceError}</Text> : null}
+        </Card>}
+        {activeSettingsPage === 'style' && <Card>
+          <View style={{ gap: 10 }}>
+                      <View style={[ui.row, { gap: 8 }]}>
+                        <AppIcon name="theme" size={18} color={palette.muted} />
+                        <Text style={styles.menuRowTitle}>Theme Style</Text>
+                      </View>
+                      <Segments items={THEME_STYLES} selected={themeStyle} onSelect={value => {
+                        const style = THEME_STYLES.find(option => option === value);
+                        if (style) saveAppearance(setThemeStyle(style));
+                      }} />
+                      <View style={[ui.row, { gap: 8 }]}>
+                        <AppIcon name="palette" size={18} color={palette.muted} />
+                        <Text style={[styles.menuRowTitle, styles.flex1]}>{isInspire ? 'Horizon mood' : 'Accent color'}</Text>
+                        <Text style={[styles.menuRowDetail, { color: palette.accentInk }]}>{accentDetails(themeStyle, accentColor).label}</Text>
+                      </View>
+                      <View accessibilityRole="radiogroup" accessibilityLabel={isInspire ? 'Horizon mood' : 'Accent color'} style={{ gap: 6 }}>
+                        {[ACCENT_COLORS.slice(0, 5), ACCENT_COLORS.slice(5)].map(row => (
+                          <View key={row[0]} style={{ flexDirection: 'row', gap: 6 }}>
+                            {row.map(color => {
+                              const { label, swatch } = accentDetails(themeStyle, color);
+                              const checked = accentColor === color;
+                              return (
+                                <Pressable key={color} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked }}
+                                  onPress={() => saveAppearance(setAccentColor(color))}
+                                  style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10,
+                                    borderWidth: checked ? 2 : 1, borderColor: checked ? palette.accentInk : palette.cardBorder,
+                                    backgroundColor: checked ? palette.selection : palette.surface }}>
+                                  <View style={{ width: 21, height: 21, borderRadius: 11, backgroundColor: swatch }} />
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        ))}
+                      </View>
+            <View style={{ padding: 12, borderRadius: 10, backgroundColor: palette.tint }}>
+              <Text style={ui.heading}>Your style preview</Text>
+              <Text style={ui.small}>Your colors update as you choose.</Text>
+            </View>
+            {appearanceError ? <Text accessibilityRole="alert" style={{ color: palette.neg }}>{appearanceError}</Text> : null}
+          </View>
+        </Card>}
         {activeSettingsPage === 'appearance' && <>
         {/* SECTION 2: APPEARANCE & DISPLAY                                  */}
         {/* ================================================================ */}
         <Text style={[styles.sectionHeader, { color: palette.brand }]}>APPEARANCE & DISPLAY</Text>
         <Card>
+          <Text style={styles.rowTitle}>Font size</Text>
+          <View style={{ gap: 8, marginVertical: 10 }}>
+            {([['Small - 95%', 0.95], ['Medium - 105%', 1.05], ['Large - 115%', 1.15]] as const).map(([label, scale]) => (
+              <Pressable key={label} accessibilityRole="radio" accessibilityState={{ checked: fontSizeScale === scale }} onPress={() => setFontSizeScale(scale)} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: fontSizeScale === scale ? palette.brand : palette.cardBorder, backgroundColor: fontSizeScale === scale ? palette.tint : palette.surface }}>
+                <Text style={styles.menuRowTitle}>{label}</Text>
+              </Pressable>
+            ))}
+            <Text style={ui.heading}>Preview your text size</Text>
+            <Text style={ui.small}>Your settings are easier to read at your chosen size.</Text>
+          </View>
           <View style={ui.divider}>
             <View style={[ui.row, { justifyContent: 'space-between', marginBottom: 6 }]}>
               <Text style={styles.subLabel}>Accessibility Text Scaling</Text>
@@ -1409,11 +1737,16 @@ export function SettingsScreen({
           <View style={ui.divider}>
             <SettingSwitchRow
               title="Haptic feedback"
-              subtitle="Confirm saves with a vibration"
+              subtitle="Confirm saves & layout edits with a vibration"
               checked={hapticsEnabled}
               onToggle={handleToggleHaptics}
             />
           </View>
+          <Pressable accessibilityRole="button" onPress={() => {
+            void resetAllFocusCardLayouts(`${userId ?? onboardingData.userId ?? 'local'}:${onboardingData.householdId ?? 'default'}`)
+              .then(() => { setPrefsError(''); setPrefsNotice('Card layouts reset to default'); })
+              .catch(() => setPrefsError('Card layouts could not be reset.'));
+          }} style={{ paddingVertical: 14 }}><Text style={{ color: palette.brand }}>Reset Card Layouts</Text></Pressable>
         </Card>
 
         {/* ================================================================ */}
@@ -1799,117 +2132,6 @@ export function SettingsScreen({
         </Card>
 
         {/* ================================================================ */}
-        </>}
-        {activeSettingsPage === 'preferences' && <>
-        {/* SECTION 4: PREFERENCES                                           */}
-        {/* ================================================================ */}
-        <Text style={[styles.sectionHeader, { color: palette.brand }]}>PREFERENCES</Text>
-        <Card>
-          {!canEdit ? (
-            <View style={{ backgroundColor: palette.surface, borderColor: palette.border, borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 8 }}>
-              <Text style={ui.small}>View-only access: only household members or owners can update payoff preferences.</Text>
-            </View>
-          ) : null}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.rowTitle}>Payoff Strategy</Text>
-            <Text style={styles.rowSub}>
-              {onboardingData.strategy === 'snowball'
-                ? 'Snowball — Lowest balance first for quick wins'
-                : onboardingData.strategy === 'custom'
-                  ? 'Custom — Your chosen payoff order in Accounts → Strategy'
-                  : 'Avalanche — Highest APR first to minimize total interest'}
-            </Text>
-            <View style={[ui.row, { marginTop: 10 }]}>
-              {(['snowball', 'avalanche', 'custom'] as const).map(strategy => {
-                const selected = onboardingData.strategy === strategy;
-                return (
-                  <Pressable
-                    key={strategy}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected, disabled: !canEdit }}
-                    accessibilityLabel={
-                      strategy === 'snowball'
-                        ? 'Snowball: Lowest balance first'
-                        : strategy === 'custom'
-                          ? 'Custom: Your payoff order'
-                          : 'Avalanche: Highest APR first'
-                    }
-                    disabled={!canEdit}
-                    onPress={() => handleSelectStrategy(strategy)}
-                    style={[
-                      styles.strategyOption,
-                      selected && [styles.strategyOptionSelected, { backgroundColor: palette.tint, borderColor: palette.brand }],
-                      !canEdit && styles.disabled,
-                    ]}
-                  >
-                    <AppIcon
-                      name={strategy === 'custom' ? 'layers' : strategy}
-                      size={16}
-                      color={selected ? palette.brand : palette.muted}
-                    />
-                    <View style={styles.flex1}>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.strategyTitle,
-                          selected && [styles.strategyTitleSelected, { color: palette.brand }],
-                        ]}
-                      >
-                        {strategy === 'snowball' ? 'Snowball' : strategy === 'custom' ? 'Custom' : 'Avalanche'}
-                      </Text>
-                      <Text numberOfLines={1} style={styles.strategySub}>
-                        {strategy === 'snowball' ? 'Lowest balance' : strategy === 'custom' ? 'Your order' : 'Highest APR'}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View style={ui.divider}>
-            <Text style={styles.rowTitle}>Extra Monthly Payment</Text>
-            <Text style={styles.rowSub}>
-              Additional monthly amount applied above minimum payments
-            </Text>
-            <View style={[ui.row, { marginTop: 10 }]}>
-              <View style={ui.inputWrap}>
-                <Text style={[styles.currencyPrefix, { color: palette.brand }]}>{currencySymbol}</Text>
-                <TextInput
-                  accessibilityLabel="Extra monthly payment"
-                  keyboardType="decimal-pad"
-                  editable={canEdit}
-                  value={extraInput}
-                  onChangeText={val =>
-                    setExtraDraft(prev => ({
-                      key: committedExtraKey,
-                      text: acceptMoneyEdit(
-                        prev && prev.key === committedExtraKey ? prev.text : extraInput,
-                        val,
-                        currencyCode,
-                      ),
-                    }))
-                  }
-                  placeholder={formatEditableMoney(0, currencyCode)}
-                  placeholderTextColor={palette.muted}
-                  style={styles.moneyInput}
-                />
-              </View>
-              {canEdit ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Save extra monthly payment"
-                  disabled={savingPrefs}
-                  onPress={handleSaveExtraPayment}
-                  style={[styles.primaryInlineBtn, { backgroundColor: ctaBg }, savingPrefs && styles.disabled]}
-                >
-                  <Text style={[styles.primaryInlineBtnText, { color: ctaFg }]}>Save</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-
-        </Card>
         </>}
         {activeSettingsPage === 'notifications' && <>
         <Text style={[styles.sectionHeader, { color: palette.brand }]}>NOTIFICATIONS</Text>
