@@ -46,6 +46,18 @@ export function validateExtendedSettings(data: UserOnboardingData): void {
   if (data.customPayoffOrder !== undefined && (!Array.isArray(data.customPayoffOrder) || data.customPayoffOrder.some(id => typeof id !== 'string' || !id.trim() || id !== id.trim()))) throw new TypeError('Invalid custom payoff order');
   if (data.minimumModeByDebtId !== undefined) for (const [id, mode] of entries(data.minimumModeByDebtId)) { validId(id); if (mode !== 'manual' && mode !== 'auto') throw new TypeError('Invalid minimum mode'); }
   if (data.variableCategoryCaps !== undefined) for (const [id, cap] of entries(data.variableCategoryCaps)) { validId(id); if (typeof cap !== 'number' || !Number.isFinite(cap) || cap < 0) throw new TypeError('Invalid category cap'); }
+  if (data.variableCategoryRollovers !== undefined) for (const [id, raw] of entries(data.variableCategoryRollovers)) {
+    validId(id);
+    if (typeof raw === 'boolean') continue;
+    const config = record(raw);
+    if (Object.keys(config).some(key => key !== 'enabled' && key !== 'startMonth')) {
+      throw new TypeError('Invalid category rollover fields');
+    }
+    if (typeof config.enabled !== 'boolean') throw new TypeError('Invalid category rollover toggle');
+    if (config.startMonth !== undefined && (typeof config.startMonth !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(config.startMonth))) {
+      throw new TypeError('Invalid category rollover start month');
+    }
+  }
   if (data.irregularBillScheduleByBillId !== undefined) for (const [id, raw] of entries(data.irregularBillScheduleByBillId)) {
     validId(id); const schedule = record(raw);
     if (!['monthly', 'quarterly', 'semiannual', 'annual'].includes(schedule.frequency)) throw new TypeError('Invalid bill frequency');

@@ -26,8 +26,19 @@ import {
 } from '../finance/progress';
 import { type RecurringBill } from '../finance/recurring-bills';
 import { type LoanBillPairingMap } from '../finance/loan-bill-pairing';
-import { formatCurrency, type DebtItem, type PayoffStrategy } from '../onboarding-domain';
+import {
+  SAVINGS_GOAL_CATEGORY_LABELS,
+  calculateEmergencyFundRunway,
+  calculateGoalProjection,
+  calculateNetWorth,
+  type CashAccount,
+  type SavingsGoal,
+} from '../finance/cash-accounts';
+import { formatCurrency, type DebtItem, type IrregularBillSchedule, type PayoffStrategy } from '../onboarding-domain';
 import { DEFAULT_TAB_UI_PREFERENCES, useProgressUiPreferences, useSetTabUiPreferences, type TabUiPreferences } from '../components/TabShellContext';
+
+const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
+const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 
 const longMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const shortMonth = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -155,8 +166,11 @@ function AwardSeal({ earned, size = 68 }: { earned: boolean; size?: number }) {
 
 export const ProgressScreen = memo(function ProgressScreen({
   debts,
+  cashAccounts = EMPTY_CASH_ACCOUNTS,
+  savingsGoals = EMPTY_SAVINGS_GOALS,
   transactions = [],
   recurringBills = [],
+  irregularBillScheduleByBillId,
   monthlyIncome = 0,
   loanBillPairingByDebtId = {},
   historicalBillIdsByDebtId = {},
@@ -172,8 +186,11 @@ export const ProgressScreen = memo(function ProgressScreen({
   onSimulateExtra,
 }: {
   debts: DebtItem[];
+  cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   transactions?: LedgerTransaction[];
   recurringBills?: RecurringBill[];
+  irregularBillScheduleByBillId?: Readonly<Record<string, IrregularBillSchedule>>;
   monthlyIncome?: number;
   loanBillPairingByDebtId?: LoanBillPairingMap;
   historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
@@ -569,6 +586,76 @@ export const ProgressScreen = memo(function ProgressScreen({
           </Card>
             </>
           )}
+
+          {(cashAccounts.length > 0 || savingsGoals.length > 0 || isZeroDebtMode) ? (() => {
+            const netWorth = calculateNetWorth({ cashAccounts, debts, archivedPaidOffDebtIds, currencyCode });
+            const runway = calculateEmergencyFundRunway({
+              cashAccounts, recurringBills, debts, loanBillPairingByDebtId, archivedPaidOffDebtIds,
+              irregularBillScheduleByBillId, currencyCode,
+            });
+            const activeGoals = savingsGoals.filter(g => g.active);
+            const totalGoalSaved = savingsGoals.reduce((sum, g) => sum + Math.max(0, g.savedAmount), 0);
+            const totalGoalTarget = savingsGoals.reduce((sum, g) => sum + Math.max(0, g.targetAmount), 0);
+            const runwayLabel =
+              runway.status === 'available' && runway.runwayMonths !== null
+                ? `${runway.runwayMonths.toFixed(1)} mo`
+                : runway.status === 'no_essentials'
+                  ? (runway.liquidCash > 0 ? 'Add essentials' : '—')
+                  : '0.0 mo';
+            return (
+              <Card style={{ padding: 14, gap: 10 }}>
+                <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                  <Text accessibilityRole="header" style={[ui.heading, { fontSize: 17 }]}>Net Worth & Goals</Text>
+                  <Text style={ui.small}>
+                    {`Assets ${formatCurrency(netWorth.totalAssets, currencySymbol)} · Debt ${formatCurrency(netWorth.totalDebt, currencySymbol)}`}
+                  </Text>
+                </View>
+                <View style={[ui.row, { gap: 8, alignItems: 'stretch' }]}>
+                  <View style={{ flex: 1, minWidth: 0, padding: 10, borderRadius: 12, backgroundColor: palette.raised, gap: 3 }}>
+                    <Text style={[ui.small, { fontWeight: '700' }]}>Net Worth</Text>
+                    <AmountText
+                      style={[ui.heading, { fontSize: 18, color: netWorth.netWorth >= 0 ? palette.posInk : palette.neg }]}
+                      value={`${netWorth.netWorth < 0 ? '-' : ''}${formatCurrency(Math.abs(netWorth.netWorth), currencySymbol)}`}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, padding: 10, borderRadius: 12, backgroundColor: palette.raised, gap: 3 }}>
+                    <Text style={[ui.small, { fontWeight: '700' }]}>Liquid Runway</Text>
+                    <Text style={[ui.heading, { fontSize: 18, color: palette.text }]}>{runwayLabel}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, padding: 10, borderRadius: 12, backgroundColor: palette.raised, gap: 3 }}>
+                    <Text style={[ui.small, { fontWeight: '700' }]}>Saved Goals</Text>
+                    <AmountText
+                      style={[ui.heading, { fontSize: 18, color: palette.brand }]}
+                      value={formatCurrency(totalGoalSaved, currencySymbol)}
+                    />
+                  </View>
+                </View>
+                {activeGoals.length > 0 ? (
+                  <View style={{ gap: 8, paddingTop: 4 }}>
+                    <Text style={[ui.small, { fontWeight: '700' }]}>
+                      {`Active savings goals (${activeGoals.length} · ${formatCurrency(totalGoalSaved, currencySymbol)} / ${formatCurrency(totalGoalTarget, currencySymbol)})`}
+                    </Text>
+                    {activeGoals.slice(0, 4).map(goal => {
+                      const proj = calculateGoalProjection(goal, today, currencyCode);
+                      return (
+                        <View key={goal.id} style={{ gap: 4 }}>
+                          <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                            <Text numberOfLines={1} style={[ui.small, { flex: 1, color: palette.text, fontWeight: '600' }]}>
+                              {`${goal.name} · ${SAVINGS_GOAL_CATEGORY_LABELS[goal.category]}`}
+                            </Text>
+                            <Text style={[ui.small, { fontWeight: '700', color: proj.isComplete ? palette.posInk : palette.text }]}>
+                              {`${proj.progressPercent}% (${formatCurrency(goal.savedAmount, currencySymbol)})`}
+                            </Text>
+                          </View>
+                          <Bar percent={proj.progressPercent} color={proj.isComplete ? palette.posInk : palette.brand} />
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </Card>
+            );
+          })() : null}
 
           {(isZeroDebtMode || monthlyIncome > 0) ? (
             <Card style={{ padding: 14, gap: 10 }}>

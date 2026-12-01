@@ -20,9 +20,15 @@ import {
   reconcileDebtAtomic,
   persistRecurringBill,
   deleteRecurringBill,
+  persistCashAccount,
+  deleteCashAccount,
+  reconcileCashAccountAtomic,
+  persistSavingsGoal,
+  deleteSavingsGoal,
   type FinanceMutationResult,
   type FinanceSyncStatus,
 } from '../finance-storage';
+import type { CashAccount, SavingsGoal } from './cash-accounts';
 import { makeMoney, moneyFromMajor, moneyToMajor, addMoney, type Money } from './money';
 import { currentHouseholdDate, type DateOnly } from './calendar';
 import { formatCurrency, type DebtItem, type UserOnboardingData } from '../onboarding-domain';
@@ -32,6 +38,8 @@ import type { HouseholdContext } from '../household-context';
 export type TransactionCommandResult = {
   transactions: LedgerTransaction[];
   updatedOnboardingData?: UserOnboardingData;
+  updatedCashAccounts?: CashAccount[];
+  updatedSavingsGoals?: SavingsGoal[];
   syncResult: FinanceMutationResult<LedgerTransaction>;
   outcome: 'confirmed' | 'pending' | 'rejected';
 };
@@ -66,11 +74,22 @@ export async function executeAddTransaction(params: {
   transaction: LedgerTransaction;
   currentTransactions: LedgerTransaction[];
   currencyCode: string;
+  currentCashAccounts?: CashAccount[];
+  currentSavingsGoals?: SavingsGoal[];
 }): Promise<TransactionCommandResult> {
-  const { session, onboardingData, transaction, currentTransactions, currencyCode } = params;
+  const { session, onboardingData, transaction, currentTransactions, currencyCode, currentCashAccounts, currentSavingsGoals } = params;
   const nextTransactions = [transaction, ...currentTransactions];
   const targetDebt = transaction.accountId
     ? onboardingData.debts.find(d => d.id === transaction.accountId)
+    : undefined;
+  const sourceCash = transaction.cashAccountId && currentCashAccounts
+    ? currentCashAccounts.find(c => c.id === transaction.cashAccountId)
+    : undefined;
+  const destCash = transaction.toCashAccountId && currentCashAccounts
+    ? currentCashAccounts.find(c => c.id === transaction.toCashAccountId)
+    : undefined;
+  const targetGoal = transaction.savingsGoalId && currentSavingsGoals
+    ? currentSavingsGoals.find(g => g.id === transaction.savingsGoalId)
     : undefined;
 
   const syncResult = await persistTransaction({
@@ -80,6 +99,9 @@ export async function executeAddTransaction(params: {
     transaction,
     allTransactions: nextTransactions,
     expectedVersion: targetDebt?.serverVersion,
+    expectedCashVersion: sourceCash?.serverVersion,
+    expectedToCashVersion: destCash?.serverVersion,
+    expectedGoalVersion: targetGoal?.serverVersion,
   });
 
   if (syncResult.failureKind === 'rejected') {
@@ -130,9 +152,56 @@ export async function executeAddTransaction(params: {
     }
   }
 
+  let updatedCashAccounts = currentCashAccounts;
+  if (currentCashAccounts && (transaction.cashAccountId || transaction.toCashAccountId)) {
+    const txMajor = moneyToMajor(transaction.amount);
+    updatedCashAccounts = currentCashAccounts.map(acc => {
+      if (acc.id === transaction.cashAccountId) {
+        const delta = transaction.category === 'cash_deposit' || transaction.category === 'goal_withdrawal' ? txMajor : -txMajor;
+        return {
+          ...acc,
+          balance: syncResult.syncStatus === 'synced' && syncResult.cashAccountBalance !== undefined
+            ? syncResult.cashAccountBalance
+            : moneyToMajor(addMoney(moneyFromMajor(acc.balance, currencyCode), moneyFromMajor(delta, currencyCode))),
+          serverVersion: syncResult.cashAccountVersion ?? acc.serverVersion,
+        };
+      }
+      if (acc.id === transaction.toCashAccountId) {
+        const delta = transaction.category === 'goal_withdrawal' ? -txMajor : txMajor;
+        return {
+          ...acc,
+          balance: syncResult.syncStatus === 'synced' && syncResult.toCashAccountBalance !== undefined
+            ? syncResult.toCashAccountBalance
+            : moneyToMajor(addMoney(moneyFromMajor(acc.balance, currencyCode), moneyFromMajor(delta, currencyCode))),
+          serverVersion: syncResult.toCashAccountVersion ?? acc.serverVersion,
+        };
+      }
+      return acc;
+    });
+  }
+
+  let updatedSavingsGoals = currentSavingsGoals;
+  if (currentSavingsGoals && transaction.savingsGoalId) {
+    const txMajor = moneyToMajor(transaction.amount);
+    updatedSavingsGoals = currentSavingsGoals.map(goal => {
+      if (goal.id !== transaction.savingsGoalId) return goal;
+      const delta = transaction.category === 'goal_contribution' ? txMajor : -txMajor;
+      const nextSaved = Math.max(0, moneyToMajor(addMoney(moneyFromMajor(goal.savedAmount, currencyCode), moneyFromMajor(delta, currencyCode))));
+      return {
+        ...goal,
+        savedAmount: syncResult.syncStatus === 'synced' && syncResult.goalSavedAmount !== undefined
+          ? syncResult.goalSavedAmount
+          : nextSaved,
+        serverVersion: syncResult.goalVersion ?? goal.serverVersion,
+      };
+    });
+  }
+
   return {
     transactions: finalTransactions,
     updatedOnboardingData: updatedData,
+    updatedCashAccounts,
+    updatedSavingsGoals,
     syncResult: {
       ...syncResult,
       data: confirmedTx,
@@ -349,12 +418,20 @@ export async function executeUpdateTransaction(params: {
   transaction: LedgerTransaction;
   currentTransactions: LedgerTransaction[];
   currencyCode: string;
+  currentCashAccounts?: CashAccount[];
+  currentSavingsGoals?: SavingsGoal[];
 }): Promise<TransactionCommandResult> {
-  const { session, onboardingData, transaction, currentTransactions, currencyCode } = params;
+  const { session, onboardingData, transaction, currentTransactions, currencyCode, currentCashAccounts, currentSavingsGoals } = params;
   const oldTx = currentTransactions.find(t => t.id === transaction.id);
 
   const oldDebt = oldTx?.accountId ? onboardingData.debts.find(d => d.id === oldTx.accountId) : undefined;
   const newDebt = transaction.accountId ? onboardingData.debts.find(d => d.id === transaction.accountId) : undefined;
+  const oldCash = oldTx?.cashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === oldTx.cashAccountId) : undefined;
+  const newCash = transaction.cashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === transaction.cashAccountId) : undefined;
+  const oldToCash = oldTx?.toCashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === oldTx.toCashAccountId) : undefined;
+  const newToCash = transaction.toCashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === transaction.toCashAccountId) : undefined;
+  const oldGoal = oldTx?.savingsGoalId && currentSavingsGoals ? currentSavingsGoals.find(g => g.id === oldTx.savingsGoalId) : undefined;
+  const newGoal = transaction.savingsGoalId && currentSavingsGoals ? currentSavingsGoals.find(g => g.id === transaction.savingsGoalId) : undefined;
 
   const syncResult = await updateTransaction({
     session,
@@ -365,6 +442,9 @@ export async function executeUpdateTransaction(params: {
     expectedVersion: newDebt?.serverVersion,
     expectedOldAccountVersion: oldDebt?.serverVersion,
     expectedTxVersion: oldTx?.updatedAt ?? oldTx?.createdAt,
+    expectedCashVersion: (newCash ?? oldCash)?.serverVersion,
+    expectedToCashVersion: (newToCash ?? oldToCash)?.serverVersion,
+    expectedGoalVersion: (newGoal ?? oldGoal)?.serverVersion,
   });
 
   if (syncResult.failureKind === 'rejected') {
@@ -469,6 +549,21 @@ export async function executeUpdateTransaction(params: {
   return {
     transactions: nextTransactions,
     updatedOnboardingData: archiveAdjustedData,
+    updatedCashAccounts: currentCashAccounts?.map(acc => {
+      if (syncResult.syncStatus === 'synced' && acc.id === transaction.cashAccountId && syncResult.cashAccountBalance !== undefined) {
+        return { ...acc, balance: syncResult.cashAccountBalance, serverVersion: syncResult.cashAccountVersion ?? acc.serverVersion };
+      }
+      if (syncResult.syncStatus === 'synced' && acc.id === transaction.toCashAccountId && syncResult.toCashAccountBalance !== undefined) {
+        return { ...acc, balance: syncResult.toCashAccountBalance, serverVersion: syncResult.toCashAccountVersion ?? acc.serverVersion };
+      }
+      return acc;
+    }),
+    updatedSavingsGoals: currentSavingsGoals?.map(goal => {
+      if (syncResult.syncStatus === 'synced' && goal.id === transaction.savingsGoalId && syncResult.goalSavedAmount !== undefined) {
+        return { ...goal, savedAmount: syncResult.goalSavedAmount, serverVersion: syncResult.goalVersion ?? goal.serverVersion };
+      }
+      return goal;
+    }),
     syncResult: {
       ...syncResult,
       data: updatedTx,
@@ -483,13 +578,18 @@ export async function executeDeleteTransaction(params: {
   transactionId: string;
   currentTransactions: LedgerTransaction[];
   currencyCode: string;
+  currentCashAccounts?: CashAccount[];
+  currentSavingsGoals?: SavingsGoal[];
 }): Promise<TransactionCommandResult> {
-  const { session, onboardingData, transactionId, currentTransactions, currencyCode } = params;
+  const { session, onboardingData, transactionId, currentTransactions, currencyCode, currentCashAccounts, currentSavingsGoals } = params;
   const targetTx = currentTransactions.find(t => t.id === transactionId);
   if (!targetTx) {
     throw new Error(`Transaction with id '${transactionId}' not found`);
   }
   const targetDebt = targetTx.accountId ? onboardingData.debts.find(d => d.id === targetTx.accountId) : undefined;
+  const sourceCash = targetTx.cashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === targetTx.cashAccountId) : undefined;
+  const destCash = targetTx.toCashAccountId && currentCashAccounts ? currentCashAccounts.find(c => c.id === targetTx.toCashAccountId) : undefined;
+  const targetGoal = targetTx.savingsGoalId && currentSavingsGoals ? currentSavingsGoals.find(g => g.id === targetTx.savingsGoalId) : undefined;
 
   const syncResult = await deleteTransaction({
     session,
@@ -499,6 +599,9 @@ export async function executeDeleteTransaction(params: {
     allTransactions: currentTransactions.map(t => t.id === transactionId ? { ...t, deletedAt: new Date().toISOString() } : t),
     expectedVersion: targetDebt?.serverVersion,
     expectedTxVersion: targetTx.updatedAt ?? targetTx.createdAt,
+    expectedCashVersion: sourceCash?.serverVersion,
+    expectedToCashVersion: destCash?.serverVersion,
+    expectedGoalVersion: targetGoal?.serverVersion,
   });
 
   if (syncResult.failureKind === 'rejected') {
@@ -541,9 +644,56 @@ export async function executeDeleteTransaction(params: {
       : data, updatedData)
     : updatedData;
 
+  let updatedCashAccounts = currentCashAccounts;
+  if (currentCashAccounts && targetTx.deletedAt === null && (targetTx.cashAccountId || targetTx.toCashAccountId)) {
+    const txMajor = moneyToMajor(targetTx.amount);
+    updatedCashAccounts = currentCashAccounts.map(acc => {
+      if (acc.id === targetTx.cashAccountId) {
+        const reverseDelta = targetTx.category === 'cash_deposit' || targetTx.category === 'goal_withdrawal' ? -txMajor : txMajor;
+        return {
+          ...acc,
+          balance: syncResult.syncStatus === 'synced' && syncResult.cashAccountBalance !== undefined
+            ? syncResult.cashAccountBalance
+            : moneyToMajor(addMoney(moneyFromMajor(acc.balance, currencyCode), moneyFromMajor(reverseDelta, currencyCode))),
+          serverVersion: syncResult.cashAccountVersion ?? acc.serverVersion,
+        };
+      }
+      if (acc.id === targetTx.toCashAccountId) {
+        const reverseDelta = targetTx.category === 'goal_withdrawal' ? txMajor : -txMajor;
+        return {
+          ...acc,
+          balance: syncResult.syncStatus === 'synced' && syncResult.toCashAccountBalance !== undefined
+            ? syncResult.toCashAccountBalance
+            : moneyToMajor(addMoney(moneyFromMajor(acc.balance, currencyCode), moneyFromMajor(reverseDelta, currencyCode))),
+          serverVersion: syncResult.toCashAccountVersion ?? acc.serverVersion,
+        };
+      }
+      return acc;
+    });
+  }
+
+  let updatedSavingsGoals = currentSavingsGoals;
+  if (currentSavingsGoals && targetTx.deletedAt === null && targetTx.savingsGoalId) {
+    const txMajor = moneyToMajor(targetTx.amount);
+    updatedSavingsGoals = currentSavingsGoals.map(goal => {
+      if (goal.id !== targetTx.savingsGoalId) return goal;
+      const reverseDelta = targetTx.category === 'goal_contribution' ? -txMajor : txMajor;
+      const nextSaved = Math.max(0, moneyToMajor(addMoney(moneyFromMajor(goal.savedAmount, currencyCode), moneyFromMajor(reverseDelta, currencyCode))));
+      return {
+        ...goal,
+        savedAmount: syncResult.syncStatus === 'synced' && syncResult.goalSavedAmount !== undefined
+          ? syncResult.goalSavedAmount
+          : nextSaved,
+        serverVersion: syncResult.goalVersion ?? goal.serverVersion,
+      };
+    });
+  }
+
   return {
     transactions: nextTransactions,
     updatedOnboardingData: archiveAdjustedData,
+    updatedCashAccounts,
+    updatedSavingsGoals,
     syncResult: {
       data: softDeletedTx,
       syncStatus: syncResult.syncStatus,
@@ -552,8 +702,138 @@ export async function executeDeleteTransaction(params: {
       error: syncResult.error,
       accountBalance: syncResult.accountBalance,
       accountVersion: syncResult.accountVersion,
+      cashAccountBalance: syncResult.cashAccountBalance,
+      cashAccountVersion: syncResult.cashAccountVersion,
+      toCashAccountBalance: syncResult.toCashAccountBalance,
+      toCashAccountVersion: syncResult.toCashAccountVersion,
+      goalSavedAmount: syncResult.goalSavedAmount,
+      goalVersion: syncResult.goalVersion,
       updatedAt: syncResult.updatedAt,
     },
     outcome: syncResult.outcome,
   };
+}
+
+export async function executeUpsertCashAccount(params: {
+  session: Session | null;
+  onboardingData: UserOnboardingData;
+  account: CashAccount;
+  currentCashAccounts: CashAccount[];
+  currencyCode: string;
+}): Promise<{ cashAccounts: CashAccount[]; account: CashAccount }> {
+  const existing = params.currentCashAccounts.find(a => a.id === params.account.id);
+  const res = await persistCashAccount({
+    session: params.session,
+    userId: params.onboardingData.userId,
+    householdContext: params.onboardingData.householdContext,
+    account: params.account,
+    expectedVersion: existing ? (existing.serverVersion ?? 1) : null,
+    currency: params.currencyCode,
+    allCashAccounts: params.currentCashAccounts,
+  });
+  const saved = res.data;
+  const cashAccounts = existing
+    ? params.currentCashAccounts.map(a => a.id === saved.id ? saved : a)
+    : [...params.currentCashAccounts, saved];
+  return { cashAccounts, account: saved };
+}
+
+export async function executeDeleteCashAccount(params: {
+  session: Session | null;
+  onboardingData: UserOnboardingData;
+  accountId: string;
+  currentCashAccounts: CashAccount[];
+  currencyCode: string;
+}): Promise<{ cashAccounts: CashAccount[] }> {
+  const existing = params.currentCashAccounts.find(a => a.id === params.accountId);
+  if (!existing) return { cashAccounts: params.currentCashAccounts };
+  await deleteCashAccount({
+    session: params.session,
+    userId: params.onboardingData.userId,
+    householdContext: params.onboardingData.householdContext,
+    accountId: params.accountId,
+    expectedVersion: existing.serverVersion ?? 1,
+    currency: params.currencyCode,
+    allCashAccounts: params.currentCashAccounts,
+  });
+  return { cashAccounts: params.currentCashAccounts.filter(a => a.id !== params.accountId) };
+}
+
+export async function executeReconcileCashAccount(params: {
+  session: Session | null;
+  onboardingData: UserOnboardingData;
+  account: CashAccount;
+  verifiedBalance: number;
+  note?: string;
+  currencyCode: string;
+  currentCashAccounts: CashAccount[];
+  currentTransactions: LedgerTransaction[];
+  householdTimeZone?: string;
+}): Promise<{ cashAccounts: CashAccount[]; transactions: LedgerTransaction[]; account: CashAccount }> {
+  const todayDate = currentHouseholdDate(params.householdTimeZone);
+  const adjustmentId = `cash-reconcile:${Crypto.randomUUID()}`;
+  const res = await reconcileCashAccountAtomic({
+    session: params.session,
+    userId: params.onboardingData.userId,
+    householdContext: params.onboardingData.householdContext,
+    accountId: params.account.id,
+    verifiedBalance: params.verifiedBalance,
+    asOfDate: todayDate,
+    expectedVersion: params.account.serverVersion ?? 1,
+    adjustmentId,
+    note: params.note,
+    currency: params.currencyCode,
+    allCashAccounts: params.currentCashAccounts,
+    allTransactions: params.currentTransactions,
+  });
+  return {
+    cashAccounts: params.currentCashAccounts.map(a => a.id === res.account.id ? res.account : a),
+    transactions: res.transaction ? [res.transaction, ...params.currentTransactions] : params.currentTransactions,
+    account: res.account,
+  };
+}
+
+export async function executeUpsertSavingsGoal(params: {
+  session: Session | null;
+  onboardingData: UserOnboardingData;
+  goal: SavingsGoal;
+  currentSavingsGoals: SavingsGoal[];
+  currencyCode: string;
+}): Promise<{ savingsGoals: SavingsGoal[]; goal: SavingsGoal }> {
+  const existing = params.currentSavingsGoals.find(g => g.id === params.goal.id);
+  const res = await persistSavingsGoal({
+    session: params.session,
+    userId: params.onboardingData.userId,
+    householdContext: params.onboardingData.householdContext,
+    goal: params.goal,
+    expectedVersion: existing ? (existing.serverVersion ?? 1) : null,
+    currency: params.currencyCode,
+    allSavingsGoals: params.currentSavingsGoals,
+  });
+  const saved = res.data;
+  const savingsGoals = existing
+    ? params.currentSavingsGoals.map(g => g.id === saved.id ? saved : g)
+    : [...params.currentSavingsGoals, saved];
+  return { savingsGoals, goal: saved };
+}
+
+export async function executeDeleteSavingsGoal(params: {
+  session: Session | null;
+  onboardingData: UserOnboardingData;
+  goalId: string;
+  currentSavingsGoals: SavingsGoal[];
+  currencyCode: string;
+}): Promise<{ savingsGoals: SavingsGoal[] }> {
+  const existing = params.currentSavingsGoals.find(g => g.id === params.goalId);
+  if (!existing) return { savingsGoals: params.currentSavingsGoals };
+  await deleteSavingsGoal({
+    session: params.session,
+    userId: params.onboardingData.userId,
+    householdContext: params.onboardingData.householdContext,
+    goalId: params.goalId,
+    expectedVersion: existing.serverVersion ?? 1,
+    currency: params.currencyCode,
+    allSavingsGoals: params.currentSavingsGoals,
+  });
+  return { savingsGoals: params.currentSavingsGoals.filter(g => g.id !== params.goalId) };
 }

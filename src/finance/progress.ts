@@ -2,7 +2,7 @@
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type DateOnly } from './calendar.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
-import { type LedgerTransaction, calculateTransactionBalanceDelta } from './ledger.ts';
+import { type LedgerTransaction, calculateTransactionBalanceDelta, isNonSpendingTransferCategory } from './ledger.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { moneyToMajor, moneyFromMajor } from './money.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
@@ -533,7 +533,7 @@ export function calculateZeroDebtMilestones(params: {
   const { trends, transactions, recurringBills, monthlyIncome, currentMonth } = params;
   const confirmedExpenseMonths = new Set(
     transactions
-      .filter(tx => tx.deletedAt === null && !tx.isPending && tx.source !== 'reconciliation' && tx.amount.minorUnits > 0)
+      .filter(tx => tx.deletedAt === null && !tx.isPending && tx.source !== 'reconciliation' && !isNonSpendingTransferCategory(tx.category) && tx.amount.minorUnits > 0)
       .map(tx => tx.date.slice(0, 7)),
   );
   const hasActiveBills = recurringBills.some(bill => bill.active);

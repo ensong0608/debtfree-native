@@ -20,7 +20,13 @@ export type TransactionCategory =
   | 'credit_adjustment'
   // Non-debt cashflow (checking / debit only, $0 debt impact)
   | 'debit_bill'
-  | 'debit_spending';
+  | 'debit_spending'
+  // Cash/savings account movements & goal activity ($0 debt impact, excluded from household spending)
+  | 'transfer'
+  | 'cash_deposit'
+  | 'cash_withdrawal'
+  | 'goal_contribution'
+  | 'goal_withdrawal';
 
 export type TransactionDirection = 'increase_debt' | 'decrease_debt' | 'cash_only';
 
@@ -28,7 +34,10 @@ export type TransactionSource = 'manual' | 'recurring_bill' | 'reconciliation' |
 
 export type LedgerTransaction = Readonly<{
   id: string;
-  accountId: string | null; // null for debit/cashflow only, or target debt account ID
+  accountId: string | null; // null for debit/cashflow/transfer only, or target debt account ID
+  cashAccountId?: string | null; // source or target cash/savings/asset account ID
+  toCashAccountId?: string | null; // destination cash/savings/asset account ID for transfers
+  savingsGoalId?: string | null; // linked savings goal for goal_contribution / goal_withdrawal
   date: DateOnly;
   appliesToDate?: DateOnly | null; // Optional cycle due date this transaction fulfills
   amount: Money; // Non-negative transaction magnitude
@@ -91,6 +100,11 @@ export function classifyCategoryDirection(category: TransactionCategory): Transa
 
     case 'debit_bill':
     case 'debit_spending':
+    case 'transfer':
+    case 'cash_deposit':
+    case 'cash_withdrawal':
+    case 'goal_contribution':
+    case 'goal_withdrawal':
       return 'cash_only';
 
     default: {
@@ -98,6 +112,17 @@ export function classifyCategoryDirection(category: TransactionCategory): Transa
       throw new TypeError(`Unknown transaction category: ${String(_exhaustive)}`);
     }
   }
+}
+
+/** Transfers, cash reconciliations, and goal deposits/withdrawals are never counted as household spending or income. */
+export function isNonSpendingTransferCategory(category: TransactionCategory): boolean {
+  return (
+    category === 'transfer' ||
+    category === 'cash_deposit' ||
+    category === 'cash_withdrawal' ||
+    category === 'goal_contribution' ||
+    category === 'goal_withdrawal'
+  );
 }
 
 /** Validate transaction invariant properties. */
@@ -119,6 +144,32 @@ export function validateLedgerTransaction(tx: LedgerTransaction): void {
   }
   if (direction !== 'cash_only' && !tx.accountId) {
     throw new TypeError(`Debt category '${tx.category}' requires a non-empty accountId`);
+  }
+  if (tx.category === 'transfer') {
+    if (!tx.cashAccountId || !tx.toCashAccountId || tx.cashAccountId === tx.toCashAccountId) {
+      throw new TypeError('Transfer transactions require distinct cashAccountId and toCashAccountId');
+    }
+    if (tx.savingsGoalId) {
+      throw new TypeError('Transfer transactions cannot target a savings goal');
+    }
+  } else if (tx.category === 'cash_deposit' || tx.category === 'cash_withdrawal') {
+    if (!tx.cashAccountId || tx.toCashAccountId || tx.savingsGoalId) {
+      throw new TypeError(`Category '${tx.category}' requires a single cashAccountId`);
+    }
+  } else if (tx.category === 'goal_contribution' || tx.category === 'goal_withdrawal') {
+    if (!tx.savingsGoalId) {
+      throw new TypeError(`Category '${tx.category}' requires a savingsGoalId`);
+    }
+    if (tx.toCashAccountId && (!tx.cashAccountId || tx.cashAccountId === tx.toCashAccountId)) {
+      throw new TypeError('Goal transfer requires distinct cashAccountId and toCashAccountId');
+    }
+  } else {
+    if (tx.toCashAccountId || tx.savingsGoalId) {
+      throw new TypeError(`Category '${tx.category}' cannot specify transfer or goal links`);
+    }
+    if (tx.cashAccountId && direction !== 'cash_only' && tx.category !== 'payment') {
+      throw new TypeError(`Category '${tx.category}' cannot link a source cash account`);
+    }
   }
 
   if (tx.category !== 'payment') {

@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AmountText } from '../components/AmountText';
-import { Alert, Keyboard, StyleSheet, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
+import { Alert, Keyboard, StyleSheet, Switch, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
 import { getAppearancePalette } from '../components/appearance-theme';
@@ -11,6 +11,8 @@ import { SelectDropdown, type DropdownOption } from '../components/SelectDropdow
 import { DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { DEFAULT_TAB_UI_PREFERENCES, useBudgetUiPreferences, useSetTabUiPreferences, type TabUiPreferences } from '../components/TabShellContext';
+import { SavingsGoalsSection } from '../components/SavingsGoalsSection';
+import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
 import {
   calculateTotalMonthlyIncome,
   acceptMoneyEdit,
@@ -24,12 +26,16 @@ import {
   type LoanBillPairing,
   type IrregularBillSchedule,
   type AdditionalIncomeSource,
+  type VariableCategoryRolloverSetting,
   parseMoneyInput,
 } from '../onboarding-domain';
 import {
   calculateMonthlyCashflow,
   calculateBillMonthlyReserve,
   calculateCategoryBreakdown,
+  calculateMonthlyCategoryRollovers,
+  calculateSafeToSpendSummary,
+  resolveCategoryRolloverSetting,
   summarizeMonthlyExpenses,
   buildMonthlyBudgetBreakdown,
   selectDebtPlanCommitment,
@@ -111,6 +117,8 @@ const DEVICE_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UT
 const EMPTY_TRANSACTIONS: LedgerTransaction[] = [];
 const EMPTY_BILLS: RecurringBill[] = [];
 const EMPTY_HISTORICAL_BILL_IDS: Readonly<Record<string, readonly string[]>> = {};
+const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
+const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 
 export const BudgetScreen = memo(BudgetScreenInner);
 
@@ -125,7 +133,14 @@ function BudgetScreenInner({
   onSaveLoanBillPairings,
   onSaveRecurringBillCategoryLabels,
   onSaveVariableCategoryCaps,
+  onSaveVariableCategoryRollovers,
+  onSaveVariableCategoryCapSettings,
   onSaveIrregularBillSchedules,
+  onUpsertSavingsGoal,
+  onDeleteSavingsGoal,
+  onRecordGoalTransaction,
+  cashAccounts = EMPTY_CASH_ACCOUNTS,
+  savingsGoals = EMPTY_SAVINGS_GOALS,
   onSettings,
   onAddRecurringBill,
   onDeleteRecurringBill,
@@ -145,11 +160,18 @@ function BudgetScreenInner({
   householdTimeZone?: string;
   transactions?: LedgerTransaction[];
   recurringBills?: RecurringBill[];
+  cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   onSaveIncome: (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'additionalIncomes'>) => Promise<void>;
   onSaveLoanBillPairings: (pairings: Record<string, LoanBillPairing>) => Promise<void>;
   onSaveRecurringBillCategoryLabels: (labels: Record<string, string>) => Promise<void>;
   onSaveVariableCategoryCaps?: (caps: Record<string, number>) => Promise<void>;
+  onSaveVariableCategoryRollovers?: (rollovers: Record<string, VariableCategoryRolloverSetting>) => Promise<void>;
+  onSaveVariableCategoryCapSettings?: (patch: { variableCategoryCaps: Record<string, number>; variableCategoryRollovers: Record<string, VariableCategoryRolloverSetting> }) => Promise<void>;
   onSaveIrregularBillSchedules?: (schedules: Record<string, IrregularBillSchedule>) => Promise<void>;
+  onUpsertSavingsGoal?: (goal: SavingsGoal) => Promise<unknown>;
+  onDeleteSavingsGoal?: (goalId: string) => Promise<unknown>;
+  onRecordGoalTransaction?: (tx: LedgerTransaction) => Promise<unknown> | unknown;
   onSettings: () => void;
   onAddRecurringBill: (bill: RecurringBill) => Promise<{ outcome: 'confirmed' | 'pending' } | void> | { outcome: 'confirmed' | 'pending' } | void;
   onDeleteRecurringBill?: (billId: string, expectedSnapshotToken: string) => Promise<{
@@ -205,6 +227,7 @@ function BudgetScreenInner({
 
   const [capKey, setCapKey] = useState<string | null>(null);
   const [capAmount, setCapAmount] = useState('');
+  const [capRollover, setCapRollover] = useState(false);
   const [capError, setCapError] = useState('');
   const [capBusy, setCapBusy] = useState(false);
   const [billFrequency, setBillFrequency] = useState<IrregularBillSchedule['frequency']>('monthly');
@@ -422,6 +445,63 @@ function BudgetScreenInner({
       monthlyIncome: income,
     }),
     [categoryBreakdown, debtCommitment.accounts.length, debtCommitment.extra, income],
+  );
+
+  const rolloverSummaries = useMemo(
+    () => calculateMonthlyCategoryRollovers({
+      targetMonth: spendingMonth,
+      variableCategoryCaps: data.variableCategoryCaps,
+      variableCategoryRollovers: data.variableCategoryRollovers,
+      transactions,
+      debts: data.debts,
+      recurringBills,
+      loanBillPairingByDebtId: data.loanBillPairingByDebtId,
+      customCategoryLabelsByBillId: data.recurringBillCategoryLabelByBillId,
+      archivedPaidOffDebtIds: data.archivedPaidOffDebtIds,
+      historicalBillIdsByDebtId,
+      currencyCode,
+    }),
+    [
+      spendingMonth,
+      data.variableCategoryCaps,
+      data.variableCategoryRollovers,
+      transactions,
+      data.debts,
+      recurringBills,
+      data.loanBillPairingByDebtId,
+      data.recurringBillCategoryLabelByBillId,
+      data.archivedPaidOffDebtIds,
+      historicalBillIdsByDebtId,
+      currencyCode,
+    ],
+  );
+
+  const activeGoalContributionsTotal = useMemo(
+    () => savingsGoals.filter(g => g.active).reduce((sum, g) => sum + Math.max(0, g.monthlyContributionTarget), 0),
+    [savingsGoals],
+  );
+
+  const safeToSpendSummary = useMemo(
+    () => calculateSafeToSpendSummary({
+      monthlyIncome: income,
+      billsAndDebtCommitments: cashflow.totalCommitments,
+      categoryCommitmentsByKey: Object.fromEntries(categoryBreakdown.map(c => [c.categoryKey, c.amount])),
+      variableCategoryCaps: data.variableCategoryCaps,
+      rolloverSummaries,
+      actualSpendingByKey: Object.fromEntries(expenseSummary.categories.map(c => [c.categoryKey, c.amount])),
+      goalContributionsTotal: activeGoalContributionsTotal,
+      currencyCode,
+    }),
+    [
+      income,
+      cashflow.totalCommitments,
+      categoryBreakdown,
+      data.variableCategoryCaps,
+      rolloverSummaries,
+      expenseSummary.categories,
+      activeGoalContributionsTotal,
+      currencyCode,
+    ],
   );
 
   const openIncomeEditor = (id: string | null = null) => {
@@ -886,7 +966,7 @@ function BudgetScreenInner({
                         <View style={[ui.row, { gap: 6, marginTop: 1, alignItems: 'center' }]}>
                           <Text numberOfLines={1} style={[ui.small, { flexShrink: 1 }]}>{category?.subtitle ?? 'Recorded transactions'}</Text>
                           {onSaveVariableCategoryCaps && canEdit && item.categoryKey !== 'debts' && item.categoryKey !== 'housing' && item.categoryKey !== 'auto' ? (
-                            <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${item.label} cap`} hitSlop={6} onPress={() => { setCapKey(item.categoryKey); setCapAmount(data.variableCategoryCaps?.[item.categoryKey] != null ? String(data.variableCategoryCaps[item.categoryKey]) : ''); setCapError(''); }} style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
+                            <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${item.label} cap`} hitSlop={6} onPress={() => { setCapKey(item.categoryKey); setCapAmount(data.variableCategoryCaps?.[item.categoryKey] != null ? String(data.variableCategoryCaps[item.categoryKey]) : ''); setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[item.categoryKey]).enabled); setCapError(''); }} style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
                               <Text style={{ color: palette.brand, fontSize: 11, fontWeight: '700' }}>Cap</Text>
                             </Pressable>
                           ) : null}
@@ -900,9 +980,12 @@ function BudgetScreenInner({
                     <AppIcon name={isExpanded ? 'chevronDown' : 'chevronRight'} size={15} color="#AAB3AD" />
                   </Pressable>
                   {data.variableCategoryCaps?.[item.categoryKey] != null && data.variableCategoryCaps[item.categoryKey] > 0 ? (() => {
-                    const cap = data.variableCategoryCaps![item.categoryKey];
-                    const remaining = cap - item.amount;
-                    return <View style={{ gap: 4 }}><Text style={[ui.small, { color: remaining >= 0 ? posInkColor : '#F08B78' }]}>{`${formatCurrency(item.amount, currencySymbol)} / ${formatCurrency(cap, currencySymbol)} · ${remaining >= 0 ? formatCurrency(remaining, currencySymbol) + ' left' : '+' + formatCurrency(-remaining, currencySymbol)}`}</Text><View style={{ height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: 'hidden' }}><View style={{ height: '100%', width: `${Math.min(100, Math.max(0, item.amount / cap * 100))}%`, backgroundColor: remaining >= 0 ? posInkColor : '#F08B78' }} /></View></View>;
+                    const baseCap = data.variableCategoryCaps![item.categoryKey];
+                    const rollover = rolloverSummaries[item.categoryKey];
+                    const effectiveCap = rollover?.effectiveCap ?? baseCap;
+                    const carryover = rollover?.carryover ?? 0;
+                    const remaining = effectiveCap - item.amount;
+                    return <View style={{ gap: 4 }}><Text style={[ui.small, { color: remaining >= 0 ? posInkColor : '#F08B78' }]}>{`${formatCurrency(item.amount, currencySymbol)} / ${formatCurrency(effectiveCap, currencySymbol)}${carryover > 0 ? ` (+${formatCurrency(carryover, currencySymbol)} rollover)` : ''} · ${remaining >= 0 ? formatCurrency(remaining, currencySymbol) + ' left' : '+' + formatCurrency(-remaining, currencySymbol)}`}</Text><View style={{ height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: 'hidden' }}><View style={{ height: '100%', width: `${Math.min(100, Math.max(0, item.amount / effectiveCap * 100))}%`, backgroundColor: remaining >= 0 ? posInkColor : '#F08B78' }} /></View></View>;
                   })() : null}
                   {isExpanded ? renderExpenseTransactions(drilldown) : null}
                 </View>
@@ -1041,17 +1124,24 @@ function BudgetScreenInner({
 
               {(() => {
                 if (budgetUnresolved) return <View accessibilityRole="alert" style={{ gap: 6 }}><Text style={ui.heading}>Budget and available amount unavailable</Text><Text style={ui.small}>Resolve the saved loan identities on Home to calculate these totals without counting the same obligation twice.</Text></View>;
-                const freePercent = income > 0 ? (cashflow.remainingFreeCashflow / income) * 100 : 0;
-                 const isCritical = cashflow.isDeficit;
+                const plannedOutflow = cashflow.totalCommitments + safeToSpendSummary.incrementalCaps + safeToSpendSummary.goalContributions + safeToSpendSummary.capOverage;
+                const remainingSigned = income - plannedOutflow;
+                const isCritical = remainingSigned < 0;
+                const freePercent = income > 0 ? (remainingSigned / income) * 100 : 0;
                 const isTight = !isCritical && freePercent <= 30;
                 const discretionaryColor = isCritical ? negColor : isTight ? appearanceColor('#F5C563', isLight, accentColor, isInspire) : posInkColor;
+                const denom = Math.max(income, plannedOutflow);
                 const barSegments = [
                   ...displayBreakdown.filter(item => item.amount > 0).map(item => ({
-                    percent: Math.max(income, cashflow.totalCommitments) > 0 ? (item.amount / Math.max(income, cashflow.totalCommitments)) * 100 : 0,
+                    percent: denom > 0 ? (item.amount / denom) * 100 : 0,
                     color: appearanceColor(budgetCategoryColor(item.categoryKey), isLight, accentColor, isInspire),
                   })),
-                  ...(cashflow.remainingFreeCashflow > 0 && income > 0 ? [{
-                    percent: (cashflow.remainingFreeCashflow / Math.max(income, cashflow.totalCommitments)) * 100,
+                  ...(safeToSpendSummary.goalContributions > 0 && denom > 0 ? [{
+                    percent: (safeToSpendSummary.goalContributions / denom) * 100,
+                    color: palette.brand,
+                  }] : []),
+                  ...(remainingSigned > 0 && income > 0 ? [{
+                    percent: (remainingSigned / denom) * 100,
                     color: discretionaryColor,
                   }] : []),
                 ];
@@ -1060,8 +1150,13 @@ function BudgetScreenInner({
                   <MultiBar segments={barSegments} />
                   <View style={[ui.row, { marginTop: 0, alignItems: 'stretch' }]}>
                     <View style={{ flex: 1, justifyContent: 'center' }}>
-                      <Text style={[ui.small, { fontSize: 14, fontWeight: '600' }]}>Budget</Text>
-                      <AmountText style={[ui.heading, { fontSize: 21, fontWeight: '800', marginTop: 2 }]} value={formatCurrency(cashflow.totalCommitments, currencySymbol)} />
+                      <Text style={[ui.small, { fontSize: 14, fontWeight: '600' }]}>Planned</Text>
+                      <AmountText style={[ui.heading, { fontSize: 21, fontWeight: '800', marginTop: 2 }]} value={formatCurrency(plannedOutflow, currencySymbol)} />
+                      {(safeToSpendSummary.goalContributions > 0 || safeToSpendSummary.incrementalCaps > 0) ? (
+                        <Text numberOfLines={1} style={[ui.small, { fontSize: 11.5 }]}>
+                          {`Bills ${formatCurrency(cashflow.totalCommitments, currencySymbol)}${safeToSpendSummary.goalContributions > 0 ? ` · Goals ${formatCurrency(safeToSpendSummary.goalContributions, currencySymbol)}` : ''}${safeToSpendSummary.incrementalCaps > 0 ? ` · Caps ${formatCurrency(safeToSpendSummary.incrementalCaps, currencySymbol)}` : ''}`}
+                        </Text>
+                      ) : null}
                     </View>
                     <View style={{ width: 1, backgroundColor: palette.border, marginHorizontal: 12 }} />
                     <View style={[
@@ -1073,9 +1168,9 @@ function BudgetScreenInner({
                           : { backgroundColor: isLight ? '#E6F4F0' : 'rgba(118, 220, 185, 0.12)', borderWidth: 1, borderColor: isLight ? '#A3D9C9' : 'rgba(118, 220, 185, 0.35)' }
                     ]}>
                        <Text style={[ui.small, { color: palette.text, fontSize: 14, fontWeight: '700' }]}>
-                        {cashflow.isDeficit ? 'Over budget' : 'Available'}
+                        {isCritical ? 'Over budget' : 'Safe to Spend'}
                       </Text>
-                      <AmountText style={[ui.heading, { color: discretionaryColor, fontSize: 21, fontWeight: '800', marginTop: 2 }]} value={formatCurrency(cashflow.remainingFreeCashflow, currencySymbol)} />
+                      <AmountText style={[ui.heading, { color: discretionaryColor, fontSize: 21, fontWeight: '800', marginTop: 2 }]} value={formatCurrency(remainingSigned, currencySymbol)} />
                     </View>
                   </View>
                 </>;
@@ -1348,6 +1443,19 @@ function BudgetScreenInner({
                 />
               </View>
             </Card>
+          ) : null}
+          {onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction ? (
+            <SavingsGoalsSection
+              savingsGoals={savingsGoals}
+              cashAccounts={cashAccounts}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              householdTimeZone={householdTimeZone}
+              canEdit={canEdit}
+              onUpsertSavingsGoal={onUpsertSavingsGoal}
+              onDeleteSavingsGoal={onDeleteSavingsGoal}
+              onRecordGoalTransaction={onRecordGoalTransaction}
+            />
           ) : null}
         </>
       ))}
@@ -1700,7 +1808,23 @@ function BudgetScreenInner({
       })()}
 
       <SheetModal visible={capKey !== null} onClose={() => setCapKey(null)} contentSized>
-        <View style={{ gap: 10 }}><SheetFormHeader title="Monthly cap" closeLabel="Close cap editor" onClose={() => setCapKey(null)} /><TextInput accessibilityLabel="Monthly cap amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={capAmount} onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />{capError ? <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{capError}</Text> : null}<Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || !onSaveVariableCategoryCaps) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; await onSaveVariableCategoryCaps(caps); setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save cap.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { alignItems: 'center' }]}><Text style={ui.buttonText}>{capBusy ? 'Saving?' : 'Save'}</Text></Pressable></View>
+        <View style={{ gap: 10 }}>
+          <SheetFormHeader title="Monthly cap" closeLabel="Close cap editor" onClose={() => setCapKey(null)} />
+          <TextInput accessibilityLabel="Monthly cap amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={capAmount} onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />
+          {(onSaveVariableCategoryRollovers || onSaveVariableCategoryCapSettings) ? (
+            <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 }]}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>Roll over unused cap</Text>
+                <Text style={ui.small}>Opt-in · unspent balance carries forward to future months</Text>
+              </View>
+              <Switch value={capRollover} onValueChange={setCapRollover} />
+            </View>
+          ) : null}
+          {capError ? <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{capError}</Text> : null}
+          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; const rollovers = { ...(data.variableCategoryRollovers ?? {}) }; if (amount === 0 || !capRollover) { delete rollovers[capKey]; } else { rollovers[capKey] = { enabled: true, startMonth: resolveCategoryRolloverSetting(rollovers[capKey]).startMonth ?? spendingMonth }; } if (onSaveVariableCategoryCapSettings) { await onSaveVariableCategoryCapSettings({ variableCategoryCaps: caps, variableCategoryRollovers: rollovers }); } else { if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(caps); if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(rollovers); } setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save cap.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { alignItems: 'center' }]}>
+            <Text style={ui.buttonText}>{capBusy ? 'Saving…' : 'Save'}</Text>
+          </Pressable>
+        </View>
       </SheetModal>
       <SheetModal visible={showIncomeModal} onClose={() => setShowIncomeModal(false)} contentSized>
         <View style={{ gap: 8 }}>

@@ -18,7 +18,9 @@ import { householdStorageKey, parseHouseholdContext, type HouseholdContext } fro
 // @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
 import { transactionHasBillId } from './finance/bill-identity.ts';
 // @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
-import { encodeTransactionRow, decodeTransactionRow, encodeRecurringBillRow, decodeRecurringBillRow, encodeReconciliationAnchorRow, decodeReconciliationAnchorRow, mergeFinanceRowsWithPendingWrites, rebaseFinanceCacheRows, classifyFinanceSnapshot, type FinanceSnapshotStatus, type SupabaseTransactionRow, type SupabaseRecurringBillRow, type SupabaseReconciliationAnchorRow } from './finance/storage-domain.ts';
+import { encodeTransactionRow, decodeTransactionRow, encodeRecurringBillRow, decodeRecurringBillRow, encodeReconciliationAnchorRow, decodeReconciliationAnchorRow, encodeCashAccountRow, decodeCashAccountRow, encodeSavingsGoalRow, decodeSavingsGoalRow, mergeFinanceRowsWithPendingWrites, rebaseFinanceCacheRows, classifyFinanceSnapshot, type FinanceSnapshotStatus, type SupabaseTransactionRow, type SupabaseRecurringBillRow, type SupabaseReconciliationAnchorRow, type SupabaseCashAccountRow, type SupabaseSavingsGoalRow } from './finance/storage-domain.ts';
+// @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
+import type { CashAccount, SavingsGoal } from './finance/cash-accounts.ts';
 
 declare const require: (id: string) => { getSupabaseClient: typeof getSupabaseClient };
 const secureStoreAdapter: KeyValueStore = {
@@ -366,6 +368,8 @@ export type LoadedFinanceRecords = {
   transactions: LedgerTransaction[];
   recurringBills: RecurringBill[];
   reconciliationAnchors: ReconciliationAnchor[];
+  cashAccounts?: CashAccount[];
+  savingsGoals?: SavingsGoal[];
   syncStatus: FinanceSyncStatus;
   snapshotStatus: FinanceSnapshotStatus;
   pendingWriteCount: number;
@@ -386,6 +390,12 @@ export type FinanceMutationResult<T> = {
   oldAccountBalance?: number;
   oldAccountVersion?: number;
   oldAccountId?: string | null;
+  cashAccountBalance?: number;
+  cashAccountVersion?: number;
+  toCashAccountBalance?: number;
+  toCashAccountVersion?: number;
+  goalSavedAmount?: number;
+  goalVersion?: number;
   updatedAt?: string;
   isConflict?: boolean;
 };
@@ -577,7 +587,7 @@ async function readCompleteTransactions(supabase: ReturnType<typeof supabaseClie
       await verifyHousehold();
       for (let offset = 0; ; offset += 500) {
         const fallback = await supabase.from('transactions')
-          .select('id,user_id,household_id,account_id,date,applies_to_date,amount,category,payee,memo,source,reconciled,created_at,updated_at,deleted_at,principal_amount,interest_amount,escrow_amount,fee_amount')
+          .select('id,user_id,household_id,account_id,cash_account_id,to_cash_account_id,savings_goal_id,date,applies_to_date,amount,category,payee,memo,source,reconciled,created_at,updated_at,deleted_at,principal_amount,interest_amount,escrow_amount,fee_amount')
           .eq('household_id', context.householdId).order('date', { ascending: false })
           .order('id', { ascending: false }).range(offset, offset + 499);
         if (fallback.error) throw new Error(fallback.error.message);
@@ -591,7 +601,7 @@ async function readCompleteTransactions(supabase: ReturnType<typeof supabaseClie
               typeof row.category !== 'string' || typeof row.payee !== 'string' ||
               typeof row.source !== 'string' || typeof row.reconciled !== 'boolean' ||
               typeof row.created_at !== 'string' || typeof row.updated_at !== 'string' ||
-              ![row.account_id, row.applies_to_date, row.memo, row.deleted_at].every(value => value === null || typeof value === 'string') ||
+              ![row.account_id, row.cash_account_id ?? null, row.to_cash_account_id ?? null, row.savings_goal_id ?? null, row.applies_to_date, row.memo, row.deleted_at].every(value => value === null || typeof value === 'string') ||
               ![row.principal_amount, row.interest_amount, row.escrow_amount, row.fee_amount].every(value =>
                 value === null || ((typeof value === 'string' || typeof value === 'number') && Number.isFinite(Number(value))))) {
             throw new Error('Invalid or duplicate transaction row.');
@@ -815,6 +825,8 @@ type FinanceCacheKeys = {
   transactions: string;
   bills: string;
   anchors: string;
+  cashAccounts: string;
+  savingsGoals: string;
   cacheDelta: string;
 };
 
@@ -822,6 +834,8 @@ type LocalFinanceBaseline = {
   transactions: LedgerTransaction[];
   recurringBills: RecurringBill[];
   reconciliationAnchors: ReconciliationAnchor[];
+  cashAccounts: CashAccount[];
+  savingsGoals: SavingsGoal[];
   pendingWriteCount: number;
 };
 
@@ -846,13 +860,15 @@ async function cacheDeltaKey(userId: string, context?: HouseholdContext): Promis
 }
 
 async function resolveFinanceCacheKeys(userId: string, context?: HouseholdContext): Promise<FinanceCacheKeys> {
-  const [transactions, bills, anchors, cacheDelta] = await Promise.all([
+  const [transactions, bills, anchors, cashAccounts, savingsGoals, cacheDelta] = await Promise.all([
     financeCacheKey(userId, 'txs', context),
     financeCacheKey(userId, 'bills', context),
     financeCacheKey(userId, 'anchors', context),
+    financeCacheKey(userId, 'cash-accounts', context),
+    financeCacheKey(userId, 'savings-goals', context),
     cacheDeltaKey(userId, context),
   ]);
-  return { transactions, bills, anchors, cacheDelta };
+  return { transactions, bills, anchors, cashAccounts, savingsGoals, cacheDelta };
 }
 
 async function withCacheDeltaLock<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
@@ -1135,10 +1151,36 @@ async function readLocalFinanceBaseline(
     pendingAnchors,
   ).map(r => decodeReconciliationAnchorRow(r, currency));
 
+  let parsedCashAccounts: SupabaseCashAccountRow[] = [];
+  try {
+    const rawCash = await chunkedStore.getItem(cacheKeys.cashAccounts);
+    const candidate = rawCash ? JSON.parse(rawCash) as SupabaseCashAccountRow[] : [];
+    if (!Array.isArray(candidate) || (context && candidate.some(row => row?.household_id !== context.householdId))) {
+      throw new Error('Cached cash accounts are outside the selected household.');
+    }
+    parsedCashAccounts = candidate;
+  } catch {
+    // Local cache read failed
+  }
+
+  let parsedSavingsGoals: SupabaseSavingsGoalRow[] = [];
+  try {
+    const rawGoals = await chunkedStore.getItem(cacheKeys.savingsGoals);
+    const candidate = rawGoals ? JSON.parse(rawGoals) as SupabaseSavingsGoalRow[] : [];
+    if (!Array.isArray(candidate) || (context && candidate.some(row => row?.household_id !== context.householdId))) {
+      throw new Error('Cached savings goals are outside the selected household.');
+    }
+    parsedSavingsGoals = candidate;
+  } catch {
+    // Local cache read failed
+  }
+
   return {
     transactions,
     recurringBills,
     reconciliationAnchors,
+    cashAccounts: parsedCashAccounts.map(r => decodeCashAccountRow(r, currency)),
+    savingsGoals: parsedSavingsGoals.map(r => decodeSavingsGoalRow(r, currency)),
     pendingWriteCount: pendingSummary.total,
   };
 }
@@ -1151,6 +1193,8 @@ function buildCachedLoadResult(
     transactions: baseline.transactions,
     recurringBills: baseline.recurringBills,
     reconciliationAnchors: baseline.reconciliationAnchors,
+    cashAccounts: baseline.cashAccounts,
+    savingsGoals: baseline.savingsGoals,
     syncStatus: 'cached_offline',
     snapshotStatus: classifyFinanceSnapshot('cache', baseline.pendingWriteCount > 0),
     pendingWriteCount: baseline.pendingWriteCount,
@@ -1221,18 +1265,24 @@ async function loadFinanceRecordsThreePhase(params: {
       txRows: SupabaseTransactionRow[];
       billRows: SupabaseRecurringBillRow[];
       anchorRows: SupabaseReconciliationAnchorRow[];
+      cashAccountRows: SupabaseCashAccountRow[];
+      savingsGoalRows: SupabaseSavingsGoalRow[];
     };
     try {
       const supabase = supabaseClientProvider();
-      const [txRows, billRows, anchorRows] = await Promise.all([
+      const [txRows, billRows, anchorRows, cashAccountRows, savingsGoalRows] = await Promise.all([
         readCompleteTransactions(supabase, phase1.context),
         readCompleteFinanceDomain(supabase, 'recurring_bills', phase1.context, { column: 'due_day', ascending: true }),
         readCompleteFinanceDomain(supabase, 'reconciliation_anchors', phase1.context, { column: 'as_of_date', ascending: false }),
+        readCompleteFinanceDomain(supabase, 'cash_accounts', phase1.context, { column: 'created_at', ascending: true }),
+        readCompleteFinanceDomain(supabase, 'savings_goals', phase1.context, { column: 'created_at', ascending: true }),
       ]);
       remoteData = {
         txRows,
         billRows: billRows as SupabaseRecurringBillRow[],
         anchorRows: anchorRows as SupabaseReconciliationAnchorRow[],
+        cashAccountRows: cashAccountRows as SupabaseCashAccountRow[],
+        savingsGoalRows: savingsGoalRows as SupabaseSavingsGoalRow[],
       };
     } catch (err) {
       return withFinanceLock(userId, async () => {
@@ -1260,7 +1310,7 @@ async function loadFinanceRecordsThreePhase(params: {
       }
 
       try {
-        const { txRows, billRows, anchorRows } = remoteData;
+        const { txRows, billRows, anchorRows, cashAccountRows, savingsGoalRows } = remoteData;
         // Evaluate each single-row command against complete readback. Grouped reconciliation
         // deliberately has no complete-command proof from row snapshots alone.
         const evidence = {
@@ -1287,6 +1337,8 @@ async function loadFinanceRecordsThreePhase(params: {
         }));
         const remoteBills = remoteBillRows.map(r => decodeRecurringBillRow(r, currency));
         const remoteAnchors = remoteAnchorRows.map(r => decodeReconciliationAnchorRow(r, currency));
+        const remoteCashAccounts = cashAccountRows.map(r => decodeCashAccountRow(r, currency));
+        const remoteSavingsGoals = savingsGoalRows.map(r => decodeSavingsGoalRow(r, currency));
         const snapshotDeltaStamps = await readCacheDeltaStamps(userId, phase1.context, phase1.cacheKeys.cacheDelta);
 
         // Keep durable unsynced local intents; authoritative remote rows only replace
@@ -1296,6 +1348,8 @@ async function loadFinanceRecordsThreePhase(params: {
             chunkedStore.setItem(phase1.cacheKeys.transactions, JSON.stringify(remoteTxRows)),
             chunkedStore.setItem(phase1.cacheKeys.bills, JSON.stringify(remoteBillRows)),
             chunkedStore.setItem(phase1.cacheKeys.anchors, JSON.stringify(remoteAnchorRows)),
+            chunkedStore.setItem(phase1.cacheKeys.cashAccounts, JSON.stringify(cashAccountRows)),
+            chunkedStore.setItem(phase1.cacheKeys.savingsGoals, JSON.stringify(savingsGoalRows)),
           ]);
           await clearCacheDeltaEntries(userId, phase1.context, snapshotDeltaStamps, phase1.cacheKeys.cacheDelta);
         });
@@ -1308,6 +1362,8 @@ async function loadFinanceRecordsThreePhase(params: {
             transactions: remoteTxs,
             recurringBills: remoteBills,
             reconciliationAnchors: remoteAnchors,
+            cashAccounts: remoteCashAccounts,
+            savingsGoals: remoteSavingsGoals,
             syncStatus: pendingWriteCount > 0 ? ('cached_offline' as const) : ('synced' as const),
             snapshotStatus,
             pendingWriteCount,
@@ -1340,8 +1396,11 @@ async function persistTransactionUnlocked(params: {
   transaction: LedgerTransaction;
   allTransactions: LedgerTransaction[];
   expectedVersion?: number;
+  expectedCashVersion?: number;
+  expectedToCashVersion?: number;
+  expectedGoalVersion?: number;
 }): Promise<FinanceMutationResult<LedgerTransaction>> {
-  const { session, userId, transaction, allTransactions, expectedVersion } = params;
+  const { session, userId, transaction, allTransactions, expectedVersion, expectedCashVersion, expectedToCashVersion, expectedGoalVersion } = params;
   if (!session && isLocalAcceptanceFinanceOwner(userId)) {
     bumpMutationGeneration(userId);
     await clearLocalAcceptancePendingForRow(userId, 'transactions', transaction.id);
@@ -1356,8 +1415,18 @@ async function persistTransactionUnlocked(params: {
   if (context) await rememberFinanceContext(context);
   const commandId = newCommandId('transaction:create', transaction.id);
   const row = encodeTransactionRow(transaction, userId, context?.householdId ?? null);
-  await savePendingCommand(userId, { commandId, kind: 'transaction_create', expectedVersions: { account: expectedVersion ?? null },
-    payload: { rpc_name: 'debtfree_record_household_transaction_atomic', p_household_id: context?.householdId, p_expected_membership_version: context?.membershipVersion, p_tx: row, p_idempotency_key: transaction.id, p_expected_version: expectedVersion ?? null },
+  await savePendingCommand(userId, { commandId, kind: 'transaction_create', expectedVersions: { account: expectedVersion ?? null, cash: expectedCashVersion ?? null, toCash: expectedToCashVersion ?? null, goal: expectedGoalVersion ?? null },
+    payload: {
+      rpc_name: 'debtfree_record_household_transaction_atomic',
+      p_household_id: context?.householdId,
+      p_expected_membership_version: context?.membershipVersion,
+      p_tx: row,
+      p_idempotency_key: transaction.id,
+      p_expected_version: expectedVersion ?? null,
+      ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+      ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+      ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}),
+    },
     members: [{ domain: 'transactions', rowId: transaction.id, desired: row }], state: 'pending',
     dispatchState: session?.user?.id === userId ? 'dispatched' : 'not_dispatched' }, context);
   bumpMutationGeneration(userId, context);
@@ -1382,6 +1451,9 @@ async function persistTransactionUnlocked(params: {
           p_tx: row,
           p_idempotency_key: transaction.id,
           p_expected_version: expectedVersion ?? null,
+          ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+          ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+          ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}),
         });
         if (!rpcError) {
           const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
@@ -1399,6 +1471,18 @@ async function persistTransactionUnlocked(params: {
           const accountBalance = typeof rawBalance === 'number' ? rawBalance : typeof rawBalance === 'string' ? Number(rawBalance) : undefined;
           const rawVersion = receipt.new_version;
           const accountVersion = typeof rawVersion === 'number' ? rawVersion : typeof rawVersion === 'string' ? Number(rawVersion) : undefined;
+          const rawCashBal = receipt.new_cash_balance;
+          const cashAccountBalance = typeof rawCashBal === 'number' ? rawCashBal : typeof rawCashBal === 'string' ? Number(rawCashBal) : undefined;
+          const rawCashVer = receipt.new_cash_version;
+          const cashAccountVersion = typeof rawCashVer === 'number' ? rawCashVer : typeof rawCashVer === 'string' ? Number(rawCashVer) : undefined;
+          const rawToCashBal = receipt.new_to_cash_balance;
+          const toCashAccountBalance = typeof rawToCashBal === 'number' ? rawToCashBal : typeof rawToCashBal === 'string' ? Number(rawToCashBal) : undefined;
+          const rawToCashVer = receipt.new_to_cash_version;
+          const toCashAccountVersion = typeof rawToCashVer === 'number' ? rawToCashVer : typeof rawToCashVer === 'string' ? Number(rawToCashVer) : undefined;
+          const rawGoalSaved = receipt.new_goal_saved_amount;
+          const goalSavedAmount = typeof rawGoalSaved === 'number' ? rawGoalSaved : typeof rawGoalSaved === 'string' ? Number(rawGoalSaved) : undefined;
+          const rawGoalVer = receipt.new_goal_version;
+          const goalVersion = typeof rawGoalVer === 'number' ? rawGoalVer : typeof rawGoalVer === 'string' ? Number(rawGoalVer) : undefined;
           const rawUpdatedAt = typeof receipt.updated_at === 'string' ? receipt.updated_at : undefined;
 
           const confirmedTx: LedgerTransaction = {
@@ -1422,6 +1506,12 @@ async function persistTransactionUnlocked(params: {
             outcome: 'confirmed',
             accountBalance: Number.isFinite(accountBalance) ? accountBalance : undefined,
             accountVersion: Number.isSafeInteger(accountVersion) ? accountVersion : undefined,
+            cashAccountBalance: Number.isFinite(cashAccountBalance) ? cashAccountBalance : undefined,
+            cashAccountVersion: Number.isSafeInteger(cashAccountVersion) ? cashAccountVersion : undefined,
+            toCashAccountBalance: Number.isFinite(toCashAccountBalance) ? toCashAccountBalance : undefined,
+            toCashAccountVersion: Number.isSafeInteger(toCashAccountVersion) ? toCashAccountVersion : undefined,
+            goalSavedAmount: Number.isFinite(goalSavedAmount) ? goalSavedAmount : undefined,
+            goalVersion: Number.isSafeInteger(goalVersion) ? goalVersion : undefined,
             updatedAt: rawUpdatedAt,
           };
         }
@@ -1481,6 +1571,9 @@ async function updateTransactionUnlocked(params: {
   expectedVersion?: number;
   expectedOldAccountVersion?: number;
   expectedTxVersion?: string;
+  expectedCashVersion?: number;
+  expectedToCashVersion?: number;
+  expectedGoalVersion?: number;
 }): Promise<FinanceMutationResult<LedgerTransaction>> {
   const {
     session,
@@ -1490,6 +1583,9 @@ async function updateTransactionUnlocked(params: {
     expectedVersion,
     expectedOldAccountVersion,
     expectedTxVersion,
+    expectedCashVersion,
+    expectedToCashVersion,
+    expectedGoalVersion,
   } = params;
   if (!session && isLocalAcceptanceFinanceOwner(userId)) {
     bumpMutationGeneration(userId);
@@ -1508,9 +1604,12 @@ async function updateTransactionUnlocked(params: {
   const payload = { rpc_name: 'debtfree_update_household_transaction_atomic', p_household_id: context?.householdId,
     p_expected_membership_version: context?.membershipVersion, p_tx: row, p_idempotency_key: transaction.id,
     p_expected_version: expectedVersion ?? null, p_expected_old_account_version: expectedOldAccountVersion ?? null,
-    p_expected_tx_version: expectedTxVersion ?? null };
+    p_expected_tx_version: expectedTxVersion ?? null,
+    ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+    ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+    ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}) };
   await savePendingCommand(userId, { commandId, kind: 'transaction_update',
-    expectedVersions: { account: expectedVersion ?? null, oldAccount: expectedOldAccountVersion ?? null, transaction: expectedTxVersion ?? null },
+    expectedVersions: { account: expectedVersion ?? null, oldAccount: expectedOldAccountVersion ?? null, transaction: expectedTxVersion ?? null, cash: expectedCashVersion ?? null, toCash: expectedToCashVersion ?? null, goal: expectedGoalVersion ?? null },
     payload, members: [{ domain: 'transactions', rowId: transaction.id, desired: row }], state: 'pending',
     dispatchState: session?.user?.id === userId ? 'dispatched' : 'not_dispatched' }, context);
   bumpMutationGeneration(userId, context);
@@ -1535,6 +1634,9 @@ async function updateTransactionUnlocked(params: {
         p_expected_version: expectedVersion ?? null,
         p_expected_old_account_version: expectedOldAccountVersion ?? null,
         p_expected_tx_version: expectedTxVersion ?? null,
+        ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+        ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+        ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}),
       });
 
       if (!rpcError) {
@@ -1562,6 +1664,18 @@ async function updateTransactionUnlocked(params: {
         const rawOldVersion = receipt.old_version;
         const oldAccountVersion = typeof rawOldVersion === 'number' ? rawOldVersion : typeof rawOldVersion === 'string' ? Number(rawOldVersion) : undefined;
         const oldAccountId = receipt.old_account_id as string | null | undefined;
+        const rawCashBal = receipt.new_cash_balance;
+        const cashAccountBalance = typeof rawCashBal === 'number' ? rawCashBal : typeof rawCashBal === 'string' ? Number(rawCashBal) : undefined;
+        const rawCashVer = receipt.new_cash_version;
+        const cashAccountVersion = typeof rawCashVer === 'number' ? rawCashVer : typeof rawCashVer === 'string' ? Number(rawCashVer) : undefined;
+        const rawToCashBal = receipt.new_to_cash_balance;
+        const toCashAccountBalance = typeof rawToCashBal === 'number' ? rawToCashBal : typeof rawToCashBal === 'string' ? Number(rawToCashBal) : undefined;
+        const rawToCashVer = receipt.new_to_cash_version;
+        const toCashAccountVersion = typeof rawToCashVer === 'number' ? rawToCashVer : typeof rawToCashVer === 'string' ? Number(rawToCashVer) : undefined;
+        const rawGoalSaved = receipt.new_goal_saved_amount;
+        const goalSavedAmount = typeof rawGoalSaved === 'number' ? rawGoalSaved : typeof rawGoalSaved === 'string' ? Number(rawGoalSaved) : undefined;
+        const rawGoalVer = receipt.new_goal_version;
+        const goalVersion = typeof rawGoalVer === 'number' ? rawGoalVer : typeof rawGoalVer === 'string' ? Number(rawGoalVer) : undefined;
         const rawUpdatedAt = typeof receipt.updated_at === 'string' ? receipt.updated_at : undefined;
 
         const confirmedTx: LedgerTransaction = {
@@ -1585,6 +1699,12 @@ async function updateTransactionUnlocked(params: {
           oldAccountBalance: Number.isFinite(oldAccountBalance) ? oldAccountBalance : undefined,
           oldAccountVersion: Number.isSafeInteger(oldAccountVersion) ? oldAccountVersion : undefined,
           oldAccountId,
+          cashAccountBalance: Number.isFinite(cashAccountBalance) ? cashAccountBalance : undefined,
+          cashAccountVersion: Number.isSafeInteger(cashAccountVersion) ? cashAccountVersion : undefined,
+          toCashAccountBalance: Number.isFinite(toCashAccountBalance) ? toCashAccountBalance : undefined,
+          toCashAccountVersion: Number.isSafeInteger(toCashAccountVersion) ? toCashAccountVersion : undefined,
+          goalSavedAmount: Number.isFinite(goalSavedAmount) ? goalSavedAmount : undefined,
+          goalVersion: Number.isSafeInteger(goalVersion) ? goalVersion : undefined,
           updatedAt: rawUpdatedAt,
         };
       }
@@ -1632,8 +1752,11 @@ async function deleteTransactionUnlocked(params: {
   allTransactions: LedgerTransaction[];
   expectedVersion?: number;
   expectedTxVersion?: string;
+  expectedCashVersion?: number;
+  expectedToCashVersion?: number;
+  expectedGoalVersion?: number;
 }): Promise<FinanceMutationResult<string>> {
-  const { session, userId, transactionId, allTransactions, expectedVersion, expectedTxVersion } = params;
+  const { session, userId, transactionId, allTransactions, expectedVersion, expectedTxVersion, expectedCashVersion, expectedToCashVersion, expectedGoalVersion } = params;
   if (!session && isLocalAcceptanceFinanceOwner(userId)) {
     bumpMutationGeneration(userId);
     const targetTx = allTransactions.find(t => t.id === transactionId);
@@ -1657,9 +1780,12 @@ async function deleteTransactionUnlocked(params: {
   );
   const deletePayload = { rpc_name: 'debtfree_delete_household_transaction_atomic', p_household_id: context?.householdId,
     p_expected_membership_version: context?.membershipVersion, p_tx_id: transactionId, p_idempotency_key: transactionId,
-    p_expected_version: expectedVersion ?? null, p_expected_tx_version: expectedTxVersion ?? null };
+    p_expected_version: expectedVersion ?? null, p_expected_tx_version: expectedTxVersion ?? null,
+    ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+    ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+    ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}) };
   await savePendingCommand(userId, { commandId, kind: 'transaction_delete',
-    expectedVersions: { account: expectedVersion ?? null, transaction: expectedTxVersion ?? null }, payload: deletePayload,
+    expectedVersions: { account: expectedVersion ?? null, transaction: expectedTxVersion ?? null, cash: expectedCashVersion ?? null, toCash: expectedToCashVersion ?? null, goal: expectedGoalVersion ?? null }, payload: deletePayload,
     members: [{ domain: 'transactions', rowId: transactionId, desired: desiredDeletedRow }], state: 'pending',
     dispatchState: session?.user?.id === userId ? 'dispatched' : 'not_dispatched' }, context);
   bumpMutationGeneration(userId, context);
@@ -1680,6 +1806,9 @@ async function deleteTransactionUnlocked(params: {
         p_idempotency_key: transactionId,
         p_expected_version: expectedVersion ?? null,
         p_expected_tx_version: expectedTxVersion ?? null,
+        ...(expectedCashVersion !== undefined ? { p_expected_cash_version: expectedCashVersion } : {}),
+        ...(expectedToCashVersion !== undefined ? { p_expected_to_cash_version: expectedToCashVersion } : {}),
+        ...(expectedGoalVersion !== undefined ? { p_expected_goal_version: expectedGoalVersion } : {}),
       });
 
       if (!rpcError) {
@@ -1699,6 +1828,18 @@ async function deleteTransactionUnlocked(params: {
         const accountBalance = typeof rawBalance === 'number' ? rawBalance : typeof rawBalance === 'string' ? Number(rawBalance) : undefined;
         const rawVersion = receipt.new_version;
         const accountVersion = typeof rawVersion === 'number' ? rawVersion : typeof rawVersion === 'string' ? Number(rawVersion) : undefined;
+        const rawCashBal = receipt.new_cash_balance;
+        const cashAccountBalance = typeof rawCashBal === 'number' ? rawCashBal : typeof rawCashBal === 'string' ? Number(rawCashBal) : undefined;
+        const rawCashVer = receipt.new_cash_version;
+        const cashAccountVersion = typeof rawCashVer === 'number' ? rawCashVer : typeof rawCashVer === 'string' ? Number(rawCashVer) : undefined;
+        const rawToCashBal = receipt.new_to_cash_balance;
+        const toCashAccountBalance = typeof rawToCashBal === 'number' ? rawToCashBal : typeof rawToCashBal === 'string' ? Number(rawToCashBal) : undefined;
+        const rawToCashVer = receipt.new_to_cash_version;
+        const toCashAccountVersion = typeof rawToCashVer === 'number' ? rawToCashVer : typeof rawToCashVer === 'string' ? Number(rawToCashVer) : undefined;
+        const rawGoalSaved = receipt.new_goal_saved_amount;
+        const goalSavedAmount = typeof rawGoalSaved === 'number' ? rawGoalSaved : typeof rawGoalSaved === 'string' ? Number(rawGoalSaved) : undefined;
+        const rawGoalVer = receipt.new_goal_version;
+        const goalVersion = typeof rawGoalVer === 'number' ? rawGoalVer : typeof rawGoalVer === 'string' ? Number(rawGoalVer) : undefined;
 
         const rawUpdatedAt = typeof receipt.updated_at === 'string' ? receipt.updated_at : undefined;
         const confirmedRow = receipt.row as SupabaseTransactionRow;
@@ -1717,6 +1858,12 @@ async function deleteTransactionUnlocked(params: {
           outcome: 'confirmed',
           accountBalance: Number.isFinite(accountBalance) ? accountBalance : undefined,
           accountVersion: Number.isSafeInteger(accountVersion) ? accountVersion : undefined,
+          cashAccountBalance: Number.isFinite(cashAccountBalance) ? cashAccountBalance : undefined,
+          cashAccountVersion: Number.isSafeInteger(cashAccountVersion) ? cashAccountVersion : undefined,
+          toCashAccountBalance: Number.isFinite(toCashAccountBalance) ? toCashAccountBalance : undefined,
+          toCashAccountVersion: Number.isSafeInteger(toCashAccountVersion) ? toCashAccountVersion : undefined,
+          goalSavedAmount: Number.isFinite(goalSavedAmount) ? goalSavedAmount : undefined,
+          goalVersion: Number.isSafeInteger(goalVersion) ? goalVersion : undefined,
           updatedAt: rawUpdatedAt,
         };
       }
@@ -2267,7 +2414,7 @@ async function clearHouseholdFinanceStorageUnlocked(context: HouseholdContext): 
   await flushFinanceCacheWrites(c.userId, c);
   const versions = await indexedJournalVersions(c.userId, c.householdId);
   const removals = [
-    ...['txs', 'bills', 'anchors', 'cache-delta'].map(domain => chunkedStore.removeItem(contextCacheKey(c, domain))),
+    ...['txs', 'bills', 'anchors', 'cash-accounts', 'savings-goals', 'cache-delta'].map(domain => chunkedStore.removeItem(contextCacheKey(c, domain))),
     ...versions.map(membershipVersion => chunkedStore.removeItem(pendingJournalV2Key({ ...c, membershipVersion }))),
     chunkedStore.removeItem(householdStorageKey(c.userId, c.householdId, 'pending-journal-v2-index')),
   ];
@@ -2284,7 +2431,7 @@ async function clearUserFinanceStorageForAccountDeletionUnlocked(userId: string)
   const households = await indexedFinanceHouseholds(userId);
   const scopedKeys: string[] = [];
   for (const householdId of households) {
-    scopedKeys.push(...['txs', 'bills', 'anchors', 'cache-delta'].map(domain => contextCacheKey({ userId, householdId, role: 'viewer', membershipVersion: '1' }, domain)));
+    scopedKeys.push(...['txs', 'bills', 'anchors', 'cash-accounts', 'savings-goals', 'cache-delta'].map(domain => contextCacheKey({ userId, householdId, role: 'viewer', membershipVersion: '1' }, domain)));
     for (const version of await indexedJournalVersions(userId, householdId)) {
       scopedKeys.push(pendingJournalV2Key({ userId, householdId, role: 'viewer', membershipVersion: version }));
     }
@@ -2598,4 +2745,283 @@ export function clearHouseholdFinanceStorage(context: HouseholdContext): Promise
 export function clearUserFinanceStorageForAccountDeletion(userId: string): ReturnType<typeof clearUserFinanceStorageForAccountDeletionUnlocked> {
   invalidateAllCacheScopesForUser(userId);
   return withFinanceLock(userId, () => clearUserFinanceStorageForAccountDeletionUnlocked(userId));
+}
+
+async function persistCashAccountUnlocked(params: {
+  session: Session | null;
+  userId: string;
+  householdContext?: HouseholdContext;
+  account: CashAccount;
+  expectedVersion?: number | null;
+  currency: string;
+  allCashAccounts: CashAccount[];
+}): Promise<FinanceMutationResult<CashAccount>> {
+  const { session, userId, account, expectedVersion, currency, allCashAccounts } = params;
+  if (!session && isLocalAcceptanceFinanceOwner(userId)) {
+    const localAccount: CashAccount = { ...account, serverVersion: (expectedVersion ?? 0) + 1, updatedAt: new Date().toISOString() };
+    const nextRows = allCashAccounts.some(a => a.id === account.id)
+      ? allCashAccounts.map(a => a.id === account.id ? localAccount : a)
+      : [...allCashAccounts, localAccount];
+    await chunkedStore.setItem(await financeCacheKey(userId, 'cash-accounts'), JSON.stringify(nextRows.map(a => encodeCashAccountRow(a, userId, 'local', currency))));
+    return { data: localAccount, syncStatus: 'synced', outcome: 'confirmed', cashAccountBalance: localAccount.balance, cashAccountVersion: localAccount.serverVersion, updatedAt: localAccount.updatedAt };
+  }
+  const context = verifiedFinanceContext(userId, session, params.householdContext);
+  if (!session?.user || session.user.id !== userId || !context) {
+    throw new Error('Sign in with an active household to save cash or asset accounts.');
+  }
+  const supabase = supabaseClientProvider();
+  const payload = encodeCashAccountRow(account, userId, context.householdId, currency);
+  const { data, error: rpcError } = await supabase.rpc('debtfree_upsert_household_cash_account_atomic', {
+    p_household_id: context.householdId,
+    p_expected_membership_version: context.membershipVersion,
+    p_account: payload,
+    p_expected_version: expectedVersion ?? null,
+  });
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+  const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!isHouseholdReceipt(receipt, context) || !isHouseholdRow(receipt.row, context, account.id)) {
+    throw new Error('Cash account save could not be confirmed for this household.');
+  }
+  const confirmedRow = receipt.row as SupabaseCashAccountRow;
+  const confirmed = decodeCashAccountRow(confirmedRow, currency);
+  const nextRows = allCashAccounts.some(a => a.id === confirmed.id)
+    ? allCashAccounts.map(a => a.id === confirmed.id ? confirmed : a)
+    : [...allCashAccounts, confirmed];
+  await chunkedStore.setItem(
+    await financeCacheKey(userId, 'cash-accounts', context),
+    JSON.stringify(nextRows.map(a => encodeCashAccountRow(a, userId, context.householdId, currency))),
+  ).catch(() => {});
+  return {
+    data: confirmed,
+    syncStatus: 'synced',
+    outcome: 'confirmed',
+    cashAccountBalance: confirmed.balance,
+    cashAccountVersion: confirmed.serverVersion,
+    updatedAt: confirmed.updatedAt,
+  };
+}
+
+async function deleteCashAccountUnlocked(params: {
+  session: Session | null;
+  userId: string;
+  householdContext?: HouseholdContext;
+  accountId: string;
+  expectedVersion: number;
+  currency: string;
+  allCashAccounts: CashAccount[];
+}): Promise<FinanceMutationResult<string>> {
+  const { session, userId, accountId, expectedVersion, currency, allCashAccounts } = params;
+  if (!session && isLocalAcceptanceFinanceOwner(userId)) {
+    const nextRows = allCashAccounts.filter(a => a.id !== accountId);
+    await chunkedStore.setItem(await financeCacheKey(userId, 'cash-accounts'), JSON.stringify(nextRows.map(a => encodeCashAccountRow(a, userId, 'local', currency))));
+    return { data: accountId, syncStatus: 'synced', outcome: 'confirmed' };
+  }
+  const context = verifiedFinanceContext(userId, session, params.householdContext);
+  if (!session?.user || session.user.id !== userId || !context) {
+    throw new Error('Sign in with an active household to delete cash or asset accounts.');
+  }
+  const supabase = supabaseClientProvider();
+  const { data, error: rpcError } = await supabase.rpc('debtfree_delete_household_cash_account_atomic', {
+    p_household_id: context.householdId,
+    p_expected_membership_version: context.membershipVersion,
+    p_account_id: accountId,
+    p_expected_version: expectedVersion,
+  });
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+  const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!isHouseholdReceipt(receipt, context)) {
+    throw new Error('Cash account deletion could not be confirmed for this household.');
+  }
+  const nextRows = allCashAccounts.filter(a => a.id !== accountId);
+  await chunkedStore.setItem(
+    await financeCacheKey(userId, 'cash-accounts', context),
+    JSON.stringify(nextRows.map(a => encodeCashAccountRow(a, userId, context.householdId, currency))),
+  ).catch(() => {});
+  return { data: accountId, syncStatus: 'synced', outcome: 'confirmed' };
+}
+
+async function reconcileCashAccountAtomicUnlocked(params: {
+  session: Session | null;
+  userId: string;
+  householdContext?: HouseholdContext;
+  accountId: string;
+  verifiedBalance: number;
+  asOfDate: DateOnly;
+  expectedVersion: number;
+  adjustmentId?: string;
+  note?: string;
+  currency: string;
+  allCashAccounts: CashAccount[];
+  allTransactions: LedgerTransaction[];
+}): Promise<{ account: CashAccount; transaction: LedgerTransaction | null }> {
+  const { session, userId, accountId, verifiedBalance, asOfDate, expectedVersion, adjustmentId, note, currency, allCashAccounts, allTransactions } = params;
+  const context = verifiedFinanceContext(userId, session, params.householdContext);
+  if (!session?.user || session.user.id !== userId || !context) {
+    throw new Error('Sign in with an active household to reconcile cash accounts.');
+  }
+  const supabase = supabaseClientProvider();
+  const { data, error: rpcError } = await supabase.rpc('debtfree_reconcile_household_cash_account_atomic', {
+    p_household_id: context.householdId,
+    p_expected_membership_version: context.membershipVersion,
+    p_reconciliation: {
+      account_id: accountId,
+      verified_balance: verifiedBalance,
+      as_of_date: asOfDate,
+      expected_version: String(expectedVersion),
+      ...(adjustmentId ? { adjustment_id: adjustmentId } : {}),
+      ...(note ? { note } : {}),
+    },
+    ...(adjustmentId ? { p_idempotency_key: adjustmentId } : {}),
+  });
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+  const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!isHouseholdReceipt(receipt, context) || !isHouseholdRow(receipt.accountRow, context, accountId)) {
+    throw new Error('Cash account reconciliation could not be confirmed for this household.');
+  }
+  const confirmedAccount = decodeCashAccountRow(receipt.accountRow as SupabaseCashAccountRow, currency);
+  const txRow = receipt.transactionRow as SupabaseTransactionRow | null | undefined;
+  const confirmedTx = txRow && isHouseholdRow(txRow, context, txRow.id) ? decodeTransactionRow(txRow, currency) : null;
+
+  const nextAccounts = allCashAccounts.map(a => a.id === confirmedAccount.id ? confirmedAccount : a);
+  await chunkedStore.setItem(
+    await financeCacheKey(userId, 'cash-accounts', context),
+    JSON.stringify(nextAccounts.map(a => encodeCashAccountRow(a, userId, context.householdId, currency))),
+  ).catch(() => {});
+  if (confirmedTx && txRow) {
+    await mergeRowsIntoCache(
+      await financeCacheKey(userId, 'txs', context),
+      allTransactions.map(t => encodeTransactionRow(t, userId, context.householdId)),
+      [txRow],
+      [],
+      false,
+    );
+  }
+  return { account: confirmedAccount, transaction: confirmedTx };
+}
+
+async function persistSavingsGoalUnlocked(params: {
+  session: Session | null;
+  userId: string;
+  householdContext?: HouseholdContext;
+  goal: SavingsGoal;
+  expectedVersion?: number | null;
+  currency: string;
+  allSavingsGoals: SavingsGoal[];
+}): Promise<FinanceMutationResult<SavingsGoal>> {
+  const { session, userId, goal, expectedVersion, currency, allSavingsGoals } = params;
+  if (!session && isLocalAcceptanceFinanceOwner(userId)) {
+    const localGoal: SavingsGoal = { ...goal, serverVersion: (expectedVersion ?? 0) + 1, updatedAt: new Date().toISOString() };
+    const nextRows = allSavingsGoals.some(g => g.id === goal.id)
+      ? allSavingsGoals.map(g => g.id === goal.id ? localGoal : g)
+      : [...allSavingsGoals, localGoal];
+    await chunkedStore.setItem(await financeCacheKey(userId, 'savings-goals'), JSON.stringify(nextRows.map(g => encodeSavingsGoalRow(g, userId, 'local', currency))));
+    return { data: localGoal, syncStatus: 'synced', outcome: 'confirmed', goalSavedAmount: localGoal.savedAmount, goalVersion: localGoal.serverVersion, updatedAt: localGoal.updatedAt };
+  }
+  const context = verifiedFinanceContext(userId, session, params.householdContext);
+  if (!session?.user || session.user.id !== userId || !context) {
+    throw new Error('Sign in with an active household to save savings goals.');
+  }
+  const supabase = supabaseClientProvider();
+  const payload = encodeSavingsGoalRow(goal, userId, context.householdId, currency);
+  const { data, error: rpcError } = await supabase.rpc('debtfree_upsert_household_savings_goal_atomic', {
+    p_household_id: context.householdId,
+    p_expected_membership_version: context.membershipVersion,
+    p_goal: payload,
+    p_expected_version: expectedVersion ?? null,
+  });
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+  const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!isHouseholdReceipt(receipt, context) || !isHouseholdRow(receipt.row, context, goal.id)) {
+    throw new Error('Savings goal save could not be confirmed for this household.');
+  }
+  const confirmed = decodeSavingsGoalRow(receipt.row as SupabaseSavingsGoalRow, currency);
+  const nextRows = allSavingsGoals.some(g => g.id === confirmed.id)
+    ? allSavingsGoals.map(g => g.id === confirmed.id ? confirmed : g)
+    : [...allSavingsGoals, confirmed];
+  await chunkedStore.setItem(
+    await financeCacheKey(userId, 'savings-goals', context),
+    JSON.stringify(nextRows.map(g => encodeSavingsGoalRow(g, userId, context.householdId, currency))),
+  ).catch(() => {});
+  return {
+    data: confirmed,
+    syncStatus: 'synced',
+    outcome: 'confirmed',
+    goalSavedAmount: confirmed.savedAmount,
+    goalVersion: confirmed.serverVersion,
+    updatedAt: confirmed.updatedAt,
+  };
+}
+
+async function deleteSavingsGoalUnlocked(params: {
+  session: Session | null;
+  userId: string;
+  householdContext?: HouseholdContext;
+  goalId: string;
+  expectedVersion: number;
+  currency: string;
+  allSavingsGoals: SavingsGoal[];
+}): Promise<FinanceMutationResult<string>> {
+  const { session, userId, goalId, expectedVersion, currency, allSavingsGoals } = params;
+  if (!session && isLocalAcceptanceFinanceOwner(userId)) {
+    const nextRows = allSavingsGoals.filter(g => g.id !== goalId);
+    await chunkedStore.setItem(await financeCacheKey(userId, 'savings-goals'), JSON.stringify(nextRows.map(g => encodeSavingsGoalRow(g, userId, 'local', currency))));
+    return { data: goalId, syncStatus: 'synced', outcome: 'confirmed' };
+  }
+  const context = verifiedFinanceContext(userId, session, params.householdContext);
+  if (!session?.user || session.user.id !== userId || !context) {
+    throw new Error('Sign in with an active household to delete savings goals.');
+  }
+  const supabase = supabaseClientProvider();
+  const { data, error: rpcError } = await supabase.rpc('debtfree_delete_household_savings_goal_atomic', {
+    p_household_id: context.householdId,
+    p_expected_membership_version: context.membershipVersion,
+    p_goal_id: goalId,
+    p_expected_version: expectedVersion,
+  });
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+  const receipt = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!isHouseholdReceipt(receipt, context)) {
+    throw new Error('Savings goal deletion could not be confirmed for this household.');
+  }
+  const nextRows = allSavingsGoals.filter(g => g.id !== goalId);
+  await chunkedStore.setItem(
+    await financeCacheKey(userId, 'savings-goals', context),
+    JSON.stringify(nextRows.map(g => encodeSavingsGoalRow(g, userId, context.householdId, currency))),
+  ).catch(() => {});
+  return { data: goalId, syncStatus: 'synced', outcome: 'confirmed' };
+}
+
+export function persistCashAccount(params: Parameters<typeof persistCashAccountUnlocked>[0]): ReturnType<typeof persistCashAccountUnlocked> {
+  invalidateInFlightLoads(params.userId, params.householdContext);
+  return withFinanceLock(params.userId, () => persistCashAccountUnlocked(params), params.householdContext);
+}
+
+export function deleteCashAccount(params: Parameters<typeof deleteCashAccountUnlocked>[0]): ReturnType<typeof deleteCashAccountUnlocked> {
+  invalidateInFlightLoads(params.userId, params.householdContext);
+  return withFinanceLock(params.userId, () => deleteCashAccountUnlocked(params), params.householdContext);
+}
+
+export function reconcileCashAccountAtomic(params: Parameters<typeof reconcileCashAccountAtomicUnlocked>[0]): ReturnType<typeof reconcileCashAccountAtomicUnlocked> {
+  invalidateInFlightLoads(params.userId, params.householdContext);
+  return withFinanceLock(params.userId, () => reconcileCashAccountAtomicUnlocked(params), params.householdContext);
+}
+
+export function persistSavingsGoal(params: Parameters<typeof persistSavingsGoalUnlocked>[0]): ReturnType<typeof persistSavingsGoalUnlocked> {
+  invalidateInFlightLoads(params.userId, params.householdContext);
+  return withFinanceLock(params.userId, () => persistSavingsGoalUnlocked(params), params.householdContext);
+}
+
+export function deleteSavingsGoal(params: Parameters<typeof deleteSavingsGoalUnlocked>[0]): ReturnType<typeof deleteSavingsGoalUnlocked> {
+  invalidateInFlightLoads(params.userId, params.householdContext);
+  return withFinanceLock(params.userId, () => deleteSavingsGoalUnlocked(params), params.householdContext);
 }

@@ -1,9 +1,9 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from 'react';
 
 export type RefreshFeedback = { kind: 'success' | 'warning' | 'error'; message: string } | null;
-export type AccountsCategoryFilter = 'All' | 'Credit Cards' | 'Personal Loans' | 'Auto' | 'Home' | 'Paid Off';
+export type AccountsCategoryFilter = 'All' | 'Cash & Assets' | 'Credit Cards' | 'Personal Loans' | 'Auto' | 'Home' | 'Paid Off';
 export type TransactionsDateFilter = { scope: 'month' | 'year' | 'lifetime'; value: string };
-export type HistoryTransactionTypeFilter = 'payments' | 'bills' | 'purchases' | 'interest_fees' | 'refunds_adjustments';
+export type HistoryTransactionTypeFilter = 'payments' | 'bills' | 'purchases' | 'transfers' | 'interest_fees' | 'refunds_adjustments';
 export type HistorySortOption = 'newest' | 'oldest' | 'highest_amount' | 'lowest_amount';
 export type TabUiPreferences = {
   accountsCategory: AccountsCategoryFilter;
