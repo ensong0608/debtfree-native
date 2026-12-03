@@ -1441,7 +1441,15 @@ function BudgetScreenInner({
       onAdd={canEdit && budgetSection === 'Expense' && !showAddBillModal ? openNewBillModal : undefined}
       addLabel="Add recurring expense"
       renderSegment={segment => (segment === 'Forecast' ? (
-        <ForecastTimeline forecast={forecast} currencySymbol={currencySymbol} onChangeHorizon={setForecastHorizon} />
+        <ForecastTimeline
+          forecast={forecast}
+          currencySymbol={currencySymbol}
+          onChangeHorizon={setForecastHorizon}
+          onOpenBudgetMonth={month => {
+            setSpendingMonth(month);
+            setBudgetSection('Budget');
+          }}
+        />
       ) : segment === 'Expense' ? renderExpenseSegment() : (
         <>
           {statusNotices}
