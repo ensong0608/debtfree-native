@@ -91,7 +91,7 @@ const BUDGET_CATEGORY_COLORS: Readonly<Record<string, string>> = {
 };
 const budgetCategoryKey = (key: string) => {
   const norm = (key.startsWith('custom:') ? key.slice(7) : key).trim().toLowerCase();
-  if (norm === 'debt' || norm === 'debt_payments' || norm === 'debt plan' || norm === 'card payments' || norm.startsWith('debt')) return 'debt';
+  if (norm === 'debt' || norm === 'debt_payments' || norm === 'debt plan' || norm === 'card payments' || norm === 'cards' || norm.startsWith('debt')) return 'debt';
   if (norm === 'housing' || norm === 'rent' || norm === 'mortgage' || norm.startsWith('housing')) return 'housing';
   if (norm === 'transportation' || norm === 'auto' || norm.startsWith('trans')) return 'transportation';
   if (norm === 'utilities' || norm === 'utility' || norm.startsWith('util')) return 'utilities';
@@ -1438,7 +1438,7 @@ function BudgetScreenInner({
       selected={budgetSection}
       onSelect={value => setBudgetSection(value === 'Expense' || value === 'Forecast' ? value : 'Budget')}
       onSettings={onSettings}
-      onAdd={canEdit && budgetSection === 'Expense' && !showAddBillModal ? openNewBillModal : undefined}
+      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal ? openNewBillModal : undefined}
       addLabel="Add recurring expense"
       renderSegment={segment => (segment === 'Forecast' ? (
         <ForecastTimeline

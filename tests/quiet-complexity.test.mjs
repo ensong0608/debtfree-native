@@ -113,7 +113,7 @@ test('custom strategy comparison, budget Card Payments label, UI contracts, and 
   assert.equal(scenario.firstPayment.allocations[0].scenarioExtraPaid, 100);
 
   const rows = calculateCategoryBreakdown({ recurringBills: [], monthlyIncome: 1000, monthlyDebtPlanPayment: 250, currencyCode: 'USD' });
-  assert.equal(rows[0].label, 'Card Payments');
+  assert.equal(rows[0].label, 'Cards');
 
   const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
   assert.match(debtSrc, /accessibilityLabel="Advanced account options"/);

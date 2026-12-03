@@ -728,5 +728,5 @@ test('T-407: summarizeExpenseDebtPayments groups card payments per card and tota
     debts: debts.map(d => ({ ...d, balance: d.id === 'cc-discover' ? 0 : 1000, dueDay: 15 })),
     recurringBills: [],
   });
-  assert.equal(summary.categories.find(c => c.categoryKey === 'debt')?.label, 'Card Payments');
+  assert.equal(summary.categories.find(c => c.categoryKey === 'debt')?.label, 'Cards');
 });
