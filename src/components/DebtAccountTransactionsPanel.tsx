@@ -1,6 +1,8 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppIcon } from './AppIcon';
+import { AmountText } from './AmountText';
 import { Card, ui } from './FinancialScreen';
+import { formatShortDate } from './DatePickerModal';
 import { Pressable, Text, TextInput, View, appearanceColor, useNativeAppearance } from './NativeAppearance';
 import { PeriodDateSheet } from './PeriodDateSheet';
 import { SheetModal } from './SheetModal';
@@ -8,6 +10,7 @@ import { type HistorySortOption, type HistoryTransactionTypeFilter, type Transac
 import { currentHouseholdMonth } from '../finance/calendar';
 import { classifyCategoryDirection, type LedgerTransaction } from '../finance/ledger';
 import { moneyToMajor } from '../finance/money';
+import { getTransactionCycleDate } from '../finance/payment-matching';
 import {
   DEBT_ACCOUNT_TYPE_FILTER_OPTIONS,
   HISTORY_SORT_OPTIONS,
@@ -18,14 +21,6 @@ import {
   sortHistoryTransactions,
 } from '../finance/transaction-history-filter';
 import { formatCurrency } from '../onboarding-domain';
-
-const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-
-function formatShortMonthDay(isoDate: string): string {
-  const [year, month, day] = isoDate.split('-').map(Number);
-  if (!year || !month || !day) return isoDate;
-  return SHORT_MONTH_DAY_FMT.format(new Date(Date.UTC(year, month - 1, day)));
-}
 
 /** Account-scoped Transactions panel matching History controls (date range, search, type filter, 4-way sort) without account selection. */
 export const DebtAccountTransactionsPanel = memo(function DebtAccountTransactionsPanel({
@@ -381,7 +376,7 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
         </View>
       </View>
 
-      <Card>
+      <Card style={sortedTransactions.length > 0 ? { paddingBottom: 104 } : undefined}>
         <Text style={ui.heading}>{`Account activity (${sortedTransactions.length})`}</Text>
         {sortedTransactions.length === 0 ? (
           <View style={{ gap: 8, paddingVertical: 4 }}>
@@ -403,12 +398,14 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
             const direction = classifyCategoryDirection(tx.category);
             const amount = moneyToMajor(tx.amount);
             const signed = direction === 'decrease_debt' ? `\u2212${formatCurrency(amount, currencySymbol)}` : `+${formatCurrency(amount, currencySymbol)}`;
+            const displayDate = formatShortDate(tx.date);
             const isPaymentLike = direction === 'decrease_debt' && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
             const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
             const displayPayee = isPaymentLike ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : tx.payee;
             const displayCategory = formatTransactionCategoryLabel(tx.category);
-            const appliesTag = tx.appliesToDate && tx.appliesToDate.slice(0, 7) !== tx.date.slice(0, 7)
-              ? ` \u00b7 For ${formatShortMonthDay(tx.appliesToDate)}`
+            const cycleDate = getTransactionCycleDate(tx);
+            const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
+              ? ` \u00b7 For ${formatShortDate(cycleDate)}`
               : '';
             const rowContent = (
               <>
@@ -421,10 +418,10 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
                       </View>
                     ) : null}
                   </View>
-                  <Text style={ui.small}>{`${tx.date}${appliesTag} \u00b7 ${displayCategory}`}</Text>
+                  <Text style={ui.small}>{`${displayDate}${appliesTag} \u00b7 ${displayCategory}`}</Text>
                 </View>
                 <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                  <Text style={[ui.value, { color: direction === 'decrease_debt' ? appearanceColor('#86E3B8', isLight) : appearanceColor('#F08B78', isLight) }]}>{signed}</Text>
+                  <AmountText style={[ui.value, { color: direction === 'decrease_debt' ? appearanceColor('#86E3B8', isLight) : appearanceColor('#F08B78', isLight) }]} value={signed} />
                   {onSelectTransaction ? <AppIcon name="chevronRight" size={16} color={palette.muted} /> : null}
                 </View>
               </>
@@ -434,7 +431,7 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
                 <Pressable
                   key={tx.id}
                   accessibilityRole="button"
-                  accessibilityLabel={`${displayPayee}, ${tx.date}, ${signed}`}
+                  accessibilityLabel={`${displayPayee}, ${displayDate}, ${signed}`}
                   onPress={() => onSelectTransaction(tx)}
                   style={[ui.divider, ui.row, { justifyContent: 'space-between', minHeight: 44 }]}
                 >

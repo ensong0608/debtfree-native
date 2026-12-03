@@ -443,7 +443,7 @@ export function FinancialScreen({
 
   useLayoutEffect(() => {
     if (!useSideBySidePager) return;
-    const widthChanged = Math.abs(prevWidthRef.current - pageWidth) > 1;
+    const widthChanged = prevWidthRef.current !== pageWidth;
     const indexChanged = lastSyncedIdxRef.current !== currentIdx;
     const resetChanged = lastHandledScrollResetRef.current !== tabScrollReset;
     prevWidthRef.current = pageWidth;
@@ -535,7 +535,7 @@ export function FinancialScreen({
           }}
           onLayout={event => {
             const width = event.nativeEvent.layout.width;
-            if (width > 0 && Math.abs(width - measuredWidth) > 1) {
+            if (width > 0 && width !== measuredWidth) {
               setMeasuredWidth(width);
             }
           }}
@@ -1220,8 +1220,8 @@ export function SnapshotCard({
             />
           ))}
         </View>
-        <View style={{ flex: 1, alignItems: 'flex-end' }}>
-          <InspireQuote slot="accountsRight" cycleOffset={1} tiltDeg={1.5} color={palette.quoteInk} style={{ fontSize: 11.5, textAlign: 'right' }} />
+        <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-end' }}>
+          <InspireQuote slot="accountsRight" cycleOffset={1} tiltDeg={1.5} color={palette.quoteInk} style={{ fontSize: 11.5, textAlign: 'right', flexShrink: 1 }} />
         </View>
       </View>
     </Card>

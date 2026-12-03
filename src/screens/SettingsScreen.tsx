@@ -40,6 +40,7 @@ import { resetAllFocusCardLayouts } from '../components/card-layout';
 import { InspireBackdrop, InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { ACCENT_COLORS, accentDetails, THEME_MODES, THEME_STYLES } from '../components/appearance-theme';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
+import { formatShortDate } from '../components/DatePickerModal';
 import {
   CURRENCY_OPTIONS,
   type UserOnboardingData,
@@ -1366,7 +1367,7 @@ export function SettingsScreen({
 
   const fontScalePercent = Math.round((fontScale || 1) * 100);
   const displayedMemberCount = session && rosterMembers.length > 0 ? rosterMembers.length : householdMembers.length;
-  const focusLabel = TRACKING_MODE_OPTIONS.find(option => option.value === trackingMode)?.label ?? 'All';
+  const focusLabel = TRACKING_MODE_OPTIONS.find(option => option.value === trackingMode)?.label ?? 'Debt & Assets';
   const settingsPageTitle: Record<SettingsPage, string> = {
     appearance: 'Font Size',
     theme: 'Theme',
@@ -1777,9 +1778,6 @@ export function SettingsScreen({
         {session && householdSummaries.length > 0 ? (
           <Card>
             <Text style={styles.subLabel}>Your Households</Text>
-            <Text style={[ui.small, { marginBottom: 8 }]}>
-              Switch between households you belong to. Each household keeps separate accounts and financial history.
-            </Text>
             <View style={styles.rosterList}>
               {householdSummaries.map(summary => {
                 const isCurrent = summary.householdId === onboardingData.householdId;
@@ -1787,11 +1785,8 @@ export function SettingsScreen({
                 return (
                   <View key={summary.householdId} style={[styles.rosterRow, isCurrent && { borderColor: palette.brand }]}>
                     <View style={styles.flex1}>
-                      <View style={[ui.row, { gap: 8, alignItems: 'center' }]}>
-                        <Text style={styles.rowTitle}>{summary.householdName}</Text>
-                        <RoleBadge role={toDisplayRole(summary.role)} />
-                      </View>
-                      <Text style={styles.rowSub}>{`${summary.currencyCode} · ${isCurrent ? 'Active household' : 'Tap Switch to open'}`}</Text>
+                      <Text style={styles.rowTitle}>{summary.householdName}</Text>
+                      <Text style={styles.rowSub}>{summary.currencyCode}</Text>
                     </View>
                     {isCurrent ? (
                       <View style={[styles.statusBadge, styles.statusBadgeActive]}>
@@ -1821,9 +1816,7 @@ export function SettingsScreen({
               <Text style={styles.subLabel}>Household Name</Text>
               <View style={[ui.row, { gap: 8, alignItems: 'center', flexWrap: 'wrap' }]}>
                 <Text style={ui.heading}>{householdName}</Text>
-                {verifiedContext ? <RoleBadge role={toDisplayRole(verifiedContext.role)} /> : null}
               </View>
-              <Text style={ui.small}>{`ID: ${onboardingData.householdId}`}</Text>
             </View>
             {isOwner ? (
               <Pressable
@@ -1840,12 +1833,6 @@ export function SettingsScreen({
               </Pressable>
             ) : null}
           </View>
-          {!canEdit ? (
-            <Text style={[ui.small, { marginTop: 8 }]}>
-              View-only access: you can inspect this household’s finances, switch households, or leave. Only members or owners can make edits.
-            </Text>
-          ) : null}
-
           <View style={ui.divider}>
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
               <Text style={styles.subLabel}>Member Roster</Text>
@@ -1860,7 +1847,7 @@ export function SettingsScreen({
                         {(member.emailHint ?? (member.isSelf ? userEmail : member.userId)) + (member.isSelf ? ' (You)' : '')}
                       </Text>
                       <Text style={styles.rowSub}>
-                        {member.joinedAt ? `Joined ${member.joinedAt.slice(0, 10)}` : 'Active member'}
+                        {member.joinedAt ? `Joined ${formatShortDate(member.joinedAt.slice(0, 10))}` : 'Active member'}
                       </Text>
                     </View>
                     <RoleBadge role={toDisplayRole(member.role)} />
@@ -1935,9 +1922,6 @@ export function SettingsScreen({
           {session && isOwner ? (
             <View style={ui.divider}>
               <Text style={styles.subLabel}>Invite Member (up to 3 total)</Text>
-              <Text style={[ui.small, { marginBottom: 8 }]}>
-                Choose their access level and tap Create & Share Invite to send a link via text or any app. Add an email only if you also want to lock the invite to one account.
-              </Text>
               <Text style={[ui.small, { fontWeight: '600', marginBottom: 4 }]}>Invitee email (Optional)</Text>
               <TextInput
                 accessibilityLabel="Invitee email address (optional)"
@@ -2041,9 +2025,6 @@ export function SettingsScreen({
           {session ? (
             <View style={ui.divider}>
               <Text style={styles.subLabel}>Join a Household</Text>
-              <Text style={[ui.small, { marginBottom: 8 }]}>
-                Paste an invite link or code shared with you. Joining switches your active view; your existing household data stays separate and is never merged.
-              </Text>
               <View style={[ui.row, { gap: 8, alignItems: 'center' }]}>
                 <TextInput
                   accessibilityLabel="Invite link or invite code"
@@ -2084,7 +2065,7 @@ export function SettingsScreen({
           <View style={ui.divider}>
             <View style={[ui.row, { justifyContent: 'space-between' }]}>
               <View style={styles.flex1}>
-                <Text style={styles.subLabel}>Household Currency (ISO 4217)</Text>
+                <Text style={styles.subLabel}>Household Currency</Text>
                 <Text style={ui.heading}>{`${currencyCode} (${currencySymbol})`}</Text>
               </View>
               {currencyLocked ? (
@@ -2123,10 +2104,8 @@ export function SettingsScreen({
               disabled={!canEdit}
               onSelect={handleSelectTimezone}
             />
-            <Text style={[ui.small, { marginTop: 6 }]}>
-              {onboardingData.householdTimeZone
-                ? `Configured IANA zone: ${onboardingData.householdTimeZone}`
-                : `Using device default timezone (${deviceTimeZone})`}
+            <Text style={[styles.rowSub, { marginTop: 6 }]}>
+              {onboardingData.householdTimeZone ? 'Configured' : 'Device default'}
             </Text>
           </View>
         </Card>
@@ -2137,36 +2116,25 @@ export function SettingsScreen({
         <Text style={[styles.sectionHeader, { color: palette.brand }]}>NOTIFICATIONS</Text>
         <Card>
           <View>
-            {!canEdit ? (
-              <View style={{ backgroundColor: palette.surface, borderColor: palette.border, borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 8 }}>
-                <Text style={ui.small}>View-only access: only household members or owners can change notification preferences.</Text>
-              </View>
-            ) : null}
             <Text style={[styles.subLabel, { marginBottom: 4 }]}>Notification Alerts</Text>
             <SettingSwitchRow
               title="Upcoming payment reminders"
-              subtitle="Receive a heads-up before scheduled bills and minimums are due"
               checked={onboardingData.notifications.upcomingReminders}
               disabled={savingPrefs || !canEdit}
               onToggle={() => void handleToggleNotification('upcomingReminders')}
             />
             <SettingSwitchRow
               title="Past-due alerts"
-              subtitle="Receive a local reminder for past-due obligations"
               checked={onboardingData.notifications.overdueAlerts}
               disabled={savingPrefs || !canEdit}
               onToggle={() => void handleToggleNotification('overdueAlerts')}
             />
             <SettingSwitchRow
               title="Milestones & progress"
-              subtitle="Celebrate debt payoff milestones and monthly progress summaries"
               checked={onboardingData.notifications.milestonesAndProgress}
               disabled={savingPrefs || !canEdit}
               onToggle={() => void handleToggleNotification('milestonesAndProgress')}
             />
-            <Text style={[ui.small, { marginTop: 8, fontStyle: 'italic', color: palette.muted }]}>
-              Upcoming, past-due, and milestone notifications are scheduled locally on this device when permission is granted. Remote push is not yet available.
-            </Text>
           </View>
         </Card>
 
@@ -2203,30 +2171,8 @@ export function SettingsScreen({
         {/* ================================================================ */}
         </>}
         {activeSettingsPage === 'data' && <>
-        {/* SECTION 6: DANGER ZONE                                           */}
-        {/* ================================================================ */}
-        <Text style={[styles.sectionHeader, { color: dangerColor }]}>ACCOUNT DELETION</Text>
-        <Card style={styles.dangerCard}>
-          <Text style={ui.heading}>Delete account and data</Text>
-          <Text style={ui.small}>Permanently remove your BitLess sign-in and associated cloud financial data. Financial data reset and backup restore are not available in this release.</Text>
-          {accountDeletionEnabled && session ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Delete account and data" disabled={deletingAccount || authBusy} onPress={confirmDeleteAccount} style={[styles.dangerButton, (deletingAccount || authBusy) && styles.disabled]}>
-              {deletingAccount ? <ActivityIndicator size="small" color={dangerColor} /> : <AppIcon name="reset" size={16} color={dangerColor} />}
-              <Text style={styles.dangerButtonText}>{deletingAccount ? 'Deleting account…' : 'Delete account'}</Text>
-            </Pressable>
-          ) : <Text style={styles.rowSub}>Account deletion is not configured in this build yet.</Text>}
-          {process.env.EXPO_PUBLIC_ACCOUNT_DELETION_URL ? (
-            <Pressable accessibilityRole="link" onPress={() => void handleOpenExternalDoc(process.env.EXPO_PUBLIC_ACCOUNT_DELETION_URL ?? null)} style={styles.linkRow}>
-              <Text style={styles.rowTitle}>Request deletion on the BitLess website</Text>
-              <AppIcon name="chevronRight" size={18} color={palette.brand} />
-            </Pressable>
-          ) : null}
-        </Card>
-
         <Text style={[styles.sectionHeader, { color: palette.brand }]}>CLOUD SYNC & BACKUPS</Text>
         <Card>
-          <Text style={ui.heading}>Automatic cloud sync & exports</Text>
-          <Text style={ui.small}>Your data auto-syncs to your BitLess account whenever you are signed in. Export a JSON backup or CSV spreadsheet anytime to keep a personal copy.</Text>
           <Text style={ui.small}>
             {!pendingScopeAvailable
               ? 'Sign in to check your cloud sync status.'
@@ -2242,13 +2188,11 @@ export function SettingsScreen({
             const domains: Record<string, string> = { transactions: 'transactions', bills: 'bills', anchors: 'balance records' };
             const affected = Object.entries(command.members.reduce<Record<string, number>>((counts, member) => { const label = domains[member.domain] ?? 'other records'; counts[label] = (counts[label] ?? 0) + 1; return counts; }, {})).map(([label, count]) => `${count} ${label}`).join(', ') || 'Records unavailable';
             const status = archived ? 'Archived evidence' : rejected ? 'Rejected by server' : command.state === 'conflict' ? 'Conflict with server state' : uncertain ? 'Outcome uncertain' : command.dispatchState === 'not_dispatched' ? 'Never sent' : 'Needs review';
-            const reason = archived ? 'The local intent was set aside; evidence remains archived.' : rejected ? 'The server rejected this change.' : command.state === 'conflict' ? 'The saved state differs from this change.' : uncertain ? 'The app cannot prove whether this change was applied.' : command.dispatchState === 'not_dispatched' ? 'This change has not been sent.' : 'This change needs review before it can be resolved.';
             const retryable = !archived && canRetryPendingFinanceOperation(command);
             const reviewable = !archived && !rejected && (uncertain || command.state === 'conflict' || command.state === 'needs_review' || command.dispatchState === 'not_dispatched');
             return <View key={command.commandId} style={ui.divider}>
               <Text style={styles.rowTitle}>{`${index + 1}. ${kindLabels[command.kind] ?? 'Financial change'}`}</Text>
               <Text style={styles.rowSub}>{`${status} · ${affected}`}</Text>
-              <Text style={styles.rowSub}>{reason}</Text>
               {retryable ? <Pressable accessibilityRole="button" disabled={backupBusy} onPress={() => confirmRetry(command)} style={styles.devSecondaryButton}><Text style={styles.devSecondaryButtonText}>Retry</Text></Pressable> : null}
               {reviewable ? <Pressable accessibilityRole="button" disabled={backupBusy} onPress={() => confirmServerState(command)} style={styles.devSecondaryButton}><Text style={styles.devSecondaryButtonText}>Review current server state</Text></Pressable> : null}
             </View>;
@@ -2265,6 +2209,22 @@ export function SettingsScreen({
             </View>
           ) : null}
           {!!backupMessage && <Text accessibilityRole="alert" style={styles.rowSub}>{backupMessage}</Text>}
+        </Card>
+        <Text style={[styles.sectionHeader, { color: dangerColor }]}>DANGER ZONE</Text>
+        <Card style={styles.dangerCard}>
+          <Text style={ui.heading}>Delete account and data</Text>
+          {accountDeletionEnabled && session ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Delete account and data" disabled={deletingAccount || authBusy} onPress={confirmDeleteAccount} style={[styles.dangerButton, (deletingAccount || authBusy) && styles.disabled]}>
+              {deletingAccount ? <ActivityIndicator size="small" color={dangerColor} /> : <AppIcon name="reset" size={16} color={dangerColor} />}
+              <Text style={styles.dangerButtonText}>{deletingAccount ? 'Deleting account…' : 'Delete account'}</Text>
+            </Pressable>
+          ) : <Text style={styles.rowSub}>Unavailable in this build</Text>}
+          {process.env.EXPO_PUBLIC_ACCOUNT_DELETION_URL ? (
+            <Pressable accessibilityRole="link" onPress={() => void handleOpenExternalDoc(process.env.EXPO_PUBLIC_ACCOUNT_DELETION_URL ?? null)} style={styles.linkRow}>
+              <Text style={styles.rowTitle}>Request deletion on the BitLess website</Text>
+              <AppIcon name="chevronRight" size={18} color={palette.brand} />
+            </Pressable>
+          ) : null}
         </Card>
         </>}
 
@@ -2283,39 +2243,47 @@ export function SettingsScreen({
         onRequestClose={() => setActiveDoc(null)}
       >
         <TouchableWithoutFeedback onPress={() => setActiveDoc(null)}>
-          <View style={styles.modalBackdrop}>
+          <View style={[styles.modalBackdrop, { paddingTop: Math.max(insets.top, 16) + 12, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <TouchableWithoutFeedback>
               <View style={styles.modalSheet}>
                 {activeDoc ? (
                   <>
                     <View style={styles.modalHeader}>
-                      <Text style={ui.heading}>{SUPPORT_DOCS[activeDoc].title}</Text>
+                      <Text accessibilityRole="header" style={ui.heading}>
+                        {activeDoc === 'guides' ? 'Help & Guides' : SUPPORT_DOCS[activeDoc].title}
+                      </Text>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel="Close document"
+                        accessibilityLabel={`Close ${SUPPORT_DOCS[activeDoc].title}`}
                         onPress={() => setActiveDoc(null)}
-                        style={styles.closeIconBtn}
+                        style={styles.closeSettingsButton}
                       >
-                        <Text style={styles.closeIconText}>X</Text>
+                        <Text style={styles.closeSettingsText}>×</Text>
                       </Pressable>
                     </View>
-                    <View style={{ gap: 10 }}>
-                      {SUPPORT_DOCS[activeDoc].summary.map((paragraph, index) => (
-                        <Text key={index} style={ui.text}>
-                          {`• ${paragraph}`}
-                        </Text>
-                      ))}
-                    </View>
-                    {SUPPORT_DOCS[activeDoc].url ? <View style={[ui.row, { marginTop: 16 }]}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Open full page in browser"
-                        onPress={() => void handleOpenExternalDoc(SUPPORT_DOCS[activeDoc].url)}
-                        style={[styles.primaryModalBtn, { backgroundColor: ctaBg }, styles.flex1]}
-                      >
-                        <Text style={[styles.primaryModalBtnText, { color: ctaFg }]}>Open in Browser</Text>
-                      </Pressable>
-                    </View> : <Text style={[ui.small, { marginTop: 16 }]}>The official web page will be configured before public release.</Text>}
+                    <ScrollView
+                      style={styles.docScroll}
+                      contentContainerStyle={[styles.docScrollContent, { paddingBottom: Math.max(insets.bottom, 16) }]}
+                      showsVerticalScrollIndicator={false}
+                    >
+                      <View style={{ gap: 10 }}>
+                        {SUPPORT_DOCS[activeDoc].summary.map((paragraph, index) => (
+                          <Text key={index} style={ui.text}>
+                            {`• ${paragraph}`}
+                          </Text>
+                        ))}
+                      </View>
+                      {SUPPORT_DOCS[activeDoc].url ? <View style={[ui.row, { marginTop: 16 }]}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Open full page in browser"
+                          onPress={() => void handleOpenExternalDoc(SUPPORT_DOCS[activeDoc].url)}
+                          style={[styles.primaryModalBtn, { backgroundColor: ctaBg }, styles.flex1]}
+                        >
+                          <Text style={[styles.primaryModalBtnText, { color: ctaFg }]}>Open in Browser</Text>
+                        </Pressable>
+                      </View> : <Text style={[ui.small, { marginTop: 16 }]}>The official web page will be configured before public release.</Text>}
+                    </ScrollView>
                   </>
                 ) : null}
               </View>
@@ -2777,15 +2745,15 @@ function createSettingsStyles(
     devSecondaryButton: {
       minHeight: 40,
       borderRadius: 10,
-      backgroundColor: warnSoftBg,
+      backgroundColor: palette.raised,
       borderWidth: 1,
-      borderColor: warnBorder,
+      borderColor: palette.border,
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: 10,
     },
     devSecondaryButtonText: {
-      color: warnColor,
+      color: palette.text,
       fontSize: 12,
       fontWeight: '700',
     },
@@ -2825,9 +2793,12 @@ function createSettingsStyles(
       flex: 1,
       backgroundColor: 'rgba(0, 0, 0, 0.72)',
       justifyContent: 'center',
-      padding: 20,
+      paddingHorizontal: 16,
+      paddingVertical: 28,
     },
     modalSheet: {
+      maxHeight: '100%',
+      flexShrink: 1,
       backgroundColor: palette.surface,
       borderRadius: 18,
       padding: 20,
@@ -2839,7 +2810,17 @@ function createSettingsStyles(
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      paddingBottom: 8,
       marginBottom: 4,
+      borderBottomWidth: 1,
+      borderBottomColor: palette.border,
+    },
+    docScroll: {
+      flexShrink: 1,
+    },
+    docScrollContent: {
+      gap: 10,
+      paddingBottom: 16,
     },
     closeIconBtn: {
       width: 30,

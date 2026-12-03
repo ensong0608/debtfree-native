@@ -480,6 +480,7 @@ export function recentMonthKeys(currentMonth: string, count = 4): string[] {
 export function calculateMonthlyCashflowTrends(params: {
   months: readonly string[];
   monthlyIncome: number;
+  bucketByCycleMonth?: boolean;
   transactions: readonly LedgerTransaction[];
   debts?: readonly ExpenseDebtInput[];
   recurringBills?: readonly RecurringBill[];
@@ -504,7 +505,7 @@ export function calculateMonthlyCashflowTrends(params: {
     const summary = summarizeMonthlyExpenses({
       month,
       currencyCode,
-      bucketByCycleMonth: true,
+      bucketByCycleMonth: params.bucketByCycleMonth ?? true,
       transactions,
       debts,
       recurringBills,

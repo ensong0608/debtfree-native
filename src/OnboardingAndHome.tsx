@@ -335,7 +335,7 @@ function DebtFreeFlowContent({
   useEffect(() => {
     stepScrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [stage]);
-  const totalOnboardingSteps = trackingMode === 'assets' ? 6 : trackingMode === 'all' ? 8 : 7;
+  const totalOnboardingSteps = trackingMode === 'all' ? 8 : 7;
   const [assetsFormOpen, setAssetsFormOpen] = useState(false);
 
   // Step 4 Country picker toggle
@@ -2355,7 +2355,7 @@ function DebtFreeFlowContent({
           primaryMonthlyIncome: monthly,
           additionalIncomes: onboardingData.additionalIncomes,
         },
-        trackingMode === 'assets' ? 'onboard_assets' : 'onboard_3',
+        'onboard_3',
       );
     };
 
@@ -2619,7 +2619,7 @@ function DebtFreeFlowContent({
                   primaryMonthlyIncome: 0,
                   additionalIncomes: [],
                 },
-                trackingMode === 'assets' ? 'onboard_assets' : 'onboard_3',
+                'onboard_3',
               );
             }}
           >
@@ -2649,7 +2649,6 @@ function DebtFreeFlowContent({
     };
 
     const handleContinueDebts = () => {
-      if (trackingMode === 'assets') { void persistAndMove({ debts: onboardingData.debts }, 'onboard_assets'); return; }
       const err = validateDebtsStep(
         onboardingData.homeStatus,
         onboardingData.vehicleStatus,
@@ -3204,7 +3203,7 @@ function DebtFreeFlowContent({
   // SCREEN 9B: ONBOARDING ASSETS & SAVINGS GOALS
   // ============================================================================
   if (stage === 'onboard_assets') {
-    const assetsStepNumber = trackingMode === 'assets' ? 5 : 7;
+    const assetsStepNumber = 7;
     const handleContinueAssets = () => {
       clearErrors();
       void persistAndMove({}, 'onboard_5');
@@ -3218,7 +3217,7 @@ function DebtFreeFlowContent({
           total={totalOnboardingSteps}
           onBack={() => {
             clearErrors();
-            onChangeStage(trackingMode === 'assets' ? 'onboard_1' : 'onboard_4');
+            onChangeStage('onboard_4');
           }}
         />
         <KeyboardAvoidingView
@@ -3320,8 +3319,7 @@ function DebtFreeFlowContent({
     );
     const totalGoalSaved = savingsGoals.reduce((sum, g) => sum + Math.max(0, g.savedAmount), 0);
     const hasCashOrGoals = cashAccounts.length > 0 || savingsGoals.length > 0;
-    const showAssetsLaunchpad =
-      trackingMode === 'assets' || (trackingMode === 'all' && (!payoffPlan || payoffPlan.payoffOrder.length === 0));
+    const showAssetsLaunchpad = trackingMode === 'all' && (!payoffPlan || payoffPlan.payoffOrder.length === 0);
     const strategyLabel = onboardingData.strategy === 'avalanche' ? 'Avalanche' : 'Snowball';
     const ctaLabel = showAssetsLaunchpad ? 'Go to Dashboard' : 'Start My Plan';
 
@@ -3359,7 +3357,7 @@ function DebtFreeFlowContent({
                   <View style={[styles.heroPill, { backgroundColor: palette.homePillBg, borderColor: palette.homeBorder }]}>
                     <AppIcon name="brandRise" size={13} color={palette.homeInk} />
                     <Text style={[styles.heroPillText, { color: palette.homeInk }]}>
-                      {trackingMode === 'assets' ? 'Assets Focus' : 'All Focus'}
+                      All Focus
                     </Text>
                   </View>
                   <Text style={[styles.heroOverline, { color: palette.homeSecondary }]}>READY</Text>

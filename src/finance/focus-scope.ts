@@ -59,7 +59,7 @@ export type SafeToSpendDisplayState = Readonly<{
   bufferPercent: number | null;
 }>;
 
-export type HomeHeroStatusPill = 'NO INCOME' | 'UNAVAILABLE' | 'SURPLUS' | 'TIGHT' | 'SHORTFALL';
+export type HomeHeroStatusPill = 'NO INCOME' | 'UNAVAILABLE' | 'AVAILABLE' | 'TIGHT' | 'SHORTFALL';
 
 export type HomeHeroState = Readonly<{
   title: 'Total Cash' | 'Total Assets' | 'Net Worth' | 'Total Debt';
@@ -78,7 +78,7 @@ export type AccountsHeroState = Readonly<{
   rightMeta: string | null;
 }>;
 
-export type ProgressOutflowTone = 'green' | 'amber' | 'red';
+export type ProgressOutflowTone = 'green' | 'amber' | 'red' | 'paydown';
 
 export type ProgressOutflowState = Readonly<{
   period: 'month' | 'year' | 'lifetime';
@@ -359,7 +359,7 @@ export function resolveHomeHeroState(params: {
     bufferPercent = null;
     segmentFillCount = 0;
   } else if (safeToSpendDisplay.status === 'surplus') {
-    statusPill = 'SURPLUS';
+    statusPill = 'AVAILABLE';
     bufferPercent = safeToSpendDisplay.bufferPercent;
     segmentFillCount =
       bufferPercent != null && bufferPercent > 0
@@ -485,9 +485,10 @@ export function resolveProgressOutflowState(params: {
   plannedMonthlyIncome: number;
   incomeConfigured: boolean;
   cashOutflow: number;
+  debtPayments?: number;
   currencyCode?: string;
 }): ProgressOutflowState {
-  const { period, plannedMonthlyIncome, incomeConfigured, cashOutflow, currencyCode = 'USD' } = params;
+  const { period, plannedMonthlyIncome, incomeConfigured, cashOutflow, debtPayments = 0, currencyCode = 'USD' } = params;
   getCurrency(currencyCode);
 
   if (period === 'year' || period === 'lifetime') {
@@ -504,6 +505,8 @@ export function resolveProgressOutflowState(params: {
     moneyFromMajor(plannedMonthlyIncome, currencyCode).minorUnits -
     moneyFromMajor(cashOutflow, currencyCode).minorUnits;
   const planMargin = moneyToMajor(makeMoney(currencyCode, planMarginMinor));
+  const debtPaymentMinor = moneyFromMajor(debtPayments, currencyCode).minorUnits;
+  const debtLedOutflow = planMarginMinor < 0 && debtPaymentMinor >= -planMarginMinor;
   const outflowPercent =
     incomeConfigured && plannedMonthlyIncome > 0
       ? Math.round((cashOutflow / plannedMonthlyIncome) * 100)
@@ -511,11 +514,13 @@ export function resolveProgressOutflowState(params: {
   const tone: ProgressOutflowTone | null =
     outflowPercent == null
       ? null
-      : outflowPercent < 75
-        ? 'green'
-        : outflowPercent <= 100
-          ? 'amber'
-          : 'red';
+      : debtLedOutflow
+        ? 'paydown'
+        : outflowPercent < 75
+          ? 'green'
+          : outflowPercent <= 100
+            ? 'amber'
+            : 'red';
 
   return {
     period,

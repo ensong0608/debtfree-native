@@ -4,11 +4,11 @@ import {
   useContext,
   useEffect,
   useId,
-  useRef,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, StyleSheet, type ModalProps } from 'react-native';
+import { Animated, Dimensions, KeyboardAvoidingView, Modal, PanResponder, Platform, StyleSheet, type ModalProps } from 'react-native';
 import { View } from './NativeAppearance';
 
 type OverlayEntry = {
@@ -97,6 +97,7 @@ export function AdaptiveModal({
   animationType = 'fade',
   presentationStyle,
   onRequestClose,
+  swipeToDismiss,
   children,
 }: {
   visible: boolean;
@@ -104,28 +105,84 @@ export function AdaptiveModal({
   animationType?: ModalProps['animationType'];
   presentationStyle?: ModalProps['presentationStyle'];
   onRequestClose?: () => void;
+  swipeToDismiss?: boolean;
   children: ReactNode;
 }) {
   const parentStore = useContext(ModalOverlayContext);
   const overlayId = useId();
   const [localStore] = useState<OverlayStore | null>(() => (parentStore ? null : createOverlayStore()));
+  const shouldSwipeToDismiss = swipeToDismiss ?? Boolean(onRequestClose);
+  const translateY = useMemo(() => new Animated.Value(0), []);
+  const swipeOpacity = translateY.interpolate({
+    inputRange: [0, 260],
+    outputRange: [1, 0.55],
+    extrapolate: 'clamp',
+  });
 
-  const onRequestCloseRef = useRef(onRequestClose);
-  useEffect(() => {
-    onRequestCloseRef.current = onRequestClose;
-  }, [onRequestClose]);
   const stableClose = useCallback(() => {
-    onRequestCloseRef.current?.();
-  }, []);
+    onRequestClose?.();
+  }, [onRequestClose]);
+
+  const dismissFromSwipe = useCallback(() => {
+    if (parentStore) {
+      stableClose();
+      return;
+    }
+    if (!localStore?.handleTopClose()) onRequestClose?.();
+  }, [localStore, onRequestClose, parentStore, stableClose]);
+
+  const panResponder = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) => {
+      if (!shouldSwipeToDismiss || gesture.dy <= 14 || gesture.dy <= Math.abs(gesture.dx) * 1.5) return false;
+      if (parentStore) {
+        const overlays = parentStore.getOverlays();
+        return overlays[overlays.length - 1]?.id === overlayId;
+      }
+      return localStore?.getOverlays().length === 0;
+    },
+    onPanResponderGrant: () => {
+      translateY.stopAnimation();
+      translateY.setValue(0);
+    },
+    onPanResponderMove: (_, gesture) => translateY.setValue(Math.max(0, gesture.dy)),
+    onPanResponderRelease: (_, gesture) => {
+      if (gesture.dy < 95 && gesture.vy < 0.7) {
+        Animated.spring(translateY, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
+        return;
+      }
+      Animated.timing(translateY, {
+        toValue: Math.max(480, Dimensions.get('window').height),
+        duration: 180,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) dismissFromSwipe();
+      });
+    },
+    onPanResponderTerminate: () => {
+      Animated.spring(translateY, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
+    },
+    onPanResponderTerminationRequest: () => false,
+  }), [dismissFromSwipe, localStore, overlayId, parentStore, shouldSwipeToDismiss, translateY]);
+
+  useEffect(() => {
+    translateY.stopAnimation();
+    translateY.setValue(0);
+  }, [translateY, visible]);
+
+  const swipeContent = useMemo(() => shouldSwipeToDismiss ? (
+    <Animated.View {...panResponder.panHandlers} style={{ flex: 1, opacity: swipeOpacity, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  ) : children, [children, panResponder.panHandlers, shouldSwipeToDismiss, swipeOpacity, translateY]);
 
   useEffect(() => {
     if (!parentStore) return;
     if (visible) {
-      parentStore.setOverlay(overlayId, children, stableClose);
+      parentStore.setOverlay(overlayId, swipeContent, stableClose);
     } else {
       parentStore.setOverlay(overlayId, null);
     }
-  }, [parentStore, overlayId, visible, children, stableClose]);
+  }, [parentStore, overlayId, visible, swipeContent, stableClose]);
 
   useEffect(() => {
     if (!parentStore) return;
@@ -156,7 +213,7 @@ export function AdaptiveModal({
       <ModalOverlayContext.Provider value={store}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
           <View style={{ flex: 1 }}>
-            {children}
+            {swipeContent}
             <OverlayOutlet store={store} />
           </View>
         </KeyboardAvoidingView>

@@ -1,5 +1,4 @@
 import { transactionHasBillId } from '../finance/bill-identity';
-import { calculateConsolidationComparison } from '../finance/payoff';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import * as Crypto from 'expo-crypto';
 import { Alert, FlatList, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
@@ -11,7 +10,7 @@ import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHoriz
 import { HeroGradient } from '../components/HeroGradient';
 import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
-import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, defaultFirstPaymentDate, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
+import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
 import { CashAccountsSection } from '../components/CashAccountsSection';
 import { DebtAccountTransactionsPanel } from '../components/DebtAccountTransactionsPanel';
 import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
@@ -326,7 +325,7 @@ export const DebtScreen = memo(function DebtScreen({
   householdTimeZone,
   canEdit = true,
   onAddTransaction,
-  onSelectTransaction,
+  renderTransactionDetails,
   promoTermsByDebtId, onSavePromoTerms, customPayoffOrder, onCustomPayoffOrder,
   minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
@@ -382,7 +381,7 @@ export const DebtScreen = memo(function DebtScreen({
   canEdit?: boolean;
   onAddTransaction?: (tx: LedgerTransaction) => Promise<unknown> | unknown;
   onRecordBillPayment?: (bill: RecurringBill, dueCycle: DateOnly, amount?: Money) => Promise<unknown> | unknown;
-  onSelectTransaction?: (tx: LedgerTransaction) => void;
+  renderTransactionDetails?: (tx: LedgerTransaction, close: () => void) => ReactNode;
   onDismiss?: () => void;
   promoTermsByDebtId?: Readonly<Record<string, PromoRateTerms>>;
   onSavePromoTerms?: (debtId: string, terms: PromoRateTerms | null) => Promise<void>;
@@ -391,12 +390,17 @@ export const DebtScreen = memo(function DebtScreen({
   minimumModeByDebtId?: Readonly<Record<string, 'manual' | 'auto'>>;
   onSaveMinimumMode?: (debtId: string, mode: 'manual' | 'auto') => Promise<void>;
   initialStrategyBoostAmount?: number | null;
+  primaryIncomeAmount?: number;
+  primaryPayFrequency?: PayFrequency;
+  primaryPaydayDate?: DateOnly | null;
+  primarySemiMonthlyDays?: [number, number] | null;
+  additionalIncomes?: AdditionalIncomeSource[];
 }) {
   const accountsUi = useAccountsUiPreferences();
   const shellSetUiPreferences = useSetTabUiPreferences();
   const [localUiPreferences, setLocalUiPreferences] = useState<TabUiPreferences>(() => ({
     ...DEFAULT_TAB_UI_PREFERENCES,
-    debtSection: initialSection === 'Strategy' ? 'Strategy' : DEFAULT_TAB_UI_PREFERENCES.debtSection,
+    debtSection: initialSection === 'Strategy' ? initialSection : DEFAULT_TAB_UI_PREFERENCES.debtSection,
   }));
   const uiPreferences = accountsUi ?? localUiPreferences;
   const setUiPreferences = shellSetUiPreferences ?? setLocalUiPreferences;
@@ -460,16 +464,11 @@ export const DebtScreen = memo(function DebtScreen({
   const canScrollCatLeft = catScrollMetrics.offsetX > 2;
   const canScrollCatRight = catScrollMetrics.contentWidth > catScrollMetrics.containerWidth + 2
     && catScrollMetrics.offsetX < catScrollMetrics.contentWidth - catScrollMetrics.containerWidth - 2;
-  const view = uiPreferences.debtSection;
+  const view = (uiPreferences.debtSection as string) === 'Recap' ? 'Accounts' : uiPreferences.debtSection;
   const setView = (value: 'Accounts' | 'Strategy') => updateUiPreferences({ debtSection: value });
   const [strategyType, setStrategyType] = useState<'Debt strategy' | 'Mortgage strategy'>('Debt strategy');
   const [comparisonExpanded, setComparisonExpanded] = useState(false);
   const [scenarioComparisonExpanded, setScenarioComparisonExpanded] = useState(false);
-  const [consolidationExpanded, setConsolidationExpanded] = useState(false);
-  const [consolidationIds, setConsolidationIds] = useState<string[] | null>(null);
-  const [offerApr, setOfferApr] = useState('0');
-  const [offerFee, setOfferFee] = useState('0');
-  const [consolidationPayment, setConsolidationPayment] = useState<string | null>(null);
   const boostSeed = initialStrategyBoostAmount != null && initialStrategyBoostAmount > 0 && Number.isFinite(initialStrategyBoostAmount)
     ? initialStrategyBoostAmount
     : 0;
@@ -525,6 +524,7 @@ export const DebtScreen = memo(function DebtScreen({
   const [savedMortgageId, setSavedMortgageId] = useState<string | null>(null);
   const [mortgageExtraDrafts, setMortgageExtraDrafts] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
+  const [detailTransaction, setDetailTransaction] = useState<LedgerTransaction | null>(null);
   const extraInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const oneTimeInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const mortgageInputRefs = useRef<Record<string, ComponentRef<typeof TextInput> | null>>({});
@@ -664,6 +664,7 @@ export const DebtScreen = memo(function DebtScreen({
   }, []);
 
   const resetDetailUiState = () => {
+    setDetailTransaction(null);
     setTimelineExpanded(false);
     setDetailAdvancedOpen(false);
     setDetailDraftOverride(null);
@@ -706,10 +707,10 @@ export const DebtScreen = memo(function DebtScreen({
   const hasActiveDebt = useMemo(() => activeAccounts.some(item => item.balance > 0), [activeAccounts]);
   const strategyUnavailable = trackingMode === 'assets' || (trackingMode === 'all' && !hasActiveDebt);
   useEffect(() => {
-    if (strategyUnavailable && view === 'Strategy') {
+    if ((uiPreferences.debtSection as string) === 'Recap' || (strategyUnavailable && view === 'Strategy')) {
       updateUiPreferences({ debtSection: 'Accounts' });
     }
-  }, [strategyUnavailable, view, updateUiPreferences]);
+  }, [strategyUnavailable, view, updateUiPreferences, uiPreferences.debtSection]);
   const showAssetsInAccounts = trackingMode === 'assets' || trackingMode === 'all';
   const categoryAccounts = useMemo<Record<AccountFilter, DebtItem[]>>(() => ({
     All: activeAccounts,
@@ -841,12 +842,14 @@ export const DebtScreen = memo(function DebtScreen({
   );
   const displayHeroTitle = accountsHeroState ? accountsHeroState.title : heroTitle;
   const displayHeroBalance = accountsHeroState ? accountsHeroState.amount : heroBalance;
+  const pluralizeAssetMeta = (value: string) =>
+    value.replace(/\b(\d+) asset\b/g, (_match, count: string) => `${count} ${Number(count) === 1 ? 'asset' : 'assets'}`);
   const displayHeroLeft = accountsHeroState
-    ? (accountsHeroState.leftMeta ?? accountsHeroState.rightMeta ?? scopedAccountCountLabel)
+    ? pluralizeAssetMeta(accountsHeroState.leftMeta ?? accountsHeroState.rightMeta ?? scopedAccountCountLabel)
     : scopedAccountCountLabel;
   const displayHeroRight = accountsHeroState?.leftMeta
-    ? (accountsHeroState.rightMeta ?? '')
-    : (trackingMode === 'assets' || filter === 'Cash & Assets' ? 'Cash & Assets' : filter === 'All' ? 'All active categories' : filter);
+    ? pluralizeAssetMeta(accountsHeroState.rightMeta ?? '')
+    : (trackingMode === 'assets' || filter === 'Cash & Assets' ? 'Cash & Assets' : filter === 'All' ? 'All active' : filter);
   const showHeroInfoIcon = trackingMode === 'debt'
     ? filter !== 'Cash & Assets'
     : (trackingMode !== 'assets' && filter !== 'Cash & Assets' && accountsHeroState?.title !== 'Total Assets');
@@ -945,28 +948,6 @@ export const DebtScreen = memo(function DebtScreen({
     : null,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder, projectionDay]);
-  const consolidationDebts = useMemo(() => debts.filter(debt => isActiveDebtItem(debt) && debt.balance > 0 && !archivedPaidOffDebtIds.includes(debt.id)), [debts, archivedPaidOffDebtIds]);
-  const defaultConsolidationIds = useMemo(() => consolidationDebts.filter(debt => debt.category === 'Credit card').sort((a, b) => b.apr - a.apr).slice(0, 2).map(debt => debt.id), [consolidationDebts]);
-  const selectedConsolidationIds = consolidationIds ?? (defaultConsolidationIds.length >= 2 ? defaultConsolidationIds : []);
-  const selectedConsolidationDebts = consolidationDebts.filter(debt => selectedConsolidationIds.includes(debt.id));
-  const defaultConsolidationPayment = selectedConsolidationDebts.reduce((sum, debt) => sum + debt.minimumPayment, 0) + previewMonthlyAmount;
-  const consolidationPaymentValue = consolidationPayment ?? formatEditableMoney(defaultConsolidationPayment, currencyCode);
-  const consolidationResult = useMemo(() => {
-    if (!consolidationExpanded) return null;
-    const apr = parsePercentInput(offerApr);
-    const fee = parsePercentInput(offerFee);
-    const payment = parseMoneyDraft(consolidationPaymentValue, currencyCode);
-    if (apr === null || apr < 0 || apr > 100 || fee === null || fee < 0 || !payment.valid) return null;
-    try {
-      return calculateConsolidationComparison({
-        accounts: selectedConsolidationDebts.map(debt => ({ balance: moneyFromMajor(debt.balance, currencyCode), aprThousandths: Math.round(debt.apr * 1000), scheduledMinimum: moneyFromMajor(debt.minimumPayment, currencyCode) })),
-        offerAprThousandths: Math.round(apr * 1000), transferFeeBps: Math.round(fee * 100), monthlyPayment: moneyFromMajor(payment.amount, currencyCode), currency: currencyCode,
-        assumptions: { firstPaymentDate: defaultFirstPaymentDate(new Date(), householdTimeZone), requestedDay: 1, householdTimeZone: householdTimeZone ?? 'UTC' },
-      });
-    } catch { return null; }
-  // selected debt objects follow the source list and selection.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [consolidationExpanded, offerApr, offerFee, consolidationPaymentValue, currencyCode, consolidationDebts, consolidationIds, previewMonthlyAmount, householdTimeZone, projectionDay]);
   const extraStepAmount = getCurrency(currencyCode).scale === 0 ? 5000 : 50;
   const stepScenarioAmount = (
     parsed: { valid: boolean; amount: number },
@@ -1288,7 +1269,10 @@ export const DebtScreen = memo(function DebtScreen({
   const nonEmptyVisibleGroups = visibleGroups.filter(group => group.items.length > 0);
   const hasCashActions = Boolean(onUpsertCashAccount && onDeleteCashAccount && onReconcileCashAccount);
   const showCashAccountsCard = showAssetsInAccounts && (trackingMode === 'assets' || filter === 'All' || filter === 'Cash & Assets') && filteredCashAccounts.length > 0 && hasCashActions;
-  const hasSortableAccounts = (trackingMode !== 'assets' && (nonEmptyVisibleGroups.length > 0 || (filter === 'Paid Off' && visibleArchived.length > 0))) || showCashAccountsCard;
+  const accountsSortControl = trackingMode !== 'assets'
+    && (nonEmptyVisibleGroups.length > 0 || (filter === 'Paid Off' && visibleArchived.length > 0))
+    ? <SelectDropdown compact accessibilityLabel="Sort accounts" value={sort} options={sortOptions} onSelect={setSort} sheetTitle="Sort accounts" style={{ width: 110, flexShrink: 0 }} />
+    : null;
 
   const accountsHeroCard = (
     <View style={{
@@ -1333,13 +1317,14 @@ export const DebtScreen = memo(function DebtScreen({
 
   const accountStackCards: EditableCardItem[] = [
     ...(trackingMode !== 'assets'
-      ? nonEmptyVisibleGroups.map(group => ({
+      ? nonEmptyVisibleGroups.map((group, groupIndex) => ({
           id: `group-${group.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
           title: group.label,
           render: () => (
             <View style={{ marginTop: 2, gap: 10 }}>
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 2 }]}>
-                <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>{group.label}</Text>
+              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingHorizontal: 2 }]}>
+                <Text style={[ui.small, { flex: 1, minWidth: 0, fontWeight: '700', letterSpacing: 0.2 }]}>{group.label}</Text>
+                {groupIndex === 0 ? accountsSortControl : null}
               </View>
               {group.items.map((item, cardIndex) => renderAccountCard(item, false, cardIndex))}
             </View>
@@ -1352,8 +1337,9 @@ export const DebtScreen = memo(function DebtScreen({
           title: 'Archived · Paid Off',
           render: () => (
             <View style={{ marginTop: 2, gap: 10 }}>
-              <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 2 }]}>
-                <Text style={[ui.small, { flex: 1, fontWeight: '700', letterSpacing: 0.2 }]}>Archived · Paid Off</Text>
+              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingHorizontal: 2 }]}>
+                <Text style={[ui.small, { flex: 1, minWidth: 0, fontWeight: '700', letterSpacing: 0.2 }]}>Archived · Paid Off</Text>
+                {accountsSortControl}
               </View>
               {visibleArchived.map((item, cardIndex) => renderAccountCard(item, true, cardIndex))}
             </View>
@@ -1387,12 +1373,20 @@ export const DebtScreen = memo(function DebtScreen({
       : []),
   ];
 
+  const hasSearchableAccounts = trackingMode === 'assets'
+    ? cashAccounts.length > 0
+    : filter === 'Cash & Assets'
+      ? cashAccounts.length > 0
+      : filter === 'All'
+        ? activeAccounts.length > 0 || (showAssetsInAccounts && cashAccounts.length > 0)
+        : categoryAccounts[filter].length > 0;
+
   return (
     <>
     <FinancialScreen
       title="Accounts"
       segments={strategyUnavailable ? ['Accounts'] : ['Accounts', 'Strategy']}
-      selected={strategyUnavailable ? 'Accounts' : view}
+      selected={strategyUnavailable || view !== 'Strategy' ? 'Accounts' : 'Strategy'}
       onSelect={value => {
         const nextView = value === 'Strategy' ? 'Strategy' : 'Accounts';
         if (nextView !== 'Strategy') {
@@ -1427,11 +1421,11 @@ export const DebtScreen = memo(function DebtScreen({
               <AppIcon name="close" size={16} color={palette.muted} />
             </Pressable>
           </View>
-        ) : (
+        ) : hasSearchableAccounts ? (
           <Pressable accessibilityRole="button" accessibilityLabel="Search accounts" onPress={() => setSearchOpen(true)} style={[ui.button, { width: 40, height: 40, flexShrink: 0, borderRadius: 12, backgroundColor: palette.surface, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.cardBorder, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 0 }]}>
             <AppIcon name="search" size={18} color={palette.accentInk} />
           </Pressable>
-        )}
+        ) : null}
         {trackingMode !== 'assets' && filterOptions.length > 0 ? (
           <SwipeProtectedHorizontalArea style={{ flex: 1, minWidth: 0, position: 'relative', justifyContent: 'center' }}>
             <ScrollView
@@ -1495,11 +1489,6 @@ export const DebtScreen = memo(function DebtScreen({
         ) : null}
       </View>
       {!!error && !editor && !editorOpen && !selected && <Text accessibilityRole="alert" style={ui.text}>{error}</Text>}
-      {hasSortableAccounts ? (
-        <View style={[ui.row, { justifyContent: 'flex-end', alignItems: 'center', paddingHorizontal: 2 }]}>
-          <SelectDropdown compact accessibilityLabel="Sort accounts" value={sort} options={sortOptions} onSelect={setSort} sheetTitle="Sort accounts" style={{ width: 110 }} />
-        </View>
-      ) : null}
       <EditableCardStack
         tab="accounts"
         ownerKey={scopedCardLayoutOwnerKey(cardLayoutOwnerKey ?? 'local:default', trackingMode)}
@@ -1901,11 +1890,14 @@ export const DebtScreen = memo(function DebtScreen({
                           borderWidth: 1,
                           borderColor: palette.cardBorder,
                           alignItems: 'center',
+                          flexShrink: 1,
+                          minWidth: 0,
+                          maxWidth: '100%',
                         },
                       ]}
                     >
                       <AppIcon name="calendar" size={13} color={palette.accentInk} />
-                      <Text numberOfLines={1} style={[ui.small, { color: palette.text, fontSize: 12, fontWeight: '600' }]}>
+                      <Text numberOfLines={1} style={[ui.small, { color: palette.text, fontSize: 12, fontWeight: '600', flexShrink: 1, minWidth: 0 }]}>
                         {formatShortDate(oneTimeDate)}
                       </Text>
                       <AppIcon name="chevronDown" size={12} color={palette.muted} />
@@ -1951,22 +1943,22 @@ export const DebtScreen = memo(function DebtScreen({
             const monthsDiff = strategyComparison.avalancheMonthsSavedVsSnowball;
             const collapsedBadge = hasMethodComparison && interestDiff !== null
               ? interestDiff > 0
-                ? `Avalanche saves ${formatCurrency(interestDiff, currencySymbol)}`
+                ? `Av. ${formatCurrency(interestDiff, currencySymbol)}`
                 : interestDiff < 0
-                  ? `Snowball saves ${formatCurrency(Math.abs(interestDiff), currencySymbol)}`
-                  : 'Equal interest'
+                  ? `Snow. ${formatCurrency(Math.abs(interestDiff), currencySymbol)}`
+                  : 'Equal'
               : null;
             const comparisonTakeaway = hasMethodComparison
               ? interestDiff !== null && interestDiff > 0
-                ? `Avalanche saves ${formatCurrency(interestDiff, currencySymbol)} interest${monthsDiff && monthsDiff > 0 ? ` and ${monthsDiff} mo` : ''} vs. Snowball.`
+                ? `${formatCurrency(interestDiff, currencySymbol)} savings on Avalanche`
                 : interestDiff !== null && interestDiff < 0
-                  ? `Snowball saves ${formatCurrency(Math.abs(interestDiff), currencySymbol)} interest${monthsDiff && monthsDiff < 0 ? ` and ${Math.abs(monthsDiff)} mo` : ''} vs. Avalanche.`
+                  ? `${formatCurrency(Math.abs(interestDiff), currencySymbol)} savings on Snowball`
                   : monthsDiff !== null && monthsDiff > 0
-                    ? `Avalanche saves ${monthsDiff} mo vs. Snowball with equal interest.`
+                    ? `Avalanche · ${monthsDiff} mo faster`
                     : monthsDiff !== null && monthsDiff < 0
-                      ? `Snowball saves ${Math.abs(monthsDiff)} mo vs. Avalanche with equal interest.`
-                      : 'Both methods project the same payoff date and total interest.'
-              : 'Snowball pays smallest balances first for faster momentum. Avalanche targets highest APR first to minimize interest.';
+                      ? `Snowball · ${Math.abs(monthsDiff)} mo faster`
+                      : 'Same estimate'
+              : 'Comparison unavailable';
             return (
               <Card style={{ paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, gap: comparisonExpanded ? 10 : 0, overflow: 'hidden' }}>
                 {isInspire ? <InspireCornerArt kind="corner-wave" borderRadius={16} /> : null}
@@ -1982,10 +1974,10 @@ export const DebtScreen = memo(function DebtScreen({
                   }}
                   style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', minHeight: 28, gap: 8 }]}
                 >
-                  <Text style={[ui.heading, { fontSize: 15, flex: 1, minWidth: 0 }]}>Snowball vs. Avalanche</Text>
-                  <View style={[ui.row, { alignItems: 'center', gap: 6, flexShrink: 0 }]}>
+                  <Text numberOfLines={1} style={[ui.heading, { fontSize: 14.5, letterSpacing: -0.25, flex: 1, minWidth: 0 }]}>Snowball vs. Avalanche</Text>
+                  <View style={[ui.row, { alignItems: 'center', gap: 6, flexShrink: 1, maxWidth: '38%' }]}>
                     {!comparisonExpanded && collapsedBadge ? (
-                      <Text numberOfLines={1} style={[ui.small, { color: interestDiff && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: '700' }]}>
+                      <Text numberOfLines={1} style={[ui.small, { maxWidth: 90, flexShrink: 1, textAlign: 'right', fontSize: 11, color: interestDiff && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: '700' }]}>
                         {collapsedBadge}
                       </Text>
                     ) : null}
@@ -2014,7 +2006,7 @@ export const DebtScreen = memo(function DebtScreen({
                         <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border }} />
                       </>
                     ) : null}
-                    <Text style={[ui.small, { color: hasMethodComparison && interestDiff !== null && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: hasMethodComparison && interestDiff !== null && interestDiff !== 0 ? '700' : '500' }]}>
+                    <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={[ui.small, { color: hasMethodComparison && interestDiff !== null && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: hasMethodComparison && interestDiff !== null && interestDiff !== 0 ? '700' : '500' }]}>
                       {comparisonTakeaway}
                     </Text>
                   </View>
@@ -2223,21 +2215,6 @@ export const DebtScreen = memo(function DebtScreen({
                 </View>
               );
             })() : <Card><Text style={ui.small}>Enter a valid amount to view the payoff order.</Text></Card>}
-          <Card style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8, borderRadius: 16 }}>
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: consolidationExpanded }} onPress={() => setConsolidationExpanded(open => !open)} style={[ui.row, { minHeight: 44, justifyContent: 'space-between', alignItems: 'center' }]}>
-              <Text style={[ui.small, { color: palette.text, fontWeight: '700', flex: 1 }]}>Compare 0% transfer / consolidation</Text>
-              <AppIcon name={consolidationExpanded ? 'chevronDown' : 'chevronRight'} size={16} color={palette.muted} />
-            </Pressable>
-            {consolidationExpanded ? <View style={{ gap: 10 }}>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {consolidationDebts.map(debt => { const selected = selectedConsolidationIds.includes(debt.id); return <Pressable key={debt.id} accessibilityRole="checkbox" accessibilityState={{ checked: selected }} onPress={() => { setConsolidationIds(selected ? selectedConsolidationIds.filter(id => id !== debt.id) : [...selectedConsolidationIds, debt.id]); }} style={{ borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1, borderColor: selected ? palette.brand : palette.border, backgroundColor: selected ? palette.selection : palette.raised }}><Text style={[ui.small, { color: selected ? palette.accentInk : palette.text }]}>{debt.name}</Text></Pressable>; })}
-              </View>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {([{ label: 'Offer APR %', value: offerApr, onChange: setOfferApr }, { label: 'Fee %', value: offerFee, onChange: setOfferFee }, { label: 'Monthly $', value: consolidationPaymentValue, onChange: setConsolidationPayment }] as const).map(input => <View key={input.label} style={{ flex: 1, gap: 4 }}><Text style={[ui.small, { color: palette.muted }]}>{input.label}</Text><TextInput accessibilityLabel={input.label} keyboardType="decimal-pad" value={input.value} onChangeText={input.onChange} style={{ minHeight: 40, borderWidth: 1, borderColor: palette.border, borderRadius: 8, paddingHorizontal: 8, color: palette.text }} /></View>)}
-              </View>
-              {consolidationResult ? <View style={{ alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, backgroundColor: consolidationResult.worthIt ? (isLight ? '#DCFCE7' : 'rgba(74,222,128,0.16)') : (isLight ? '#FFE4DE' : 'rgba(240,139,120,0.16)') }}><Text style={{ fontSize: 12, fontWeight: '700', color: consolidationResult.worthIt ? (isLight ? '#166534' : '#86EFAC') : (isLight ? '#9A3412' : '#F0A090') }}>{consolidationResult.worthIt ? `Saves ${formatCurrency(moneyToMajor(consolidationResult.netSavings), currencySymbol)} net · Break-even ${consolidationResult.breakEvenMonths ?? '—'} mo` : `Costs ${formatCurrency(Math.abs(moneyToMajor(consolidationResult.netSavings)), currencySymbol)} more after fee`}</Text></View> : null}
-            </View> : null}
-          </Card>
         </> : <>
           {mortgageDebts.filter(item => item.balance > 0).map(item => {
             const escrow = mortgageEscrowByDebtId[item.id];
@@ -2301,7 +2278,7 @@ export const DebtScreen = memo(function DebtScreen({
           <View style={{ width: 38, height: 4, borderRadius: 2, backgroundColor: palette.border, alignSelf: 'center', marginTop: 10, marginBottom: 4 }} />
           <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 }]}>
             <View style={[ui.row, { flex: 1, minWidth: 0, gap: 10 }]}>
-              <View style={[ui.iconCircle, { backgroundColor: appearanceColor(selected.category === 'Mortgage' ? '#60A5FA' : selected.category === 'Auto loan' ? '#60A5FA' : '#76DCB9', isLight) + '18', borderWidth: 0 }]}><AppIcon name={selected.category === 'Mortgage' ? 'homeLoan' : selected.category === 'Auto loan' ? 'auto' : 'creditCard'} color={appearanceColor(selected.category === 'Mortgage' ? '#60A5FA' : selected.category === 'Auto loan' ? '#60A5FA' : '#76DCB9', isLight)} size={20} /></View>
+              <AccountMark name={selected.name} category={selected.category} size={38} />
               <View style={{ flex: 1, minWidth: 0 }}><Text accessibilityRole="header" style={ui.heading}>{selected.name}</Text><Text style={ui.small}>{selected.category}</Text></View>
             </View>
             <Pressable accessibilityRole="button" accessibilityLabel="Close account details" onPress={backToAccounts} style={ui.button}><AppIcon name="close" size={20} color={palette.muted} /></Pressable>
@@ -2348,18 +2325,18 @@ export const DebtScreen = memo(function DebtScreen({
               <AppIcon name="info" size={14} color={palette.onHero} />
             </Pressable>
           </View>
-          <View style={[ui.row, { gap: 10 }]}><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>APR</Text><Text style={[ui.heading, { color: selected.apr < 15 ? palette.posInk : palette.neg }]}>{selected.apr}%</Text></View><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>Minimum / month</Text><Text style={ui.heading}>{formatCurrency(selected.minimumPayment, currencySymbol)}</Text></View></View>
+          <View style={[ui.row, { gap: 10 }]}><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>APR</Text><Text style={[ui.heading, { color: selected.apr < 15 ? palette.posInk : palette.neg }]}>{selected.apr}%</Text></View><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>Minimum / month</Text><AmountText style={ui.heading} value={formatCurrency(selected.minimumPayment, currencySymbol)} /></View></View>
           <Card style={{ paddingVertical: 4, paddingHorizontal: 16, borderRadius: 14 }}>
             <Term label="Due day" value={selected.dueDay ? formatOrdinal(selected.dueDay) : 'Not set'} />
             <Term label="Estimated payoff" value={projection?.projectedPayoffLabel ?? 'No active projection'} />
             {selected.category === 'Credit card' ? (
               <>
-                <Term label="Credit limit" value={selected.creditLimit === null ? 'Not set' : formatCurrency(selected.creditLimit, currencySymbol)} />
-                <Term label="Annual fee" value={selected.annualFeeAmount != null ? formatCurrency(selected.annualFeeAmount, currencySymbol) : 'Not set'} />
+                <Term label="Credit limit" value={selected.creditLimit === null ? 'Not set' : formatCurrency(selected.creditLimit, currencySymbol)} amount={selected.creditLimit !== null} />
+                <Term label="Annual fee" value={selected.annualFeeAmount != null ? formatCurrency(selected.annualFeeAmount, currencySymbol) : 'Not set'} amount={selected.annualFeeAmount != null} />
               </>
             ) : null}
             {selected.category === 'Mortgage' ? (
-              <Term label="Monthly escrow" value={selectedEscrow !== undefined ? formatCurrency(selectedEscrow, currencySymbol) : 'Not set'} />
+              <Term label="Monthly escrow" value={selectedEscrow !== undefined ? formatCurrency(selectedEscrow, currencySymbol) : 'Not set'} amount={selectedEscrow !== undefined} />
             ) : null}
           </Card>
           {(selected.category === 'Mortgage' || selected.category === 'Auto loan') && selected.balance > 0 ? (() => {
@@ -2402,10 +2379,16 @@ export const DebtScreen = memo(function DebtScreen({
               const estAfter = projectedLoanBalanceAfterPrincipal(selected.balance, nextSplit.principal, currencyCode);
               return (
                 <Card style={{ paddingHorizontal: 16, paddingVertical: 14, borderRadius: 14, gap: 8 }}>
-                  <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
-                    <Text style={ui.heading}>Next payment estimate</Text>
+                  <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }]}>
+                    <Text style={[ui.heading, { flexShrink: 1 } ]}>Next payment estimate</Text>
                     {selected.category === 'Mortgage' && selectedEscrow !== undefined ? (
-                      <Text style={[ui.small, { color: palette.muted }]}>{`P&I ${formatCurrency(Math.max(0, roundToCurrencyScale(selected.minimumPayment - nextSplit.escrow, currencyCode)), currencySymbol)}`}</Text>
+                      <View style={[ui.row, { flexShrink: 1, alignItems: 'center', justifyContent: 'flex-end', gap: 4 }]}>
+                        <Text style={[ui.small, { color: palette.muted }]}>P&I</Text>
+                        <AmountText
+                          value={formatCurrency(Math.max(0, roundToCurrencyScale(selected.minimumPayment - nextSplit.escrow, currencyCode)), currencySymbol)}
+                          style={[ui.small, { color: palette.muted, flexShrink: 1, textAlign: 'right' }]}
+                        />
+                      </View>
                     ) : autoEst ? (
                       <Text style={[ui.small, { color: palette.muted }]}>{`${formatCurrency(autoEst.dailyInterestCost, currencySymbol)}/day`}</Text>
                     ) : null}
@@ -2467,38 +2450,14 @@ export const DebtScreen = memo(function DebtScreen({
                 onPress={() => setTimelineExpanded(current => !current)}
                 style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}
               >
-                <View style={{ gap: 2 }}>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                   <Text style={ui.heading}>Payoff timeline</Text>
-                  <Text style={ui.small}>{`${projection.monthlySchedule.length} monthly ${projection.monthlySchedule.length === 1 ? 'step' : 'steps'} · est. ${formatCurrency(projection.monthlySchedule.reduce((sum, row) => sum + row.interest, 0), currencySymbol)} interest`}</Text>
+                  <Text style={ui.small}>{`${projection.monthlySchedule.length} mo. · ${formatCurrency(projection.monthlySchedule.reduce((sum, row) => sum + row.interest, 0), currencySymbol)} est. int.`}</Text>
                 </View>
                 <AppIcon name={timelineExpanded ? 'chevronDown' : 'chevronRight'} size={16} color={palette.brand} />
               </Pressable>
               {timelineExpanded ? (
-                <View style={{ backgroundColor: palette.raised, borderRadius: 12, padding: 10 }}>
-                  <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
-                    {['Month', 'Payment', 'Interest', 'Balance'].map((label, column) => (
-                      <Text key={label} style={[ui.small, { flex: 1, fontWeight: '700', textAlign: column ? 'right' : 'left' }]}>{label}</Text>
-                    ))}
-                  </View>
-                  <FlatList
-                    data={projection.monthlySchedule}
-                    keyExtractor={(_, rowIndex) => `${selected.id}-tl-${rowIndex}`}
-                    style={{ maxHeight: 224 }}
-                    nestedScrollEnabled
-                    initialNumToRender={12}
-                    maxToRenderPerBatch={12}
-                    windowSize={5}
-                    removeClippedSubviews
-                    renderItem={({ item: row }) => (
-                      <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>
-                        <Text style={[ui.text, { flex: 1, fontSize: 13 }]}>{row.month}</Text>
-                        <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.payment, currencySymbol)}</Text>
-                        <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.interest, currencySymbol)}</Text>
-                        <Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.balance, currencySymbol)}</Text>
-                      </View>
-                    )}
-                  />
-                </View>
+                <ProjectionSchedule account={projection} currencySymbol={currencySymbol} maxHeight={224} />
               ) : null}
             </Card>
           ) : null}
@@ -2540,10 +2499,7 @@ export const DebtScreen = memo(function DebtScreen({
             householdTimeZone={householdTimeZone}
             canEdit={canEdit}
             hasAddTransaction={Boolean(onAddTransaction)}
-            onSelectTransaction={onSelectTransaction ? tx => {
-              backToAccounts();
-              onSelectTransaction(tx);
-            } : undefined}
+            onSelectTransaction={renderTransactionDetails ? setDetailTransaction : undefined}
           />
         )}
         {section === 'Detail' && (() => {
@@ -3240,6 +3196,7 @@ export const DebtScreen = memo(function DebtScreen({
 
 
 
+      {selected && detailTransaction ? renderTransactionDetails?.(detailTransaction, () => setDetailTransaction(null)) : null}
       {selected && canEdit && onAddTransaction && showAccountTxModal ? (
         <AccountQuickTransactionModal
           key={selected.id}
@@ -3806,7 +3763,7 @@ function ExtraAmountRow({
 
   return (
     <View style={{ gap: 6 }}>
-      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }]}>
         <Text style={[ui.small, { color: palette.muted, fontWeight: '700' }]}>{label}</Text>
         {headerRight ?? null}
       </View>
@@ -3959,16 +3916,61 @@ function ScenarioAllocationRow({ account, item, category, index, currencySymbol,
   );
 }
 
-function ProjectionSchedule({ account, currencySymbol }: { account: PayoffPlanResult['payoffOrder'][number]; currencySymbol: string }) {
+const payoffScheduleColumns = [
+  { label: 'Mo.', name: 'Month', flex: 0.6 },
+  { label: 'Pymt', name: 'Payment', flex: 1.15 },
+  { label: 'Int.', name: 'Interest', flex: 1 },
+  { label: 'Bal', name: 'Balance', flex: 1.25 },
+] as const;
+const payoffScheduleMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatScheduleMonth(label: string): string {
+  const [month, year] = label.split(' ');
+  const monthNumber = payoffScheduleMonths.indexOf(month) + 1;
+  return monthNumber > 0 && year?.length === 4 ? `${String(monthNumber).padStart(2, '0')}/${year.slice(-2)}` : label;
+}
+
+function ProjectionSchedule({ account, currencySymbol, maxHeight = 280 }: {
+  account: PayoffPlanResult['payoffOrder'][number];
+  currencySymbol: string;
+  maxHeight?: number;
+}) {
   const { palette } = useNativeAppearance();
+  const rowStyle = { gap: 4, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border };
   return (
-      <View style={{ backgroundColor: palette.raised, borderRadius: 12, padding: 10, marginTop: 10 }}>
-        <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled>
-          <View style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}>{['Month', 'Payment', 'Interest', 'Balance'].map((label, column) => <Text key={label} style={[ui.small, { flex: 1, fontWeight: '700', textAlign: column ? 'right' : 'left' }]}>{label}</Text>)}</View>
-          {account.monthlySchedule.map((row, rowIndex) => <View key={`${account.id}-${rowIndex}`} style={[ui.row, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: palette.border }]}><Text style={[ui.text, { flex: 1, fontSize: 13 }]}>{row.month}</Text><Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.payment, currencySymbol)}</Text><Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.interest, currencySymbol)}</Text><Text style={[ui.text, { flex: 1, fontSize: 13, textAlign: 'right' }]}>{formatCurrency(row.balance, currencySymbol)}</Text></View>)}
-          {!account.monthlySchedule.length ? <Text style={ui.small}>Projection unavailable.</Text> : null}
-        </ScrollView>
+    <View style={{ backgroundColor: palette.raised, borderRadius: 12, padding: 8, marginTop: 8 }}>
+      <View style={[ui.row, rowStyle]}>
+        {payoffScheduleColumns.map(({ label, name, flex }, index) => (
+          <Text key={name} accessibilityLabel={name} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}
+            style={[ui.small, { flex, minWidth: 0, fontWeight: '700', textAlign: index === 0 ? 'left' : 'right' }]}>
+            {label}
+          </Text>
+        ))}
       </View>
+      <FlatList
+        data={account.monthlySchedule}
+        keyExtractor={(_, index) => `${account.id}-${index}`}
+        style={{ maxHeight }}
+        nestedScrollEnabled
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={5}
+        removeClippedSubviews
+        ListEmptyComponent={<Text style={ui.small}>Projection unavailable.</Text>}
+        renderItem={({ item: row }) => (
+          <View style={[ui.row, rowStyle]}>
+            <Text accessibilityLabel={row.month} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}
+              style={[ui.text, { flex: payoffScheduleColumns[0].flex, minWidth: 0, fontSize: 12, fontVariant: ['tabular-nums'] }]}>
+              {formatScheduleMonth(row.month)}
+            </Text>
+            {[row.payment, row.interest, row.balance].map((amount, index) => (
+              <AmountText key={payoffScheduleColumns[index + 1].name} value={formatCurrency(amount, currencySymbol)}
+                style={[ui.text, { flex: payoffScheduleColumns[index + 1].flex, fontSize: 12, textAlign: 'right' }]} />
+            ))}
+          </View>
+        )}
+      />
+    </View>
   );
 }
 
@@ -4045,6 +4047,13 @@ function ProjectionRow({
   );
 }
 
-function Term({ label, value }: { label: string; value: string }) {
-  return <View style={[ui.divider, ui.row, { justifyContent: 'space-between' }]}><Text style={[ui.small, { flex: 1, minWidth: 0 }]}>{label}</Text><Text style={[ui.heading, { fontSize: 15, textAlign: 'right', flex: 1 }]}>{value}</Text></View>;
+function Term({ label, value, amount = false }: { label: string; value: string; amount?: boolean }) {
+  return (
+    <View style={[ui.divider, ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+      <Text style={[ui.small, { flex: 1, minWidth: 0 }]}>{label}</Text>
+      {amount
+        ? <AmountText value={value} style={[ui.heading, { fontSize: 15, textAlign: 'right', flex: 1, minWidth: 0 }]} />
+        : <Text style={[ui.heading, { fontSize: 15, textAlign: 'right', flex: 1 }]}>{value}</Text>}
+    </View>
+  );
 }

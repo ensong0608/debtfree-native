@@ -32,7 +32,7 @@ import {
 import { FiveTabShell, HomePaneVisibilityContext } from '../FiveTabShell';
 import { useTabScrollReset } from '../components/TabShellContext';
 import { DebtScreen } from './DebtScreen';
-import { TransactionsScreen } from './TransactionsScreen';
+import { TransactionDetailsSheet, TransactionsScreen } from './TransactionsScreen';
 import { BudgetScreen } from './BudgetScreen';
 import { ProgressScreen } from './ProgressScreen';
 import { SettingsScreen } from './SettingsScreen';
@@ -413,7 +413,6 @@ export function HomeScreen({
   const homeScrollRef = useRef<ComponentRef<typeof NativeScrollView>>(null);
   const pairingReviewY = useRef(0);
   const upcomingSectionY = useRef(0);
-  const [showAllUpcoming, setShowAllUpcoming] = useState(false);
   const [payUpcomingTarget, setPayUpcomingTarget] = useState<PayNowTarget | null>(null);
   const [welcomePending, setWelcomePending] = useState(false);
   const welcomeShownRef = useRef(false);
@@ -775,7 +774,7 @@ export function HomeScreen({
           ? 'Over planned budget'
           : safeExtra?.status === 'tight'
             ? 'Tight cashflow · 14d bills covered'
-            : 'Surplus after bills & 14d due';
+            : 'Available after bills & 14d due';
     syncAndroidHomeWidget({
       safeToSpendText,
       subtitleText,
@@ -821,8 +820,8 @@ export function HomeScreen({
     [trackingMode, futureUpcomingItems, isAssetsVisibleBill],
   );
   const upcomingItems = useMemo(
-    () => (showAllUpcoming ? displaySortedUpcomingItems : displaySortedUpcomingItems.slice(0, 4)),
-    [showAllUpcoming, displaySortedUpcomingItems],
+    () => displaySortedUpcomingItems.slice(0, 4),
+    [displaySortedUpcomingItems],
   );
 
   const overdueItems = useMemo(
@@ -1560,7 +1559,7 @@ export function HomeScreen({
     }
   }, [canEdit, requireConfirmedSettings, clearErrors, onUpdateOnboardingData, markSettingsUncertain]);
 
-  const handleSaveBudgetIncome = useCallback(async (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'additionalIncomes'>) => {
+  const handleSaveBudgetIncome = useCallback(async (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>) => {
     await saveBudgetSettings(patch);
   }, [saveBudgetSettings]);
 
@@ -1645,7 +1644,6 @@ export function HomeScreen({
 
   const closeWelcome = useCallback(() => setWelcomePending(false), []);
   const closePaySheet = useCallback(() => setPayUpcomingTarget(null), []);
-  const toggleShowAllUpcoming = useCallback(() => setShowAllUpcoming(value => !value), []);
 
   const { hasAutoDebt, displayEstimateDate, freedomPercent } = useMemo(() => {
     const nonMortgageDebts = activeDebts(onboardingData.debts);
@@ -1728,12 +1726,32 @@ export function HomeScreen({
     accountDeletionEnabled,
   ]);
 
+  const renderTransactionDetails = useCallback((tx: LedgerTransaction, close: () => void) => (
+    <TransactionDetailsSheet
+      key={tx.id}
+      tx={tx}
+      debts={onboardingData.debts}
+      transactions={transactions}
+      cashAccountCount={cashAccounts.length}
+      recurringBills={recurringBills}
+      obligationSchedules={onboardingData.obligationSchedules}
+      loanBillPairs={loanBillPairs}
+      historicalBillIdsByDebtId={historicalLoanBillIds}
+      mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId ?? {}}
+      currencyCode={currencyCode}
+      currencySymbol={currencySymbol}
+      householdTimeZone={householdTimeZone}
+      canEdit={canEdit}
+      onClose={close}
+      onUpdateTransaction={onUpdateTransaction}
+      onDeleteTransaction={onDeleteTransaction}
+    />
+  ), [onboardingData.debts, transactions, cashAccounts.length, recurringBills, onboardingData.obligationSchedules, loanBillPairs, historicalLoanBillIds, onboardingData.mortgageEscrowByDebtId, currencyCode, currencySymbol, householdTimeZone, canEdit, onUpdateTransaction, onDeleteTransaction]);
+
   const renderDebt = useCallback((
     targetDebtId: string | null,
     clearTarget: () => void,
     section: string,
-    _resetKey: number,
-    navigate: (tab: NavigationTabIconName, section?: string) => void,
   ) => (
     <DebtScreen
       key={refreshOwnerKey}
@@ -1779,7 +1797,7 @@ export function HomeScreen({
       householdTimeZone={householdTimeZone}
       onAddTransaction={onAddTransaction}
       onRecordBillPayment={onRecordBillPayment}
-      onSelectTransaction={tx => navigate('transactions', tx.id)}
+      renderTransactionDetails={renderTransactionDetails}
       cashAccounts={cashAccounts}
       savingsGoals={savingsGoals}
       irregularBillScheduleByBillId={onboardingData.irregularBillScheduleByBillId}
@@ -1789,10 +1807,20 @@ export function HomeScreen({
       onSaveNewDebt={handleSaveNewDebt}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
+      primaryIncomeAmount={onboardingData.primaryIncomeAmount}
+      primaryPayFrequency={onboardingData.primaryPayFrequency}
+      primaryPaydayDate={onboardingData.primaryPaydayDate}
+      primarySemiMonthlyDays={onboardingData.primarySemiMonthlyDays}
+      additionalIncomes={onboardingData.additionalIncomes}
     />
   ), [
     refreshOwnerKey,
     onboardingData.debts,
+    onboardingData.primaryIncomeAmount,
+    onboardingData.primaryPayFrequency,
+    onboardingData.primaryPaydayDate,
+    onboardingData.primarySemiMonthlyDays,
+    onboardingData.additionalIncomes,
     archivedPaidOffIds,
     closeDebtEditor,
     plan,
@@ -1833,6 +1861,7 @@ export function HomeScreen({
     onDeleteCashAccount,
     onReconcileCashAccount,
     handleSaveNewDebt,
+    renderTransactionDetails,
     cardLayoutOwnerKey,
     hapticsEnabled,
   ]);
@@ -1852,9 +1881,12 @@ export function HomeScreen({
       debts={onboardingData.debts}
       cashAccounts={cashAccounts}
       savingsGoals={savingsGoals}
+      primaryIncomeName={onboardingData.primaryIncomeName}
       primaryIncomeAmount={onboardingData.primaryIncomeAmount}
       primaryMonthlyIncome={onboardingData.primaryMonthlyIncome}
       primaryPayFrequency={onboardingData.primaryPayFrequency}
+      primaryPaydayDate={onboardingData.primaryPaydayDate}
+      primarySemiMonthlyDays={onboardingData.primarySemiMonthlyDays}
       additionalIncomes={onboardingData.additionalIncomes}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       onOpenCashAccounts={() => navigate('debt', 'Accounts')}
@@ -1891,9 +1923,12 @@ export function HomeScreen({
     onboardingData.debts,
     cashAccounts,
     savingsGoals,
+    onboardingData.primaryIncomeName,
     onboardingData.primaryIncomeAmount,
     onboardingData.primaryMonthlyIncome,
     onboardingData.primaryPayFrequency,
+    onboardingData.primaryPaydayDate,
+    onboardingData.primarySemiMonthlyDays,
     onboardingData.additionalIncomes,
     cardLayoutOwnerKey,
     archivedPaidOffIds,
@@ -1937,6 +1972,8 @@ export function HomeScreen({
       transactions={transactions}
       recurringBills={recurringBills}
       historicalBillIdsByDebtId={historicalLoanBillIds}
+      excludedObligationDebtIds={loanRuntime.excludedDebtIds}
+      excludedObligationBillIds={archivedLinkedBillIds}
       canEdit={canEdit}
       onAddRecurringBill={onAddRecurringBill}
       onDeleteRecurringBill={onDeleteRecurringBill}
@@ -1945,7 +1982,7 @@ export function HomeScreen({
       onEditDebt={debtId => navigate('debt', debtId)}
       onAddLoan={(category, prefill) => openNewDebtEditor(category, prefill)}
       onEditLoan={openEditDebtEditor}
-      onOpenPurchase={transactionId => navigate('transactions', transactionId)}
+      renderTransactionDetails={renderTransactionDetails}
       onSaveIncome={handleSaveBudgetIncome}
       onSaveVariableCategoryCaps={handleSaveVariableCategoryCaps}
       onSaveVariableCategoryRollovers={handleSaveVariableCategoryRollovers}
@@ -1972,12 +2009,15 @@ export function HomeScreen({
     transactions,
     recurringBills,
     historicalLoanBillIds,
+    loanRuntime.excludedDebtIds,
+    archivedLinkedBillIds,
     canEdit,
     onAddRecurringBill,
     onDeleteRecurringBill,
     onSaveObligationSchedule,
     openNewDebtEditor,
     openEditDebtEditor,
+    renderTransactionDetails,
     handleSaveBudgetIncome,
     handleSaveVariableCategoryCaps, handleSaveVariableCategoryRollovers, handleSaveVariableCategoryCapSettings, handleSaveIrregularBillSchedules,
     handleSaveLoanBillPairings,
@@ -2067,7 +2107,8 @@ export function HomeScreen({
             onClose={closeWelcome}
             name={greetingName}
             timeZone={householdTimeZone}
-            overdue={displayOverdueItems}
+            currencySymbol={currencySymbol}
+            overdue={displayOverdueItems.map(item => ({ ...item, amount: moneyToMajor(item.remainingAmount) }))}
             upcoming={displayFutureUpcomingItems}
             pendingCount={displayPendingTxCount}
             status={reloading ? 'Refreshing your data...' : localError || (reloadFeedback?.kind !== 'success' ? reloadFeedback?.message : '') || (!financeRecordsVerified ? 'Financial data is not yet verified. Attention items may be incomplete.' : '')}
@@ -2101,8 +2142,8 @@ export function HomeScreen({
             onUpdateTransaction={onUpdateTransaction}
             readOnly={!canEdit}
           />
-          <View style={[styles.homeHeader, { backgroundColor: 'transparent', borderBottomWidth: 0, paddingVertical: 4 }]}>
-            <View style={styles.logoBrand} accessible accessibilityRole="header" accessibilityLabel="BitLess">
+          <View style={[ui.header, { backgroundColor: 'transparent', borderWidth: 0, borderBottomWidth: 0, elevation: 0, shadowOpacity: 0 }]}>
+            <View style={[ui.row, { justifyContent: 'space-between' }]}><View style={[ui.row, { gap: 10 }]} accessible accessibilityRole="header" accessibilityLabel="BitLess">
               <BitLessMark />
               <Text style={[styles.logoText, { color: palette.text, fontSize: 16, fontWeight: '700' }]}>BitLess</Text>
             </View>
@@ -2116,6 +2157,7 @@ export function HomeScreen({
               >
                 <AppIcon name="settings" size={18} color={isInspire ? palette.accentInk : palette.muted} />
               </Pressable>
+            </View>
             </View>
           </View>
 
@@ -2177,8 +2219,8 @@ export function HomeScreen({
                             ? 'No accounts added'
                             : !incomeConfigured
                               ? 'Income not set'
-                              : homeHero.statusPill === 'SURPLUS'
-                                ? 'Monthly budget surplus'
+                              : homeHero.statusPill === 'AVAILABLE'
+                                ? 'Monthly budget available'
                                 : homeHero.statusPill === 'TIGHT'
                                   ? 'Balanced monthly plan'
                                   : homeHero.statusPill === 'SHORTFALL'
@@ -2209,7 +2251,7 @@ export function HomeScreen({
                                     />
                                   </View>
                                   <Text style={[ui.small, { color: palette.homeSecondary, fontWeight: '600' }]}>
-                                    {homeHero.subtitle}
+                                    {homeHero.subtitle.replace(/\s*\u00b7\s*/g, '  ')}
                                   </Text>
                                 </View>
                                 <View style={{ alignItems: 'flex-end', gap: 6 }}>
@@ -2225,15 +2267,13 @@ export function HomeScreen({
                                       {homeHero.statusPill}
                                     </Text>
                                   </View>
-                                  <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14 }} />
+                                  <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14, marginBottom: 6 }} />
                                 </View>
                               </View>
 
                               <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
                                 <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
-                                    {heroPrimaryText}
-                                  </Text>
+                                  <AmountText value={heroPrimaryText} style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} />
                                 </View>
                                 <View style={{
                                   minWidth: 88,
@@ -2347,7 +2387,7 @@ export function HomeScreen({
                             />
                           </View>
                           <Text style={[ui.small, { color: palette.homeSecondary, fontWeight: '600' }]}>
-                            {isZeroDebtVerified ? 'Safe to Spend · Monthly surplus' : hasAutoDebt ? 'Cards / Loans & Auto' : 'Cards & Loans'}
+                            {isZeroDebtVerified ? 'Safe to Spend · Available' : hasAutoDebt ? 'Cards / Loans & Auto' : 'Cards & Loans'}
                           </Text>
                         </View>
                         <View style={{ alignItems: 'flex-end', gap: 6 }}>
@@ -2363,7 +2403,7 @@ export function HomeScreen({
                               {isZeroDebtVerified ? '$0 OWED' : 'ESTIMATE'}
                             </Text>
                           </View>
-                          <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14 }} />
+                          <InspireQuote slot="heroCorner" tiltDeg={-2.2} color={palette.homeQuote} style={{ textAlign: 'right', fontSize: 11.5, lineHeight: 14, marginBottom: 6 }} />
                         </View>
                       </View>
 
@@ -2396,16 +2436,6 @@ export function HomeScreen({
                         </View>
                       </View>
 
-                      {!isZeroDebtVerified && safeExtra?.status === 'surplus' && safeExtra.safeExtraAmount > 0 && plan.firstTarget ? (
-                        <View style={[ui.row, { gap: 8, flexWrap: 'wrap', alignItems: 'center' }]}>
-                          <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: '#D5F5DC' }}>
-                            <Text style={{ color: '#185A2B', fontSize: 12, fontWeight: '700' }}>{`Safe Extra: ${formatCurrency(safeExtra.safeExtraAmount, currencySymbol)}`}</Text>
-                          </View>
-                          <Pressable accessibilityRole="button" onPress={() => { setStrategyBoostAmount(safeExtra.safeExtraAmount); navigate('debt', 'Strategy'); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1, borderColor: palette.homeBorder }}>
-                            <Text style={{ color: palette.homeInk, fontSize: 12, fontWeight: '700' }}>Boost #1</Text>
-                          </Pressable>
-                        </View>
-                      ) : null}
                       <View style={{ flexDirection: 'row', gap: 6 }}>
                         {[0, 1, 2, 3, 4, 5, 6].map(segmentIdx => {
                           const barPercent = isZeroDebtVerified ? Math.max(0, Math.min(100, zeroDebtSavingsRate ?? 0)) : freedomPercent;
@@ -2437,7 +2467,7 @@ export function HomeScreen({
                           <InspireQuote slot="heroFooter" color={palette.homeQuote} style={{ flex: 1, fontSize: 12 }} />
                         ) : (
                           <Text style={[ui.small, { flex: 1, color: palette.homeSecondary, fontSize: 11.5 }]}>
-                            {isZeroDebtVerified ? 'Keep your monthly surplus growing.' : 'Keep building your freedom.'}
+                            {isZeroDebtVerified ? 'Keep your monthly savings growing.' : 'Keep building your freedom.'}
                           </Text>
                         )}
                         <Pressable
@@ -2449,7 +2479,9 @@ export function HomeScreen({
                             ui.row,
                             isInspire
                               ? { gap: 4, alignItems: 'center', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.homePillBg, borderWidth: 1.5, borderColor: palette.brand }
-                              : { gap: 4, alignItems: 'center', paddingVertical: 4 },
+                              : palette.homeInk.toUpperCase() === '#FFFFFF'
+                                ? { gap: 4, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: 'rgba(9, 13, 20, 0.44)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.22)' }
+                                : { gap: 4, alignItems: 'center', paddingVertical: 4 },
                           ]}
                           onPress={() => navigate(isZeroDebtVerified ? 'budget' : 'debt', isZeroDebtVerified ? undefined : 'Strategy')}
                         >
@@ -2584,24 +2616,17 @@ export function HomeScreen({
                               {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={18} /> : null}
                               <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
                                 <Text accessibilityRole="header" style={ui.heading}>Upcoming</Text>
-                                {displaySortedUpcomingItems.length > 4 ? (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={trackingMode !== 'debt' ? 'See all upcoming obligations in Transactions' : (showAllUpcoming ? 'Show fewer upcoming bills' : 'Show all upcoming bills')}
-                                    style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
-                                    onPress={() => {
-                                      if (trackingMode !== 'debt') {
-                                        navigate('transactions', 'Upcoming');
-                                      } else {
-                                        toggleShowAllUpcoming();
-                                      }
-                                    }}
-                                  >
-                                    <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>
-                                      {trackingMode === 'debt' && showAllUpcoming ? 'Show less' : `See all (${displaySortedUpcomingItems.length})`}
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Open Forecast in Budget"
+                                  style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
+                                  onPress={() => navigate('budget', 'Forecast')}
+                                >
+                                  <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>
+                                    Forecast
+                                  </Text>
+                                  <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.brand} />
+                                </Pressable>
                               </View>
                               {upcomingItems.map((item, idx) => {
                                 const isPrimaryPay = !item.isPendingConfirmation && (isLight || idx === 0);
@@ -2741,7 +2766,7 @@ export function HomeScreen({
                                 </Text>
                               </View>
                               <Pressable accessibilityRole="button" accessibilityLabel="See all payoff strategy details" style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]} onPress={() => navigate('debt', 'Strategy')}>
-                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
+                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>See all</Text>
                                 <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
                               </Pressable>
                             </View>
@@ -2814,7 +2839,7 @@ export function HomeScreen({
                                 style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
                                 onPress={() => navigate('transactions')}
                               >
-                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.muted, fontWeight: isInspire ? '700' : '600' }]}>See all</Text>
+                                <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>See all</Text>
                                 <AppIcon name="chevronRight" size={14} color={isInspire ? palette.accentInk : palette.muted} />
                               </Pressable>
                             </View>
@@ -2975,7 +3000,6 @@ export function HomeScreen({
     hasAutoDebt,
     displayEstimateDate,
     plan.monthsToPayoff,
-    plan.firstTarget,
     safeExtra,
     plan.payoffOrder,
     freedomPercent,
@@ -2990,8 +3014,6 @@ export function HomeScreen({
     openEditDebtEditor,
     homeActiveDebts,
     upcomingItems,
-    showAllUpcoming,
-    toggleShowAllUpcoming,
     recentTxs,
     debtById,
     cashAccountById,

@@ -8,11 +8,24 @@ import { type RecurringBill } from './recurring-bills.ts';
 // @ts-ignore TS5097
 import { type LedgerTransaction } from './ledger.ts';
 // @ts-ignore TS5097
-import { extractBillIdFromTxId, extractBillIdsFromMemo } from './payment-matching.ts';
+import { extractBillIdFromTxId, extractBillIdsFromMemo, getTransactionCycleDate } from './payment-matching.ts';
 // @ts-ignore TS5097
 import { linkedDebtByBillId, type LoanBillPairingMap, unifiedLoanBudgetCategory, unifiedLoanRuntime } from './loan-bill-pairing.ts';
 // @ts-ignore TS5097
 import { type DebtItem } from '../onboarding-domain.ts';
+// @ts-ignore TS5097
+import { currentHouseholdMonth } from './calendar.ts';
+
+export function selectBudgetItemsForMonth<T extends { createdAt?: string }>(
+  items: readonly T[], month: string, timeZone?: string,
+): T[] {
+  return items.filter(({ createdAt }) => {
+    if (!createdAt) return true;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(createdAt)) return createdAt.slice(0, 7) <= month;
+    const created = new Date(createdAt);
+    return !Number.isFinite(created.getTime()) || currentHouseholdMonth(timeZone, created) <= month;
+  });
+}
 
 export type MonthlyCashflowSummary = Readonly<{
   totalIncome: number;
@@ -87,12 +100,14 @@ export function selectDebtPlanCommitment<T extends { category: string; balance: 
 /**
  * Actual extra paid above minimum payments in a specific month for credit cards
  * (including cards paid off during that month).
+ * Posting-month views apply the minimum once per cycle, to the earliest cash first.
  */
 export function calculateActualExtraCardPaymentsForMonth(params: {
   month: string;
   debts: readonly { id: string; category: string; minimumPayment: number }[];
   transactions: readonly LedgerTransaction[];
   currencyCode?: string;
+  bucketByPostingMonth?: boolean;
 }): number {
   const currency = params.currencyCode ?? params.transactions[0]?.amount.currency ?? 'USD';
   getCurrency(currency);
@@ -101,21 +116,27 @@ export function calculateActualExtraCardPaymentsForMonth(params: {
     if (debt.category !== 'Credit card') continue;
     eligibleDebts.set(debt.id, debt);
   }
-  const paidMinorByDebtId = new Map<string, number>();
+  const paymentsByCycle = new Map<string, { minimum: number; before: number; inMonth: number }>();
   for (const tx of params.transactions) {
-    if (tx.category !== 'payment' || tx.deletedAt != null || tx.isPending) continue;
-    const cycleMonth = (tx.appliesToDate ?? tx.date).slice(0, 7);
-    if (cycleMonth !== params.month || !tx.accountId) continue;
-    if (!eligibleDebts.has(tx.accountId)) continue;
-    if (tx.amount.currency !== currency) continue;
-    paidMinorByDebtId.set(tx.accountId, (paidMinorByDebtId.get(tx.accountId) ?? 0) + tx.amount.minorUnits);
+    if (tx.category !== 'payment' || tx.deletedAt != null || tx.isPending || !tx.accountId) continue;
+    const debt = eligibleDebts.get(tx.accountId);
+    if (!debt || tx.amount.currency !== currency) continue;
+    const cycleMonth = (getTransactionCycleDate(tx) ?? tx.date).slice(0, 7);
+    const month = params.bucketByPostingMonth ? tx.date.slice(0, 7) : cycleMonth;
+    if (month > params.month || (!params.bucketByPostingMonth && month !== params.month)) continue;
+    const key = `${cycleMonth}|${tx.accountId}`;
+    const paid = paymentsByCycle.get(key) ?? {
+      minimum: moneyFromMajor(Math.max(0, debt.minimumPayment), currency).minorUnits,
+      before: 0,
+      inMonth: 0,
+    };
+    if (month < params.month) paid.before += tx.amount.minorUnits;
+    else paid.inMonth += tx.amount.minorUnits;
+    paymentsByCycle.set(key, paid);
   }
   let extraMinor = 0;
-  for (const [debtId, paidMinor] of paidMinorByDebtId.entries()) {
-    const debt = eligibleDebts.get(debtId);
-    if (!debt) continue;
-    const minMinor = moneyFromMajor(Math.max(0, debt.minimumPayment), currency).minorUnits;
-    if (paidMinor > minMinor) extraMinor += paidMinor - minMinor;
+  for (const { minimum, before, inMonth } of paymentsByCycle.values()) {
+    extraMinor += Math.max(0, inMonth - Math.max(0, minimum - before));
   }
   return moneyToMajor(makeMoney(currency, extraMinor));
 }
@@ -509,20 +530,19 @@ export function summarizeMonthlyExpenses(params: {
   };
 
   const eligibleTransactions = transactions.filter(
-    tx => isEligibleExpenseTx(tx) && (params.bucketByCycleMonth ? (tx.appliesToDate ?? tx.date) : tx.date).slice(0, 7) === month,
+    tx => isEligibleExpenseTx(tx) && (params.bucketByCycleMonth ? (getTransactionCycleDate(tx) ?? tx.date) : tx.date).slice(0, 7) === month,
   );
   const paidEarlyCandidates = params.bucketByCycleMonth ? [] : transactions.filter(
     tx =>
       isEligibleExpenseTx(tx) &&
-      tx.appliesToDate != null &&
-      tx.appliesToDate.slice(0, 7) === month &&
-      tx.date.slice(0, 7) < month,
+      tx.date.slice(0, 7) < month &&
+      getTransactionCycleDate(tx)?.slice(0, 7) === month,
   );
 
   // An old linked bill can mirror a loan payment. Match by amount and actual date
   // within its due cycle so separate installments in the cycle remain counted.
   const loanPaymentKey = (debtId: string, tx: LedgerTransaction) =>
-    JSON.stringify([debtId, (tx.appliesToDate ?? tx.date).slice(0, 7), tx.date, tx.amount.minorUnits]);
+    JSON.stringify([debtId, (getTransactionCycleDate(tx) ?? tx.date).slice(0, 7), tx.date, tx.amount.minorUnits]);
 
   const classifyTransactions = (
     sourceTransactions: readonly LedgerTransaction[],
@@ -699,7 +719,7 @@ export function summarizeMonthlyExpenses(params: {
     }
   });
   paidEarlyForMonth.sort((a, b) =>
-    (a.tx.appliesToDate ?? '').localeCompare(b.tx.appliesToDate ?? '') ||
+    (getTransactionCycleDate(a.tx) ?? '').localeCompare(getTransactionCycleDate(b.tx) ?? '') ||
     b.tx.date.localeCompare(a.tx.date) ||
     b.tx.createdAt.localeCompare(a.tx.createdAt) ||
     a.tx.id.localeCompare(b.tx.id),
@@ -751,7 +771,7 @@ export function summarizeMonthlyExpenses(params: {
     transactions: sortedIncluded,
     paidEarlyForMonth,
     paidEarlyOutflow: params.bucketByCycleMonth
-      ? moneyToMajor(makeMoney(currencyCode, transactions.filter(tx => isEligibleExpenseTx(tx) && tx.date.slice(0, 7) === month && tx.appliesToDate != null && tx.appliesToDate.slice(0, 7) > month).reduce((sum, tx) => sum + tx.amount.minorUnits, 0)))
+      ? moneyToMajor(makeMoney(currencyCode, transactions.filter(tx => isEligibleExpenseTx(tx) && tx.date.slice(0, 7) === month && (getTransactionCycleDate(tx) ?? tx.date).slice(0, 7) > month).reduce((sum, tx) => sum + tx.amount.minorUnits, 0)))
       : moneyToMajor(makeMoney(currencyCode, paidEarlyForMonth.reduce((sum, entry) => sum + entry.tx.amount.minorUnits, 0))),
   };
 }

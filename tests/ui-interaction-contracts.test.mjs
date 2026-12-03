@@ -103,7 +103,7 @@ test('T-301: Sub-tabs persist across bottom-tab switches and Phase 3 clarity fea
   const tabCtx = readFileSync(new URL('../src/components/TabShellContext.tsx', import.meta.url), 'utf8');
   assert.match(tabCtx, /debtSection:\s*'Accounts'\s*\|\s*'Strategy'/);
   assert.match(tabCtx, /transactionsSection:\s*'History'\s*\|\s*'Upcoming'\s*\|\s*'Scheduled'/);
-  assert.match(tabCtx, /progressSection:\s*'Overview'\s*\|\s*'Utilization'\s*\|\s*'Milestones'/);
+  assert.match(tabCtx, /progressSection:\s*'Snapshot'\s*\|\s*'Utilization'\s*\|\s*'Milestones'/);
 
   const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
   assert.match(shell, /uiPreferences,\s*setUiPreferences/);
@@ -174,13 +174,13 @@ test('Tab switching and Transactions screen keep visited panes alive, defer seco
   assert.match(tx, /const HISTORY_PAGE_SIZE\s*=\s*30/);
   assert.match(tx, /const ScheduledSegment\s*=\s*memo\(/);
   assert.match(tx, /const TransactionHistoryRow\s*=\s*memo\(/);
-  assert.match(tx, /visibleHistoryRows\.map\(/);
+  assert.match(tx, /visibleHistoryRows\.reduce<LedgerTransaction\[\]\[\]>\(/);
   assert.match(tx, /Show more \(/);
   assert.match(tx, /\{showFilters \?/);
   assert.match(tx, /\{showHistoryDatePicker \?/);
   assert.match(tx, /\{canEdit && splitPlanState && splitPlanRow \?/);
   assert.match(tx, /\{editingTx !== null \?/);
-  assert.match(tx, /\{confirmDeleteTx !== null \?/);
+  assert.match(tx, /\{confirmDelete \? <ConfirmModal/);
   assert.match(tx, /\{confirmRemoveSplitRow !== null \?/);
 });
 
@@ -191,10 +191,10 @@ test('T-312: BudgetScreen implements swipeable Budget and Expense segments with 
 
   const budget = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
   assert.match(budget, /uiPreferences\.budgetSection/);
-  assert.match(budget, /segments=\{?\['Budget',\s*'Expense'\]\}?/);
+  assert.match(budget, /segments=\{?\['Budget',\s*'Expense',\s*'Forecast'\]\}?/);
   assert.match(budget, /renderSegment=/);
   assert.match(budget, /summarizeMonthlyExpenses/);
-  assert.match(budget, /CASH OUTFLOW/);
+  assert.match(budget, /Spent so far/);
   assert.match(budget, /DEBT TUG-OF-WAR/);
   assert.match(budget, /Paid to Debt/);
   assert.match(budget, /New Card Charges/);
@@ -203,7 +203,8 @@ test('T-312: BudgetScreen implements swipeable Budget and Expense segments with 
   assert.match(budget, /accessibilityLabel="Next expense month"/);
   assert.doesNotMatch(budget, /Actual Cash Flow|Cash to Debt Payments|Net Balance Change/);
   assert.doesNotMatch(budget, /Recorded expenses|Preview extra payment/);
-  assert.match(budget, /onOpenPurchase\?\.\(tx\.id\)/);
+  assert.match(budget, /onOpenPurchase\?\.\(tx\)/);
+  assert.match(budget, /renderTransactionDetails\?\.\(expenseTransaction, \(\) => setExpenseTransaction\(null\)\)/);
   assert.match(budget, /InspireCornerArt/);
   assert.match(budget, /hero-budget/);
   assert.match(budget, /hero-expense/);
@@ -241,6 +242,8 @@ test('T-329B: Pull-to-refresh settles cleanly with bounded timeouts, search sync
   assert.match(debt, /searchDirty/);
   assert.match(debt, /clearSearch/);
   assert.match(debt, /savingAccountTxRef/);
+  assert.match(debt, /onSelectTransaction=\{renderTransactionDetails \? setDetailTransaction : undefined\}/);
+  assert.match(debt, /renderTransactionDetails\?\.\(detailTransaction, \(\) => setDetailTransaction\(null\)\)/);
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /export const TransactionsScreen = memo\(/);
@@ -252,7 +255,7 @@ test('T-329B: Pull-to-refresh settles cleanly with bounded timeouts, search sync
   assert.match(tx, /\{\s*totalPaymentsMinor,\s*totalInterestFeesMinor\s*\}\s*=\s*useMemo\(/);
   assert.match(tx, /savingTxRef/);
   assert.match(tx, /savingEditRef/);
-  assert.match(tx, /deletingTxRef/);
+  assert.match(tx, /deletingRef\.current/);
 
   const budget = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
   assert.match(budget, /export const BudgetScreen = memo\(/);
@@ -280,16 +283,17 @@ test('T-336: Transactions distinguishes Auto-Bill from Bill Payment, Scheduled o
 test('T-345: BudgetScreen and TransactionsScreen render cross-month For due-date clarity labels and PAID EARLIER card', () => {
   const budget = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
   assert.match(budget, /resolveExpenseTxDisplay/);
-  assert.match(budget, /tx\.appliesToDate && tx\.appliesToDate\.slice\(0, 7\) !== tx\.date\.slice\(0, 7\)/);
-  assert.match(budget, /' · For ' \+ formatShortDate\(tx\.appliesToDate\)/);
+  assert.match(budget, /const cycleDate = getTransactionCycleDate\(tx\)/);
+  assert.match(budget, /cycleDate && cycleDate\.slice\(0, 7\) !== tx\.date\.slice\(0, 7\)/);
+  assert.match(budget, /· For \$\{formatShortDate\(cycleDate\)\}/);
   assert.match(budget, /expenseSummary\.paidEarlyForMonth\.length > 0/);
-  assert.match(budget, /PAID EARLIER/);
-  assert.match(budget, /Counted in the month paid/);
-  assert.match(budget, /'Paid ' \+ formatShortDate\(tx\.date\) \+ ' · For ' \+ formatShortDate\(tx\.appliesToDate!\)/);
+  assert.match(budget, /Accounts Paid Early/);
+  assert.match(budget, /Ahead of schedule/);
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
-  assert.match(tx, /tx\.appliesToDate && tx\.appliesToDate\.slice\(0, 7\) !== tx\.date\.slice\(0, 7\)/);
-  assert.match(tx, /· For \$\{formatShortMonthDay\(tx\.appliesToDate\)\}/);
+  assert.match(tx, /const cycleDate = getTransactionCycleDate\(tx\)/);
+  assert.match(tx, /cycleDate && cycleDate\.slice\(0, 7\) !== tx\.date\.slice\(0, 7\)/);
+  assert.match(tx, /· For \$\{formatShortMonthDay\(cycleDate\)\}/);
 });
 
 test('T-346: ObligationPaySheet, SnapshotCard, HomeScreen, TransactionsScreen, and DebtScreen wire universal Mortgage/Auto P/I/Escrow splits cleanly', () => {
@@ -334,7 +338,8 @@ test('T-347: Auto loans use Actual/365 daily simple interest split with Daily/Mo
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /<AddTransactionModal[\s\S]*transactions=\{transactions\}[\s\S]*loanBillPairs=\{loanBillPairs\}/);
-  assert.match(tx, /<EditTransactionModal[\s\S]*transactions=\{transactions\}[\s\S]*loanBillPairs=\{loanBillPairs\}/);
+  assert.match(tx, /<TransactionDetailsSheet[\s\S]*transactions=\{transactions\}[\s\S]*loanBillPairs=\{loanBillPairs\}/);
+  assert.match(tx, /<EditTransactionModal \{\.\.\.editor\}/);
   assert.match(tx, /const AddTransactionModal = memo[\s\S]*?resolveAutoLoanSplitSuggestion[\s\S]*?Suggest P\/I split/);
   assert.match(tx, /const EditTransactionModal = memo[\s\S]*?resolveAutoLoanSplitSuggestion[\s\S]*?Suggest P\/I split/);
 
@@ -413,4 +418,90 @@ test('T-406: Bottom tab navigation resets sub-pages and scroll position, persist
   assert.deepEqual(sortHistoryTransactions(novFiltered, 'lowest_amount').map(t => t.id), ['t2', 't3', 't1']);
   assert.deepEqual(sortHistoryTransactions(novFiltered, 'oldest').map(t => t.id), ['t1', 't2', 't3']);
   assert.deepEqual(sortHistoryTransactions(novFiltered, 'newest').map(t => t.id), ['t3', 't2', 't1']);
+});
+
+test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payday UI, and debt-first Progress Overview align', () => {
+  const homeSrc = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+  const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const budgetSrc = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
+  const progressSrc = readFileSync(new URL('../src/screens/ProgressScreen.tsx', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(homeSrc, /Safe Extra:/);
+  assert.doesNotMatch(homeSrc, /Boost #1/);
+  assert.doesNotMatch(homeSrc, /Monthly budget surplus/);
+
+  assert.match(txSrc, /label:\s*'Bulk Add'/);
+  assert.doesNotMatch(txSrc, /accessibilityLabel="Import CSV"/);
+  assert.doesNotMatch(txSrc, /segments=\{\['History', 'Upcoming', 'Scheduled'\]\}/);
+  assert.match(txSrc, /CalendarDatePickerModal/);
+  const categoryBlock = txSrc.slice(txSrc.indexOf('const CATEGORY_CHOICES'), txSrc.indexOf('];', txSrc.indexOf('const CATEGORY_CHOICES')));
+  assert.ok(categoryBlock.indexOf("label: 'Payment'") < categoryBlock.indexOf("label: 'Cash / Debit'"));
+  assert.ok(categoryBlock.indexOf("label: 'Transfer'") < categoryBlock.indexOf("label: 'Cash / Debit'"));
+
+  assert.match(budgetSrc, /calculateTotalMonthlyIncomeForMonth/);
+  assert.match(budgetSrc, /getNextPaydayDate/);
+  assert.match(budgetSrc, /CalendarDatePickerModal/);
+  assert.match(budgetSrc, /Accounts Paid Early/);
+  assert.match(budgetSrc, /'Left to allocate'/);
+  assert.match(budgetSrc, /Spent so far/);
+  assert.match(budgetSrc, /'Forecast'/);
+  assert.doesNotMatch(budgetSrc, /'Surplus'/);
+
+  assert.match(progressSrc, /trackingMode !== 'debt' && isZeroDebtMode/);
+  assert.match(progressSrc, /'Snapshot'/);
+  assert.match(progressSrc, /MonthlyRecapView/);
+  assert.doesNotMatch(progressSrc, /'Surplus'/);
+
+  const sheetSrc = readFileSync(new URL('../src/components/SheetModal.tsx', import.meta.url), 'utf8');
+  const overlaySrc = readFileSync(new URL('../src/components/ModalOverlay.tsx', import.meta.url), 'utf8');
+  assert.match(sheetSrc, /PanResponder/);
+  assert.match(overlaySrc, /PanResponder/);
+
+  const forecastSrc = readFileSync(new URL('../src/components/ForecastTimeline.tsx', import.meta.url), 'utf8');
+  const recapSrc = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
+  const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  assert.match(forecastSrc, /Projected in minus out/);
+  assert.match(forecastSrc, /Due before next payday/);
+  assert.doesNotMatch(forecastSrc, /Lowest Dip|Add Checking|Tight/);
+  assert.match(homeSrc, /navigate\('budget', 'Forecast'\)/);
+  assert.doesNotMatch(txSrc, /segments=\{\['History', 'Scheduled', 'Forecast'\]\}/);
+  assert.match(txSrc, /Payee & note \(Optional\)/);
+  assert.match(recapSrc, /Extra paid/);
+  assert.match(recapSrc, /Debt balance down/);
+  assert.match(recapSrc, /Month to date/);
+  assert.match(recapSrc, /Balance change/);
+  assert.match(recapSrc, /Strategy used:/);
+  assert.doesNotMatch(debtSrc, /MonthlyRecapView/);
+  assert.doesNotMatch(debtSrc, /Compare 0% transfer \/ consolidation/);
+  assert.match(budgetSrc, /paidEarlyExpanded/);
+});
+
+test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast, rails, Edit note, and Bulk Add close', () => {
+  const recapSrc = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
+  const homeSrc = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+  const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const calSrc = readFileSync(new URL('../src/components/ObligationCalendar.tsx', import.meta.url), 'utf8');
+
+  // 1. Width-aware horizontal scrolling & selected-month sync
+  assert.match(recapSrc, /resolveRecapTrendChartLayout/);
+  assert.match(recapSrc, /requiredFitWidth > availableWidth/);
+  assert.match(recapSrc, /scrollTo\(\{ x: chartLayout\.scrollOffsetX/);
+  // 2. Paired summary baseline alignment, wrapping metric labels, narrow stack fallback
+  assert.match(recapSrc, /stackSummaryPairs/);
+  assert.match(recapSrc, /justifyContent: 'space-between'/);
+  assert.doesNotMatch(recapSrc, /<Text numberOfLines=\{1\} style=\{\{ color: palette\.muted, fontSize: 11/);
+  // 3. 48 dp Snapshot month selector targets without enlarging visible chevrons
+  assert.match(recapSrc, /minWidth: 48, minHeight: 48/);
+  assert.match(recapSrc, /fontSize: 18, fontWeight: '700'/);
+  // 4. Home Strategy link contrast backing on white-ink Fresh hero gradients
+  assert.match(homeSrc, /palette\.homeInk\.toUpperCase\(\) === '#FFFFFF'/);
+  assert.match(homeSrc, /rgba\(9, 13, 20, 0\.44\)/);
+  // 5. Peer content rails (Scheduled list heading 16 dp + Snapshot Account breakdown 16 dp)
+  assert.match(txSrc, /justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16/);
+  assert.match(calSrc, /paddingLeft: 1, marginBottom: 2/);
+  assert.match(recapSrc, /<Card style=\{\{ paddingHorizontal: 16, paddingVertical: 8, gap: 8 \}\}>/);
+  // 6. Multiline readable Edit Transaction Note preserving editMemo
+  assert.match(txSrc, /multiline\r?\n\s+textAlignVertical="top"\r?\n\s+value=\{editMemo\}/);
+  // 7. Bulk Add visible accessible Close header matching sheet pattern
+  assert.match(txSrc, /<SheetFormHeader title="Bulk add" centered onClose=\{closeBulkAdd\} closeLabel="Close bulk add" \/>/);
 });

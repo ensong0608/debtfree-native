@@ -121,10 +121,10 @@ test('custom strategy comparison, budget Card Payments label, UI contracts, and 
   assert.match(debtSrc, /Tap ↑ ↓ to reorder/);
 
   const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
-  assert.match(txSrc, /accessibilityLabel="Import CSV"/);
+  assert.match(txSrc, /label:\s*'Bulk Add'/);
 
   const budgetSrc = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
-  assert.match(budgetSrc, /'Minimums \+ planned extra'/);
+  assert.match(budgetSrc, /debtCommitment\.extra > 0 \? 'Min\. \+ extra' : 'Minimums'/);
 
   const sql = readFileSync(new URL('../supabase/migrations/20261124100000_quiet_complexity_household_settings.sql', import.meta.url), 'utf8');
   for (const field of ['promoTermsByDebtId', 'customPayoffOrder', 'minimumModeByDebtId', 'variableCategoryCaps', 'irregularBillScheduleByBillId']) {

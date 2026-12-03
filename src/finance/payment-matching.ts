@@ -2,7 +2,7 @@
 import { getObligationCycle, obligationScheduleKey, type ObligationSchedule, type ObligationScheduleKey, type ObligationSchedules } from './obligation-schedule.ts';
 // Node's direct TypeScript loader requires the extension; Expo resolves it as well.
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
-import { type DateOnly, getNextMonthString } from './calendar.ts';
+import { type DateOnly, getNextMonthString, parseDateOnly } from './calendar.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type LedgerTransaction } from './ledger.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
@@ -17,6 +17,67 @@ import { type DebtItem } from '../onboarding-domain.ts';
 import { extractBillIdFromTxId, extractBillIdsFromMemo } from './bill-identity.ts';
 // @ts-ignore TS5097
 export { extractBillIdFromTxId, extractBillIdsFromMemo } from './bill-identity.ts';
+
+const CYCLE_NOTE_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
+function parseNotedDate(date: string): DateOnly | null {
+  try {
+    return parseDateOnly(date);
+  } catch {
+    return null;
+  }
+}
+
+function resolveNotedDate(postedDate: DateOnly, month: number, day: string, statedYear?: string): DateOnly | null {
+  if (month < 1 || month > 12) return null;
+  let year = Number(statedYear ?? postedDate.slice(0, 4));
+  if (!statedYear) {
+    const monthOffset = month - Number(postedDate.slice(5, 7));
+    // A yearless note may identify the posting month or its immediate neighbors.
+    if (monthOffset === 11) year -= 1;
+    else if (monthOffset === -11) year += 1;
+    else if (Math.abs(monthOffset) > 1) return null;
+  }
+  return parseNotedDate(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${day.padStart(2, '0')}`);
+}
+
+/** Resolve an intended cycle for an existing transaction without rewriting it. */
+export function getTransactionCycleDate(tx: LedgerTransaction): DateOnly | null {
+  if (tx.appliesToDate) return tx.appliesToDate;
+  if (tx.category !== 'payment' || !tx.accountId || !tx.memo || tx.id.startsWith('bill:')) return null;
+
+  // Interpret only a standalone cycle instruction, never an incidental date or amount in a note.
+  const note = tx.memo.trim()
+    .replace(/[.!]$/, '')
+    .replace(/\s*\|\s*payment$/i, '')
+    .replace(/^(?:this\s+)?payment\s+(?:is\s+)?/i, '');
+  const dateText = note
+    .replace(/^(?:for(?:\s+the)?|appl(?:ies|ied)\s+to|due(?:\s+(?:date|on))?)\b\s*:?\s*/i, '')
+    .replace(/\s+due(?:\s+date)?$/i, '');
+  if (dateText === note) return null;
+
+  const namedDate = /^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/i.exec(dateText);
+  if (namedDate) {
+    const [, monthText, day, statedYear] = namedDate;
+    const name = monthText.toLowerCase().replace(/^sept$/, 'sep');
+    const month = CYCLE_NOTE_MONTHS.findIndex(candidate => candidate === name || candidate.slice(0, 3) === name) + 1;
+    return resolveNotedDate(tx.date, month, day, statedYear);
+  }
+
+  const slashDate = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?$/.exec(dateText);
+  if (slashDate) {
+    const [, first, second, year] = slashDate;
+    const monthFirst = resolveNotedDate(tx.date, Number(first), second, year);
+    const dayFirst = resolveNotedDate(tx.date, Number(second), first, year);
+    // A slash date qualifies only when both orders lead to one plausible date.
+    if (monthFirst && dayFirst && monthFirst !== dayFirst) return null;
+    return monthFirst ?? dayFirst;
+  }
+  return parseNotedDate(dateText);
+}
 
 export type PaymentObligationKind = 'bill' | 'debt';
 
@@ -213,7 +274,7 @@ export function buildTransactionObligationIndex(
   for (let i = 0; i < len; i += 1) {
     const tx = transactions[i];
     if (tx.deletedAt !== null) continue;
-    const cycleMonth = tx.appliesToDate ? tx.appliesToDate.slice(0, 7) : tx.date.slice(0, 7);
+    const cycleMonth = (getTransactionCycleDate(tx) ?? tx.date).slice(0, 7);
     if (tx.accountId) {
       pushBucket(byMonthAndAccount, `${cycleMonth}|${tx.accountId}`, tx);
     }
@@ -333,7 +394,7 @@ function getCandidateTransactionsForObligation(
 /**
  * Strict obligation identity matching.
  * Checks both account ID / bill ID and due cycle, preventing one payment from settling unrelated debts/bills.
- * Correctly distinguishes actual payment date (`tx.date`) from intended due cycle (`tx.appliesToDate`).
+ * Distinguishes the actual payment date from the intended due cycle.
  */
 export function paymentMatchesObligation(
   tx: LedgerTransaction,
@@ -358,21 +419,13 @@ export function paymentMatchesObligation(
     [...memoBillIds].some(id => historicalBillIds.includes(id))
   );
 
-  // Cycle date matching:
-  // If `appliesToDate` is specified, it strictly dictates which due cycle this transaction applies to.
-  // If `appliesToDate` is a full date (YYYY-MM-DD), it must equal target.dueDate (except across linked loan/bill aliases in the same month).
+  // Each debt has one minimum per cycle month. A due-day edit keeps that cycle's identity.
+  // Explicit bill dates retain their existing exact occurrence checks.
   const pairedLoanPayment = target.kind === 'bill' && Boolean(target.linkedDebtId && tx.accountId === target.linkedDebtId && tx.category === 'payment');
-  if (tx.appliesToDate) {
-    if (tx.appliesToDate.length === 10 && tx.appliesToDate !== target.dueDate && !pairedLoanPayment && !matchedHistoricalBillAlias) {
-      return false;
-    }
-    const txCycleMonth = tx.appliesToDate.slice(0, 7);
-    if (txCycleMonth !== targetCycleMonth) {
-      return false;
-    }
-  } else {
-    const txMonth = tx.date.slice(0, 7);
-    if (txMonth !== targetCycleMonth) return false;
+  const assignedCycleDate = getTransactionCycleDate(tx);
+  if ((assignedCycleDate ?? tx.date).slice(0, 7) !== targetCycleMonth) return false;
+  if (target.kind === 'bill' && !pairedLoanPayment && assignedCycleDate?.length === 10 && assignedCycleDate !== target.dueDate) {
+    return false;
   }
 
   // Identity matching:
@@ -483,7 +536,7 @@ export function matchPaymentsToObligation(
   for (const tx of matchedTransactions) {
     totalPaidMinor += tx.amount.minorUnits;
 
-    if (tx.date < obligation.dueDate && tx.appliesToDate === obligation.dueDate) {
+    if (tx.date < obligation.dueDate && getTransactionCycleDate(tx)) {
       hasAdvancePayment = true;
     }
     if (tx.date > obligation.dueDate) {
@@ -640,12 +693,14 @@ export function findUnassignedPaymentsForObligation(
   );
 
   return transactions.filter(tx => {
-    if (tx.deletedAt !== null) return false;
+    if (tx.deletedAt !== null || tx.isPending) return false;
     // Strict currency matching: cannot assign a transaction of different currency
     if (obligationCurrency && tx.amount.currency !== obligationCurrency) return false;
 
-    // Don't show transactions already specifically assigned to this exact due date
-    if (tx.appliesToDate === obligation.dueDate) return false;
+    // Keep assigned transactions on their own cycle, and hide already counted payments.
+    const assignedCycleDate = getTransactionCycleDate(tx);
+    if (assignedCycleDate && assignedCycleDate.slice(0, 7) !== targetCycleMonth) return false;
+    if (assignedCycleDate === obligation.dueDate || paymentMatchesObligation(tx, obligation)) return false;
 
     // Don't show transactions that specifically belong to another bill via ID or memo tag
     if (tx.id.startsWith('bill:')) {
@@ -670,21 +725,19 @@ export function findUnassignedPaymentsForObligation(
         const idBillId = extractBillIdFromTxId(tx.id);
         const isHistBillTx = historicalBillIds.some(histId => idBillId === histId || memoBillIds.has(histId));
         if (isHistBillTx && (tx.accountId === null || tx.accountId === obligation.accountId) && (tx.category === 'payment' || tx.category === 'debit_bill')) {
-          return !tx.appliesToDate;
+          return !assignedCycleDate;
         }
       }
       // Must be a payment
       if (tx.category !== 'payment') return false;
-      // Either on this debt account without appliesToDate (or in the same dueCycleMonth on another due day), or unassigned payee match
+      // A same-account payment from another posting month can still be matched explicitly.
       if (obligation.accountId && tx.accountId === obligation.accountId) {
-        return !tx.appliesToDate || (tx.appliesToDate.slice(0, 7) === targetCycleMonth && tx.appliesToDate !== obligation.dueDate);
+        return !assignedCycleDate;
       }
       return !tx.accountId && Boolean(targetName && tx.payee.toLowerCase().includes(targetName));
     }
 
     // Recurring bill
-    const matchesCycleOrUnassigned =
-      !tx.appliesToDate || (tx.appliesToDate.slice(0, 7) === targetCycleMonth && tx.appliesToDate !== obligation.dueDate);
     const matchesPayeeOrMemo = Boolean(
       targetName &&
         (tx.payee.toLowerCase().includes(targetName) ||
@@ -701,7 +754,6 @@ export function findUnassignedPaymentsForObligation(
       if (tx.category === 'payment') return false;
       return (
         tx.accountId === obligation.accountId &&
-        matchesCycleOrUnassigned &&
         (matchesPayeeOrMemo || matchesAmountInMonth)
       );
     }
@@ -709,7 +761,6 @@ export function findUnassignedPaymentsForObligation(
     // Debit bill: unassigned debit row matching bill name/memo or exact same-month bill/payment amount
     return (
       tx.accountId === null &&
-      matchesCycleOrUnassigned &&
       (matchesPayeeOrMemo || (matchesAmountInMonth && (tx.category === 'debit_bill' || tx.category === 'payment')))
     );
   });

@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Keep native storage lazy for Node consumers. */
 export type TrackingMode = 'debt' | 'assets' | 'all';
 export const DEFAULT_TRACKING_MODE: TrackingMode = 'debt';
-export const TRACKING_MODE_OPTIONS = [{ value: 'debt', label: 'Debt' }, { value: 'assets', label: 'Assets' }, { value: 'all', label: 'All' }] as const;
+export const TRACKING_MODE_OPTIONS = [{ value: 'debt', label: 'Debt' }, { value: 'all', label: 'Debt & Assets' }] as const;
 export type KeyValueStore = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
-export const normalizeTrackingMode = (value: unknown): TrackingMode => value === 'debt' || value === 'assets' || value === 'all' ? value : DEFAULT_TRACKING_MODE;
+export const normalizeTrackingMode = (value: unknown): TrackingMode => value === 'assets' || value === 'all' ? 'all' : value === 'debt' ? 'debt' : DEFAULT_TRACKING_MODE;
 export const parseTrackingMode = (raw: string | null | undefined): TrackingMode => normalizeTrackingMode(raw);
 export const trackingModeStorageKey = (owner: string) => `tracking-mode.${Array.from(owner, c => c.codePointAt(0)!.toString(16)).join('-')}`;
 function secureStore(): KeyValueStore {

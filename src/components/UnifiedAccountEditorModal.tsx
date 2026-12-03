@@ -465,7 +465,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 setName(value);
                 if (localError) setLocalError('');
               }}
-              placeholder={isCash ? 'e.g., Main Checking' : 'e.g., Chase Sapphire'}
+              placeholder={isCash ? 'e.g., Main Checking' : 'e.g., Sapphire Card'}
               placeholderTextColor={palette.muted}
               maxLength={120}
             />
@@ -479,12 +479,12 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
             </View>
             <View style={[rowStyle, rowBorderStyle]}>
               <Text style={[ui.text, { color: palette.muted }]}>Current balance *</Text>
-              <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+              <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                 <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                 <TextInput
                   accessibilityLabel="Current balance"
                   accessibilityHint="Required"
-                  style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                  style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                   keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
                   value={balance}
                   onChangeText={text => {
@@ -544,12 +544,12 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               </View>
               <View style={[rowStyle, rowBorderStyle]}>
                 <Text style={[ui.text, { color: palette.muted }]}>Current balance *</Text>
-                <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                   <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                   <TextInput
                     accessibilityLabel="Current balance"
                     accessibilityHint="Required"
-                    style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                    style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                     keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
                     value={balance}
                     onChangeText={text => {
@@ -563,11 +563,11 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               </View>
               <View style={[rowStyle, rowBorderStyle]}>
                 <Text style={[ui.text, { color: palette.muted }]}>Original balance</Text>
-                <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                   <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                   <TextInput
                     accessibilityLabel="Original balance"
-                    style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                    style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                     keyboardType="decimal-pad"
                     value={originalBalance}
                     onChangeText={text => setOriginalBalance(prev => acceptMoneyEdit(prev, text, currencyCode))}
@@ -639,12 +639,12 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 ) : (
                   <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', minHeight: 40 }]}>
                     <Text style={[ui.small, { color: palette.muted }]}>Monthly minimum</Text>
-                    <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                    <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                       <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                       <TextInput
                         accessibilityLabel="Minimum monthly payment"
                         accessibilityHint="Required"
-                        style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                        style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                         keyboardType="decimal-pad"
                         value={minimumPayment}
                         onChangeText={text => setMinimumPayment(prev => acceptMoneyEdit(prev, text, currencyCode))}
@@ -658,11 +658,11 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               {accountType === 'Mortgage' ? (
                 <View style={[rowStyle, rowBorderStyle]}>
                   <Text style={[ui.text, { color: palette.muted }]}>Monthly escrow</Text>
-                  <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                  <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                     <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                     <TextInput
                       accessibilityLabel="Mortgage monthly escrow"
-                      style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                      style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                       keyboardType="decimal-pad"
                       value={mortgageEscrow}
                       onChangeText={text => setMortgageEscrow(prev => acceptMoneyEdit(prev, text, currencyCode))}
@@ -693,7 +693,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               </Pressable>
               {parsedDueDay !== null && Number.isInteger(parsedDueDay) && parsedDueDay >= 1 && parsedDueDay <= 31 ? (
                 <Text style={[ui.small, { color: palette.muted, paddingBottom: 10 }]}>
-                  {`First due date: ${obligationFirstDueDate(parsedDueDay, currentHouseholdDate(householdTimeZone), currencyCode)}`}
+                  {`First due date: ${formatShortDate(obligationFirstDueDate(parsedDueDay, currentHouseholdDate(householdTimeZone), currencyCode))}`}
                 </Text>
               ) : null}
             </View>
@@ -714,11 +714,11 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                   <View style={groupedCardStyle}>
                     <View style={[rowStyle, rowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted }]}>Credit limit</Text>
-                      <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                      <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           accessibilityLabel="Credit limit"
-                          style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                          style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                           keyboardType="decimal-pad"
                           value={creditLimit}
                           onChangeText={text => setCreditLimit(prev => acceptMoneyEdit(prev, text, currencyCode))}
@@ -729,11 +729,11 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                     </View>
                     <View style={[rowStyle, rowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted }]}>Annual fee</Text>
-                      <View style={[ui.row, { flex: 1, justifyContent: 'flex-end', gap: 4 }]}>
+                      <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           accessibilityLabel="Annual credit-card fee"
-                          style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                          style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
                           keyboardType="decimal-pad"
                           value={annualFeeAmount}
                           onChangeText={text => setAnnualFeeAmount(prev => acceptMoneyEdit(prev, text, currencyCode))}

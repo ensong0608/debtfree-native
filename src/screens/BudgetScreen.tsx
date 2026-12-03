@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AmountText } from '../components/AmountText';
 import { Alert, Keyboard, StyleSheet, Switch, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
@@ -7,8 +7,9 @@ import { getAppearancePalette } from '../components/appearance-theme';
 import * as Crypto from 'expo-crypto';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
 import { Card, FinancialScreen, MultiBar, ui } from '../components/FinancialScreen';
+import { ForecastTimeline } from '../components/ForecastTimeline';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
-import { DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
+import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { DEFAULT_TAB_UI_PREFERENCES, useBudgetUiPreferences, useSetTabUiPreferences, type TabUiPreferences } from '../components/TabShellContext';
 import { SavingsGoalsSection } from '../components/SavingsGoalsSection';
@@ -21,11 +22,15 @@ import {
 } from '../finance/phase-c';
 import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
 import {
-  calculateTotalMonthlyIncome,
+  calculateMonthIncomeForSource,
+  calculateTotalMonthlyIncomeForMonth,
   acceptMoneyEdit,
   formatEditableMoney,
   formatCurrency,
   normalizeMonthlyIncome,
+  normalizeSemiMonthlyDays,
+  getNextPaydayDate,
+  getPaydayCountInMonth,
   PAY_FREQUENCY_OPTIONS,
   type DebtItem,
   type UserOnboardingData,
@@ -47,14 +52,16 @@ import {
   summarizeMonthlyExpenses,
   buildMonthlyBudgetBreakdown,
   resolveSafeToSpendDisplay,
+  selectBudgetItemsForMonth,
   selectDebtPlanCommitment,
   summarizeAnnualCardFeesMonthly,
 } from '../finance/budget';
 import { makeMoney, moneyToMajor, parseMoney } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
 import { createRecurringBillDeletionPreview, shouldDismissRecurringBillEditor, type RecurringBill, type RecurringBillCategory, type RecurringBillPaymentMethod } from '../finance/recurring-bills';
-import { extractBillIdFromTxId, extractBillIdsFromMemo, getPaidMonthlyObligationKeys } from '../finance/payment-matching';
-import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString } from '../finance/calendar';
+import { extractBillIdFromTxId, extractBillIdsFromMemo, getPaidMonthlyObligationKeys, getTransactionCycleDate } from '../finance/payment-matching';
+import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly } from '../finance/calendar';
+import { buildForecastPaydayWindows } from '../finance/forecast';
 import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction } from '../finance/ledger';
 import {
   chooseObligationDueDateEdit,
@@ -96,6 +103,21 @@ const budgetCategoryKey = (key: string) => {
   return norm;
 };
 const budgetCategoryColor = (key: string) => BUDGET_CATEGORY_COLORS[budgetCategoryKey(key)] ?? BUDGET_CATEGORY_COLORS.other_bill;
+const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const isValidDateOnlyInput = (value: string) => {
+  try {
+    parseDateOnly(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const SEMI_MONTHLY_DAY_OPTIONS: readonly DropdownOption<string>[] = Array.from({ length: 31 }, (_, index) => {
+  const day = index + 1;
+  const suffix = day % 100 >= 11 && day % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[day % 10] ?? 'th';
+  return { value: String(day), label: day === 31 ? 'Last' : `${day}${suffix}` };
+});
 
 const BILL_CATEGORIES: readonly DropdownOption<RecurringBillCategory>[] = [
   { value: 'utilities', label: 'Utilities', subtitle: 'Water, Electric, Gas, Internet', icon: 'calendar' },
@@ -111,12 +133,14 @@ const LOAN_CATEGORIES: readonly DropdownOption<'Mortgage' | 'Auto loan'>[] = [
 ];
 
 const SHORT_MONTH_YEAR_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
+const SHORT_DATE_YEAR_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const DEVICE_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const EMPTY_TRANSACTIONS: LedgerTransaction[] = [];
 const EMPTY_BILLS: RecurringBill[] = [];
 const EMPTY_HISTORICAL_BILL_IDS: Readonly<Record<string, readonly string[]>> = {};
 const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
+const EMPTY_EXCLUDED_OBLIGATION_IDS: readonly string[] = [];
 
 export const BudgetScreen = memo(BudgetScreenInner);
 
@@ -147,8 +171,10 @@ function BudgetScreenInner({
   onEditDebt,
   onAddLoan,
   onEditLoan,
-  onOpenPurchase,
+  renderTransactionDetails,
   historicalBillIdsByDebtId = EMPTY_HISTORICAL_BILL_IDS,
+  excludedObligationDebtIds = EMPTY_EXCLUDED_OBLIGATION_IDS,
+  excludedObligationBillIds = EMPTY_EXCLUDED_OBLIGATION_IDS,
   error: saveError,
   canEdit = true,
   cardLayoutOwnerKey,
@@ -164,7 +190,7 @@ function BudgetScreenInner({
   recurringBills?: RecurringBill[];
   cashAccounts?: CashAccount[];
   savingsGoals?: SavingsGoal[];
-  onSaveIncome: (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'additionalIncomes'>) => Promise<void>;
+  onSaveIncome: (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>) => Promise<void>;
   onSaveLoanBillPairings: (pairings: Record<string, LoanBillPairing>) => Promise<void>;
   onSaveRecurringBillCategoryLabels: (labels: Record<string, string>) => Promise<void>;
   onSaveVariableCategoryCaps?: (caps: Record<string, number>) => Promise<void>;
@@ -188,8 +214,10 @@ function BudgetScreenInner({
   onEditDebt?: (debtId: string) => void;
   onAddLoan?: (category: 'Mortgage' | 'Auto loan', prefill?: { name?: string; minimumPayment?: string; dueDay?: string }) => void;
   onEditLoan?: (debt: DebtItem) => void;
-  onOpenPurchase?: (transactionId: string) => void;
+  renderTransactionDetails?: (tx: LedgerTransaction, close: () => void) => ReactNode;
   historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
+  excludedObligationDebtIds?: readonly string[];
+  excludedObligationBillIds?: readonly string[];
   error: string;
   canEdit?: boolean;
 }) {
@@ -223,7 +251,7 @@ function BudgetScreenInner({
   const uiPreferences = budgetUi ?? localUiPreferences;
   const setUiPreferences = shellSetUiPreferences ?? setLocalUiPreferences;
   const budgetSection = uiPreferences.budgetSection;
-  const setBudgetSection = (value: 'Budget' | 'Expense') =>
+  const setBudgetSection = (value: 'Budget' | 'Expense' | 'Forecast') =>
     setUiPreferences(current => (current.budgetSection === value ? current : { ...current, budgetSection: value }));
   const [selectedSpendingMonth, setSpendingMonth] = useState<string | null>(null);
   const [currentMonth, setCurrentMonth] = useState(() => currentHouseholdMonth(householdTimeZone));
@@ -234,18 +262,26 @@ function BudgetScreenInner({
     return () => clearInterval(timer);
   }, [householdTimeZone]);
   const spendingMonth = selectedSpendingMonth ?? currentMonth;
+  const effectiveTimeZone = householdTimeZone || DEVICE_TIME_ZONE;
   const [showAddBillModal, setShowAddBillModal] = useState(false);
   const [showIncomeModal, setShowIncomeModal] = useState(false);
+  const [showIncomePaydayPicker, setShowIncomePaydayPicker] = useState(false);
   const [incomeExpanded, setIncomeExpanded] = useState(false);
   const [incomeEditorId, setIncomeEditorId] = useState<string | null>(null);
   const [incomeName, setIncomeName] = useState('');
   const [incomeAmount, setIncomeAmount] = useState('');
   const [incomeGrossAmount, setIncomeGrossAmount] = useState('');
   const [incomeFrequency, setIncomeFrequency] = useState<PayFrequency | ''>('');
+  const [incomePaydayDate, setIncomePaydayDate] = useState('');
+  const [incomeSemiMonthlyDay1, setIncomeSemiMonthlyDay1] = useState('1');
+  const [incomeSemiMonthlyDay2, setIncomeSemiMonthlyDay2] = useState('15');
   const [incomeBusy, setIncomeBusy] = useState(false);
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [expandedExpenseCategory, setExpandedExpenseCategory] = useState<string | null>(null);
+  const [paidEarlyExpanded, setPaidEarlyExpanded] = useState(false);
   const [expandedExpenseDebtAccountId, setExpandedExpenseDebtAccountId] = useState<string | null>(null);
+  const [expenseTransaction, setExpenseTransaction] = useState<LedgerTransaction | null>(null);
+  const onOpenPurchase = renderTransactionDetails ? setExpenseTransaction : undefined;
 
   const [capKey, setCapKey] = useState<string | null>(null);
   const [capAmount, setCapAmount] = useState('');
@@ -253,7 +289,7 @@ function BudgetScreenInner({
   const [capError, setCapError] = useState('');
   const [capBusy, setCapBusy] = useState(false);
   const [billFrequency, setBillFrequency] = useState<IrregularBillSchedule['frequency']>('monthly');
-  const [goalAddTrigger, setGoalAddTrigger] = useState(0);
+  const goalAddTrigger = 0;
 
   // New Recurring Bill Form State
   const [newBillName, setNewBillName] = useState('');
@@ -292,7 +328,9 @@ function BudgetScreenInner({
       name: data.primaryIncomeName ?? 'Income',
       amount: data.primaryIncomeAmount,
       frequency: data.primaryPayFrequency,
-      grossAmount: data.primaryGrossIncomeAmount,
+        grossAmount: data.primaryGrossIncomeAmount,
+        paydayDate: data.primaryPaydayDate,
+        semiMonthlyDays: data.primarySemiMonthlyDays,
     },
     ...data.additionalIncomes,
   ], [
@@ -300,11 +338,18 @@ function BudgetScreenInner({
     data.primaryIncomeAmount,
     data.primaryPayFrequency,
     data.primaryGrossIncomeAmount,
+      data.primaryPaydayDate,
+      data.primarySemiMonthlyDays,
     data.additionalIncomes,
   ]);
   const budgetDebtAccounts = useMemo(
-    () => data.debts.filter(debt => !isPaidOffAccountArchived(debt, data.archivedPaidOffDebtIds)),
-    [data.debts, data.archivedPaidOffDebtIds],
+    () => selectBudgetItemsForMonth(data.debts, spendingMonth, effectiveTimeZone)
+      .filter(debt => !isPaidOffAccountArchived(debt, data.archivedPaidOffDebtIds)),
+    [data.debts, data.archivedPaidOffDebtIds, spendingMonth, effectiveTimeZone],
+  );
+  const budgetBills = useMemo(
+    () => selectBudgetItemsForMonth(recurringBills, spendingMonth, effectiveTimeZone),
+    [recurringBills, spendingMonth, effectiveTimeZone],
   );
   const {
     pairingAudit,
@@ -331,7 +376,7 @@ function BudgetScreenInner({
       data.archivedPaidOffDebtIds,
       divergentDebtIds,
     ));
-    const nextActiveRecurringBills = recurringBills.filter(bill => !excludedBillIdSet.has(bill.id));
+    const nextActiveRecurringBills = budgetBills.filter(bill => !excludedBillIdSet.has(bill.id));
     return {
       pairingAudit: nextPairingAudit,
       budgetUnresolved: nextBudgetUnresolved,
@@ -341,7 +386,7 @@ function BudgetScreenInner({
           ? nextActiveRecurringBills.filter(bill => bill.paymentMethod !== 'credit')
           : nextActiveRecurringBills,
     };
-  }, [data.debts, recurringBills, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, budgetDebtAccounts, currencyCode, trackingMode]);
+  }, [data.debts, recurringBills, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, budgetDebtAccounts, budgetBills, currencyCode, trackingMode]);
   const debtCommitment = useMemo(
     () => selectDebtPlanCommitment(budgetDebtAccounts, data.extraMonthlyPayment, currencyCode),
     [budgetDebtAccounts, data.extraMonthlyPayment, currencyCode],
@@ -380,14 +425,9 @@ function BudgetScreenInner({
     historicalBillIdsByDebtId,
   ]);
 
-  const income = useMemo(
-    () => calculateTotalMonthlyIncome(
-      data.primaryIncomeAmount,
-      data.primaryPayFrequency,
-      data.additionalIncomes,
-      currencyCode,
-    ),
-    [data.primaryIncomeAmount, data.primaryPayFrequency, data.additionalIncomes, currencyCode],
+  const monthlyIncome = useMemo(
+    () => calculateTotalMonthlyIncomeForMonth(data, spendingMonth, currencyCode),
+    [data, spendingMonth, currencyCode],
   );
   const incomeConfigured = useMemo(
     () => isIncomeConfigured({
@@ -399,19 +439,42 @@ function BudgetScreenInner({
     [data.primaryIncomeAmount, data.primaryMonthlyIncome, data.additionalIncomes, incomeExplicitZero],
   );
 
-  const effectiveTimeZone = householdTimeZone || DEVICE_TIME_ZONE;
-
   const todayStr = currentHouseholdDate(effectiveTimeZone);
+  const [forecastHorizon, setForecastHorizon] = useState<30 | 60 | 90>(30);
+  const forecast = useMemo(
+    () => buildForecastPaydayWindows({
+      todayDate: todayStr,
+      horizonDays: forecastHorizon,
+      primaryIncomeAmount: data.primaryIncomeAmount ?? 0,
+      primaryIncomeName: data.primaryIncomeName,
+      primaryPayFrequency: data.primaryPayFrequency,
+      primaryPaydayDate: data.primaryPaydayDate,
+      primarySemiMonthlyDays: data.primarySemiMonthlyDays,
+      additionalIncomes: data.additionalIncomes,
+      recurringBills,
+      debts: data.debts,
+      transactions,
+      currencyCode,
+      irregularBillScheduleByBillId: data.irregularBillScheduleByBillId,
+      obligationSchedules: data.obligationSchedules,
+      loanBillPairingByDebtId: data.loanBillPairingByDebtId,
+      archivedPaidOffDebtIds: data.archivedPaidOffDebtIds,
+      historicalBillIdsByDebtId,
+      excludedObligationDebtIds,
+      excludedObligationBillIds,
+    }),
+    [todayStr, forecastHorizon, data.primaryIncomeAmount, data.primaryIncomeName, data.primaryPayFrequency, data.primaryPaydayDate, data.primarySemiMonthlyDays, data.additionalIncomes, recurringBills, data.debts, transactions, currencyCode, data.irregularBillScheduleByBillId, data.obligationSchedules, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
+  );
   const reserveBills = useMemo(() => activeRecurringBills.map(bill => ({ ...bill, amount: calculateBillMonthlyReserve(bill.amount, data.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly') })), [activeRecurringBills, data.irregularBillScheduleByBillId]);
   const cashflow = useMemo(
     () => calculateMonthlyCashflow({
-      monthlyIncome: income,
+      monthlyIncome,
       recurringBills: reserveBills,
       monthlyDebtPlanPayment: debtCommitment.total,
       unifiedLoans,
       currencyCode,
     }),
-    [income, reserveBills, debtCommitment.total, unifiedLoans, currencyCode],
+    [monthlyIncome, reserveBills, debtCommitment.total, unifiedLoans, currencyCode],
   );
   const expenseSummary = useMemo(
     () => summarizeMonthlyExpenses({
@@ -442,7 +505,7 @@ function BudgetScreenInner({
     () => calculateCategoryBreakdown({
       recurringBills: reserveBills,
       customCategoryLabelsByBillId: data.recurringBillCategoryLabelByBillId,
-      monthlyIncome: income,
+      monthlyIncome,
       monthlyDebtPlanPayment: debtCommitment.total,
       unifiedLoans,
       currencyCode,
@@ -451,7 +514,7 @@ function BudgetScreenInner({
     [
       reserveBills,
       data.recurringBillCategoryLabelByBillId,
-      income,
+      monthlyIncome,
       debtCommitment.total,
       unifiedLoans,
       currencyCode,
@@ -477,9 +540,9 @@ function BudgetScreenInner({
     () => buildMonthlyBudgetBreakdown({
       categories: categoryBreakdown,
       hasActiveDebt: debtCommitment.accounts.length > 0 || debtCommitment.extra > 0,
-      monthlyIncome: income,
+      monthlyIncome,
     }),
-    [categoryBreakdown, debtCommitment.accounts.length, debtCommitment.extra, income],
+    [categoryBreakdown, debtCommitment.accounts.length, debtCommitment.extra, monthlyIncome],
   );
 
   const rolloverSummaries = useMemo(
@@ -511,14 +574,20 @@ function BudgetScreenInner({
     ],
   );
 
-  const activeGoalContributionsTotal = useMemo(
-    () => savingsGoals.filter(g => g.active).reduce((sum, g) => sum + Math.max(0, g.monthlyContributionTarget), 0),
-    [savingsGoals],
+  const budgetGoals = useMemo(
+    () => selectBudgetItemsForMonth(savingsGoals, spendingMonth, effectiveTimeZone),
+    [savingsGoals, spendingMonth, effectiveTimeZone],
   );
+  const activeGoalContributionsTotal = useMemo(
+    () => budgetGoals.filter(g => g.active).reduce((sum, g) => sum + Math.max(0, g.monthlyContributionTarget), 0),
+    [budgetGoals],
+  );
+  const showBudgetGoals = trackingMode !== 'debt' && budgetGoals.length > 0
+    && onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction;
 
   const safeToSpendSummary = useMemo(
     () => calculateSafeToSpendSummary({
-      monthlyIncome: income,
+      monthlyIncome,
       billsAndDebtCommitments: cashflow.totalCommitments,
       categoryCommitmentsByKey: Object.fromEntries(categoryBreakdown.map(c => [c.categoryKey, c.amount])),
       variableCategoryCaps: data.variableCategoryCaps,
@@ -528,7 +597,7 @@ function BudgetScreenInner({
       currencyCode,
     }),
     [
-      income,
+      monthlyIncome,
       cashflow.totalCommitments,
       categoryBreakdown,
       data.variableCategoryCaps,
@@ -547,12 +616,20 @@ function BudgetScreenInner({
       setIncomeAmount(formatEditableMoney(data.primaryIncomeAmount, currencyCode));
       setIncomeGrossAmount(data.primaryGrossIncomeAmount == null ? '' : formatEditableMoney(data.primaryGrossIncomeAmount, currencyCode));
       setIncomeFrequency(data.primaryPayFrequency);
+      setIncomePaydayDate(data.primaryPaydayDate ?? '');
+      const semiMonthlyDays = normalizeSemiMonthlyDays(data.primarySemiMonthlyDays);
+      setIncomeSemiMonthlyDay1(String(semiMonthlyDays[0]));
+      setIncomeSemiMonthlyDay2(String(semiMonthlyDays[1]));
     } else {
       const source = id ? data.additionalIncomes.find(item => item.id === id) : null;
       setIncomeName(source?.name ?? '');
       setIncomeAmount(formatEditableMoney(source?.amount ?? 0, currencyCode));
       setIncomeGrossAmount(source?.grossAmount == null ? '' : formatEditableMoney(source.grossAmount, currencyCode));
       setIncomeFrequency(source?.frequency ?? '');
+      setIncomePaydayDate(source?.paydayDate ?? '');
+      const semiMonthlyDays = normalizeSemiMonthlyDays(source?.semiMonthlyDays);
+      setIncomeSemiMonthlyDay1(String(semiMonthlyDays[0]));
+      setIncomeSemiMonthlyDay2(String(semiMonthlyDays[1]));
     }
     setAddBillError('');
     setShowIncomeModal(true);
@@ -570,6 +647,23 @@ function BudgetScreenInner({
     if (incomeGrossAmount.trim() && (grossAmount === null || grossAmount <= 0)) { setAddBillError('Enter a gross amount greater than zero, or leave it blank.'); return; }
     if (!incomeName.trim()) { setAddBillError('Enter a name for this income source.'); return; }
     if (!incomeFrequency) { setAddBillError('Select a pay frequency.'); return; }
+    const paydayDateInput = incomePaydayDate.trim();
+    if (paydayDateInput && !isValidDateOnlyInput(paydayDateInput)) {
+      setAddBillError('Choose a valid payday.');
+      return;
+    }
+    const semiMonthlyDayValues = [incomeSemiMonthlyDay1, incomeSemiMonthlyDay2];
+    const semiMonthlyDaysValid = semiMonthlyDayValues.every(value => /^\d{1,2}$/.test(value)
+      && Number(value) >= 1 && Number(value) <= 31)
+      && Number(incomeSemiMonthlyDay1) !== Number(incomeSemiMonthlyDay2);
+    if (incomeFrequency === 'twice_monthly' && !semiMonthlyDaysValid) {
+      setAddBillError('Use two different payday days from 1 to 31.');
+      return;
+    }
+    const paydayDate = paydayDateInput ? parseDateOnly(paydayDateInput) : null;
+    const semiMonthlyDays = semiMonthlyDaysValid
+      ? normalizeSemiMonthlyDays([Number(incomeSemiMonthlyDay1), Number(incomeSemiMonthlyDay2)])
+      : normalizeSemiMonthlyDays();
     setIncomeBusy(true);
     setAddBillError('');
     try {
@@ -581,22 +675,26 @@ function BudgetScreenInner({
         try {
           await onSaveIncome({ primaryIncomeName: incomeName.trim(), primaryIncomeAmount: amount, primaryPayFrequency: incomeFrequency,
             primaryGrossIncomeAmount: grossAmount,
-            primaryMonthlyIncome: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode), additionalIncomes: data.additionalIncomes });
+            primaryMonthlyIncome: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode),
+            primaryPaydayDate: paydayDate, primarySemiMonthlyDays: semiMonthlyDays,
+            additionalIncomes: data.additionalIncomes });
         } catch (error) {
           setIncomeExplicitZero(previousExplicitZero);
           void saveIncomeExplicitZero(ownerKey, previousExplicitZero);
           throw error;
         }
       } else {
-        const source: AdditionalIncomeSource = { id: incomeEditorId === 'new' ? Crypto.randomUUID() : incomeEditorId!,
+        const existingSource = incomeEditorId === 'new' ? undefined : data.additionalIncomes.find(item => item.id === incomeEditorId);
+        const source: AdditionalIncomeSource = { ...existingSource, id: incomeEditorId === 'new' ? Crypto.randomUUID() : incomeEditorId!,
           name: incomeName.trim(), amount, frequency: incomeFrequency,
           monthlyAmount: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode),
-          grossAmount: grossAmount ?? undefined };
+          grossAmount: grossAmount ?? undefined, paydayDate, semiMonthlyDays };
         const additionalIncomes = incomeEditorId === 'new'
           ? [...data.additionalIncomes, source]
           : data.additionalIncomes.map(item => item.id === source.id ? source : item);
         await onSaveIncome({ primaryIncomeAmount: data.primaryIncomeAmount, primaryPayFrequency: data.primaryPayFrequency,
-          primaryMonthlyIncome: data.primaryMonthlyIncome, additionalIncomes });
+          primaryMonthlyIncome: data.primaryMonthlyIncome, primaryPaydayDate: data.primaryPaydayDate,
+          primarySemiMonthlyDays: data.primarySemiMonthlyDays, additionalIncomes });
       }
       setShowIncomeModal(false);
     } catch (error) { setAddBillError(error instanceof Error ? error.message : 'Unable to save income.'); }
@@ -609,7 +707,8 @@ function BudgetScreenInner({
     try {
       const remainingAdditional = data.additionalIncomes.filter(item => item.id !== incomeEditorId);
       await onSaveIncome({ primaryIncomeAmount: data.primaryIncomeAmount, primaryPayFrequency: data.primaryPayFrequency,
-        primaryMonthlyIncome: data.primaryMonthlyIncome, additionalIncomes: remainingAdditional });
+        primaryMonthlyIncome: data.primaryMonthlyIncome, primaryPaydayDate: data.primaryPaydayDate,
+        primarySemiMonthlyDays: data.primarySemiMonthlyDays, additionalIncomes: remainingAdditional });
       setShowIncomeModal(false);
     } catch (error) { setAddBillError(error instanceof Error ? error.message : 'Unable to remove income.'); }
     finally { setIncomeBusy(false); }
@@ -811,6 +910,32 @@ function BudgetScreenInner({
     () => SHORT_MONTH_YEAR_FMT.format(new Date(`${spendingMonth}-01T12:00:00`)),
     [spendingMonth],
   );
+  const monthSwitcherStyle = {
+    alignSelf: 'center' as const,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 4,
+    height: 36,
+    paddingHorizontal: 4,
+    borderRadius: 18,
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.border,
+  };
+  const monthSwitcherButtonStyle = {
+    width: 30,
+    height: 30,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  };
+  const monthSwitcherLabelStyle = [ui.small, {
+    color: palette.text,
+    fontSize: 12,
+    fontWeight: '700' as const,
+    minWidth: 58,
+    textAlign: 'center' as const,
+  }];
   const statusNotices = (
     <>
       {!canEdit ? (
@@ -829,6 +954,16 @@ function BudgetScreenInner({
 
   const renderExpenseSegment = () => {
     const { cashOutflow, totalDebtPayments, unpaidCharges, netBalanceChange } = expenseSummary;
+    const visiblePlanBreakdown = trackingMode === 'assets'
+      ? displayBreakdown.filter(item => budgetCategoryKey(item.categoryKey) !== 'debt')
+      : displayBreakdown;
+    const committedPlanTotal = trackingMode === 'assets'
+      ? visiblePlanBreakdown.reduce((sum, item) => sum + item.amount, 0)
+      : cashflow.totalCommitments;
+    const plannedMonthlyTotal = committedPlanTotal
+      + safeToSpendSummary.incrementalCaps
+      + (trackingMode === 'debt' ? 0 : safeToSpendSummary.goalContributions)
+      + safeToSpendSummary.capOverage;
     const cashCategories = expenseSummary.cashBreakdown
       .filter(item => item.categoryKey !== 'charges' && (trackingMode !== 'assets' || item.categoryKey !== 'debt') && item.amount > 0)
       .sort((a, b) => b.amount - a.amount)
@@ -887,6 +1022,14 @@ function BudgetScreenInner({
       return { methodLabel, rowTitle };
     };
 
+    const formatExpenseTransactionDate = (tx: LedgerTransaction) => {
+      const dateLabel = formatShortDate(tx.date);
+      const cycleDate = getTransactionCycleDate(tx);
+      return cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
+        ? `${dateLabel} · For ${formatShortDate(cycleDate)}`
+        : dateLabel;
+    };
+
     const renderExpenseTransactions = (
       item: { categoryKey: string; items: readonly LedgerTransaction[] },
       paddingLeft = 40,
@@ -895,11 +1038,8 @@ function BudgetScreenInner({
         {item.items.map(tx => {
           const accountOnly = item.categoryKey === 'debt' || item.categoryKey === 'charges';
           const { methodLabel, rowTitle } = resolveExpenseTxDisplay(tx, accountOnly);
-          const dateLabel = formatShortDate(tx.date);
-          const appliesTag = tx.appliesToDate && tx.appliesToDate.slice(0, 7) !== tx.date.slice(0, 7)
-            ? ' · For ' + formatShortDate(tx.appliesToDate)
-            : '';
-          const rowDetail = (accountOnly ? dateLabel : methodLabel + ' · ' + dateLabel) + appliesTag;
+          const dateLabel = formatExpenseTransactionDate(tx);
+          const rowDetail = accountOnly ? dateLabel : methodLabel + ' · ' + dateLabel;
 
           return (
             <Pressable
@@ -907,7 +1047,7 @@ function BudgetScreenInner({
               accessibilityRole={onOpenPurchase ? 'button' : undefined}
               accessibilityLabel={onOpenPurchase ? 'Open ' + rowTitle + ' transaction' : rowTitle}
               disabled={!onOpenPurchase}
-              onPress={() => onOpenPurchase?.(tx.id)}
+              onPress={() => onOpenPurchase?.(tx)}
               style={[ui.row, ui.divider, { justifyContent: 'space-between', gap: 8 }]}
             >
               <View style={{ flex: 1, minWidth: 0 }}>
@@ -937,8 +1077,8 @@ function BudgetScreenInner({
             const hasMultiple = account.transactions.length > 1;
             const isAccountExpanded = hasMultiple && expandedExpenseDebtAccountId === account.accountId;
             const subtitleText = hasMultiple
-              ? `${account.transactions.length} payments${account.category === 'Credit card' ? ` · Min ${formatCurrency(account.minimumPayment, currencySymbol)}` : ''}`
-              : `${formatShortDate(account.transactions[0].date)}${account.category === 'Credit card' ? ` · Min ${formatCurrency(account.minimumPayment, currencySymbol)}` : ''}`;
+              ? `${account.transactions.length} payments`
+              : formatShortDate(account.transactions[0].date);
             return (
               <View key={account.accountId} style={ui.divider}>
                 <Pressable
@@ -956,7 +1096,7 @@ function BudgetScreenInner({
                     if (hasMultiple) {
                       setExpandedExpenseDebtAccountId(isAccountExpanded ? null : account.accountId);
                     } else if (account.transactions[0]) {
-                      onOpenPurchase?.(account.transactions[0].id);
+                      onOpenPurchase?.(account.transactions[0]);
                     }
                   }}
                   style={[ui.row, { justifyContent: 'space-between', paddingVertical: 8, gap: 8 }]}
@@ -964,15 +1104,19 @@ function BudgetScreenInner({
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={ui.text}>{account.name}</Text>
                     <Text numberOfLines={1} style={ui.small}>{subtitleText}</Text>
+                    {account.category === 'Credit card' ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
+                        <Text style={ui.small}>{`Min ${formatCurrency(account.minimumPayment, currencySymbol)}`}</Text>
+                        {account.extraAmount > 0 ? (
+                          <Text style={[ui.small, { color: posInkColor, fontWeight: '700' }]}>
+                            {`Extra ${formatCurrency(account.extraAmount, currencySymbol)}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
                   <View style={{ alignItems: 'flex-end', flexShrink: 0, gap: 1 }}>
                     <AmountText style={ui.value} value={formatCurrency(account.paidAmount, currencySymbol)} />
-                    {account.extraAmount > 0 ? (
-                      <AmountText
-                        style={[ui.small, { color: posInkColor, fontWeight: '700' }]}
-                        value={`Extra ${formatCurrency(account.extraAmount, currencySymbol)}`}
-                      />
-                    ) : null}
                   </View>
                   {hasMultiple ? <AppIcon name={isAccountExpanded ? 'chevronDown' : 'chevronRight'} size={13} color="#AAB3AD" /> : null}
                 </Pressable>
@@ -984,14 +1128,11 @@ function BudgetScreenInner({
                         accessibilityRole={onOpenPurchase ? 'button' : undefined}
                         accessibilityLabel={onOpenPurchase ? `Open ${account.name} transaction` : account.name}
                         disabled={!onOpenPurchase}
-                        onPress={() => onOpenPurchase?.(tx.id)}
+                        onPress={() => onOpenPurchase?.(tx)}
                         style={[ui.row, { justifyContent: 'space-between', paddingVertical: 5, gap: 8 }]}
                       >
                         <Text numberOfLines={1} style={ui.small}>
-                          {formatShortDate(tx.date)}
-                          {tx.appliesToDate && tx.appliesToDate.slice(0, 7) !== tx.date.slice(0, 7)
-                            ? ` · For ${formatShortDate(tx.appliesToDate)}`
-                            : ''}
+                          {formatExpenseTransactionDate(tx)}
                         </Text>
                         <AmountText style={ui.small} value={formatCurrency(moneyToMajor(tx.amount), currencySymbol)} />
                       </Pressable>
@@ -1070,16 +1211,15 @@ function BudgetScreenInner({
       : netBalanceChange > 0
         ? (isLight ? '#FFF0ED' : 'rgba(240,111,96,0.15)')
         : palette.raised;
-
     return (
       <>
-        <View style={{ alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 12, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 18, backgroundColor: palette.raised, borderWidth: 1, borderColor: cardBorderColor }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Previous expense month" hitSlop={6} onPress={() => setSpendingMonth(getPreviousMonthString(spendingMonth))} style={{ minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}>
-            <AppIcon name="chevronLeft" size={16} color={palette.brand} />
+        <View style={[monthSwitcherStyle, { marginBottom: 12 }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Previous expense month" hitSlop={6} onPress={() => setSpendingMonth(getPreviousMonthString(spendingMonth))} style={monthSwitcherButtonStyle}>
+            <AppIcon name="chevronLeft" size={14} color={palette.text} />
           </Pressable>
-          <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>{spendingMonthLabel}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Next expense month" hitSlop={6} onPress={() => setSpendingMonth(getNextMonthString(spendingMonth))} style={{ minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}>
-            <AppIcon name="chevronRight" size={16} color={palette.brand} />
+          <Text style={monthSwitcherLabelStyle}>{spendingMonthLabel}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Next expense month" hitSlop={6} onPress={() => setSpendingMonth(getNextMonthString(spendingMonth))} style={monthSwitcherButtonStyle}>
+            <AppIcon name="chevronRight" size={14} color={palette.text} />
           </Pressable>
         </View>
         {statusNotices}
@@ -1099,8 +1239,15 @@ function BudgetScreenInner({
               ))}
             </Svg>
             <View pointerEvents="none" style={{ position: 'absolute', top: 52, left: 0, right: 0, alignItems: 'center', gap: 1 }}>
-              <Text style={{ fontSize: 11, lineHeight: 14, letterSpacing: 1.1, fontWeight: '800', color: palette.muted }}>CASH OUTFLOW</Text>
+              <Text style={{ fontSize: 11, lineHeight: 14, letterSpacing: 1.1, fontWeight: '800', color: palette.muted }}>{spendingMonth >= currentMonth ? 'Spent so far' : 'Spent'}</Text>
               <AmountText style={{ fontSize: 24, lineHeight: 30, fontWeight: '800', color: palette.text, maxWidth: Math.round((arcRadius - 12) * 1.85), textAlign: 'center' }} value={formatCurrency(trackingMode === 'assets' ? cashArcTotal : cashOutflow, currencySymbol)} />
+            </View>
+          </View>
+          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border, marginHorizontal: 16, marginTop: 2, marginBottom: 2 }} />
+          <View style={[ui.row, { paddingHorizontal: 16, paddingVertical: 10, gap: 8 }]}>
+            <View style={{ flex: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
+              <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>Planned</Text>
+              <AmountText style={[ui.value, { color: palette.text, marginTop: 2 }]} value={formatCurrency(plannedMonthlyTotal, currencySymbol)} />
             </View>
           </View>
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border, marginHorizontal: 16, marginTop: 2, marginBottom: 2 }} />
@@ -1114,6 +1261,9 @@ function BudgetScreenInner({
               const color = expenseColorByCategory.get(item.categoryKey) ?? palette.brand;
               const isExpanded = expandedExpenseCategory === item.categoryKey;
               const drilldown = category ?? { categoryKey: item.categoryKey, items: [] as readonly LedgerTransaction[] };
+              const spendingLimit = data.variableCategoryCaps?.[item.categoryKey] ?? 0;
+              const canEditLimit = canEdit && (onSaveVariableCategoryCaps || onSaveVariableCategoryCapSettings)
+                && !['debt', 'housing', 'custom:transportation', 'custom:auto'].includes(item.categoryKey);
               return (
                 <View key={item.categoryKey} style={{ borderBottomWidth: index < cashCategories.length - 1 ? StyleSheet.hairlineWidth : 0, borderBottomColor: palette.border, paddingVertical: 9, paddingHorizontal: 16, gap: 6 }}>
                   <Pressable accessibilityRole="button" accessibilityState={{ expanded: isExpanded }} accessibilityLabel={item.label + ', ' + (isExpanded ? 'hide' : 'show') + ' transactions'} onPress={() => setExpandedExpenseCategory(isExpanded ? null : item.categoryKey)} style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
@@ -1121,14 +1271,7 @@ function BudgetScreenInner({
                       <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: color }} />
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={[ui.heading, { fontSize: 16 }]} numberOfLines={1}>{category?.label ?? item.label}</Text>
-                        <View style={[ui.row, { gap: 6, marginTop: 1, alignItems: 'center' }]}>
-                          <Text numberOfLines={1} style={[ui.small, { flexShrink: 1 }]}>{category?.subtitle ?? 'Recorded transactions'}</Text>
-                          {onSaveVariableCategoryCaps && canEdit && item.categoryKey !== 'debt' && item.categoryKey !== 'housing' && item.categoryKey !== 'custom:transportation' && item.categoryKey !== 'custom:auto' ? (
-                            <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${item.label} cap`} hitSlop={6} onPress={() => { setCapKey(item.categoryKey); setCapAmount(data.variableCategoryCaps?.[item.categoryKey] != null ? String(data.variableCategoryCaps[item.categoryKey]) : ''); setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[item.categoryKey]).enabled); setCapError(''); }} style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
-                              <Text style={{ color: palette.brand, fontSize: 11, fontWeight: '700' }}>Cap</Text>
-                            </Pressable>
-                          ) : null}
-                        </View>
+                        <Text numberOfLines={1} style={[ui.small, { marginTop: 1 }]}>{category?.subtitle ?? 'Recorded transactions'}</Text>
                       </View>
                     </View>
                     <View style={{ alignItems: 'flex-end', maxWidth: '42%', minWidth: 0 }}>
@@ -1137,15 +1280,32 @@ function BudgetScreenInner({
                     </View>
                     <AppIcon name={isExpanded ? 'chevronDown' : 'chevronRight'} size={15} color="#AAB3AD" />
                   </Pressable>
-                  {data.variableCategoryCaps?.[item.categoryKey] != null && data.variableCategoryCaps[item.categoryKey] > 0 ? (() => {
-                    const baseCap = data.variableCategoryCaps![item.categoryKey];
+                  {spendingLimit > 0 ? (() => {
                     const rollover = rolloverSummaries[item.categoryKey];
-                    const effectiveCap = rollover?.effectiveCap ?? baseCap;
+                    const effectiveCap = rollover?.effectiveCap ?? spendingLimit;
                     const carryover = rollover?.carryover ?? 0;
                     const remaining = effectiveCap - item.amount;
                     return <View style={{ gap: 4 }}><Text style={[ui.small, { color: remaining >= 0 ? posInkColor : '#F08B78' }]}>{`${formatCurrency(item.amount, currencySymbol)} / ${formatCurrency(effectiveCap, currencySymbol)}${carryover > 0 ? ` (+${formatCurrency(carryover, currencySymbol)} rollover)` : ''} · ${remaining >= 0 ? formatCurrency(remaining, currencySymbol) + ' left' : '+' + formatCurrency(-remaining, currencySymbol)}`}</Text><View style={{ height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: 'hidden' }}><View style={{ height: '100%', width: `${Math.min(100, Math.max(0, item.amount / effectiveCap * 100))}%`, backgroundColor: remaining >= 0 ? posInkColor : '#F08B78' }} /></View></View>;
                   })() : null}
                   {isExpanded ? (item.categoryKey === 'debt' ? renderExpenseDebtPayments(drilldown) : renderExpenseTransactions(drilldown)) : null}
+                  {isExpanded && canEditLimit ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${spendingLimit > 0 ? 'Edit' : 'Set'} spending limit for ${item.label}`}
+                      style={[ui.row, { alignSelf: 'flex-start', gap: 6, minHeight: 44 }]}
+                      onPress={() => {
+                        setCapKey(item.categoryKey);
+                        setCapAmount(spendingLimit > 0 ? String(spendingLimit) : '');
+                        setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[item.categoryKey]).enabled);
+                        setCapError('');
+                      }}
+                    >
+                      <AppIcon name="edit" size={14} color={palette.brand} />
+                      <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>
+                        {spendingLimit > 0 ? 'Edit spending limit' : 'Set spending limit'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               );
             })
@@ -1153,22 +1313,41 @@ function BudgetScreenInner({
         </Card>
 
         {expenseSummary.paidEarlyForMonth.length > 0 ? (
-          <Card style={{ paddingHorizontal: 16, paddingVertical: 14, marginTop: 10, borderRadius: 20, gap: 6, borderColor: cardBorderColor }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, paddingBottom: 4 }}>
-              <Text style={{ fontSize: 11, letterSpacing: 1.1, fontWeight: '800', color: palette.muted }}>PAID EARLIER</Text>
-              <Text numberOfLines={1} style={[ui.small, { color: palette.muted }]}>Counted in the month paid</Text>
-            </View>
-            {expenseSummary.paidEarlyForMonth.map((entry, index) => {
+          <Card style={{ paddingHorizontal: 16, paddingVertical: 14, marginTop: 10, borderRadius: 20, gap: 10, borderColor: isLight ? 'rgba(34,197,94,0.28)' : 'rgba(73,204,104,0.28)' }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Accounts Paid Early, toggle breakdown"
+              accessibilityState={{ expanded: paidEarlyExpanded }}
+              onPress={() => setPaidEarlyExpanded(prev => !prev)}
+              style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                <View style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: isLight ? 'rgba(34,197,94,0.12)' : 'rgba(73,204,104,0.14)' }}>
+                  <AppIcon name="check" size={18} color={posInkColor} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[ui.heading, { fontSize: 16 }]}>Accounts Paid Early</Text>
+                  <Text style={[ui.small, { color: posInkColor, fontWeight: '700', marginTop: 1 }]}>Ahead of schedule</Text>
+                </View>
+              </View>
+              <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: isLight ? 'rgba(34,197,94,0.12)' : 'rgba(73,204,104,0.14)' }}>
+                <Text style={[ui.small, { color: posInkColor, fontWeight: '800' }]}>{`${expenseSummary.paidEarlyForMonth.length} ahead`}</Text>
+              </View>
+              <AppIcon name={paidEarlyExpanded ? 'chevronDown' : 'chevronRight'} size={15} color={palette.muted} />
+            </Pressable>
+            {paidEarlyExpanded ? expenseSummary.paidEarlyForMonth.map((entry, index) => {
               const { tx } = entry;
               const { rowTitle } = resolveExpenseTxDisplay(tx);
-              const detail = 'Paid ' + formatShortDate(tx.date) + ' · For ' + formatShortDate(tx.appliesToDate!);
+              const cycleDate = getTransactionCycleDate(tx);
+              const compactMonthDay = (iso: string) => SHORT_MONTH_DAY_FMT.format(new Date(`${iso}T12:00:00`));
+              const detail = `For ${compactMonthDay(cycleDate ?? tx.date)} · Paid ${compactMonthDay(tx.date)}`;
               return (
                 <Pressable
                   key={tx.id}
                   accessibilityRole={onOpenPurchase ? 'button' : undefined}
                   accessibilityLabel={onOpenPurchase ? 'Open ' + rowTitle + ' transaction' : rowTitle}
                   disabled={!onOpenPurchase}
-                  onPress={() => onOpenPurchase?.(tx.id)}
+                  onPress={() => onOpenPurchase?.(tx)}
                   style={[
                     ui.row,
                     {
@@ -1177,19 +1356,24 @@ function BudgetScreenInner({
                       paddingTop: index > 0 ? 8 : 2,
                       paddingBottom: index < expenseSummary.paidEarlyForMonth.length - 1 ? 4 : 0,
                       borderTopWidth: index > 0 ? StyleSheet.hairlineWidth : 0,
-                      borderTopColor: palette.border,
+                      borderTopColor: isLight ? 'rgba(34,197,94,0.18)' : 'rgba(73,204,104,0.18)',
                     },
                   ]}
                 >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text numberOfLines={1} style={[ui.text, { color: palette.muted }]}>{rowTitle}</Text>
-                    <Text numberOfLines={1} style={[ui.small, { color: palette.muted }]}>{detail}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, minWidth: 0 }}>
+                    <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: isLight ? 'rgba(34,197,94,0.12)' : 'rgba(73,204,104,0.14)' }}>
+                      <AppIcon name="check" size={12} color={posInkColor} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={[ui.text, { color: palette.text, fontWeight: '700' }]}>{rowTitle}</Text>
+                      <Text numberOfLines={1} style={[ui.small, { color: palette.muted, fontSize: 11 }]}>{detail}</Text>
+                    </View>
                   </View>
-                  <AmountText style={[ui.value, { color: palette.muted }]} value={formatCurrency(moneyToMajor(tx.amount), currencySymbol)} />
+                  <AmountText style={[ui.value, { color: palette.text, fontWeight: '700' }]} value={formatCurrency(moneyToMajor(tx.amount), currencySymbol)} />
                   {onOpenPurchase ? <AppIcon name="chevronRight" size={14} color={palette.muted} /> : null}
                 </Pressable>
               );
-            })}
+            }) : null}
           </Card>
         ) : null}
 
@@ -1250,18 +1434,15 @@ function BudgetScreenInner({
   return (
     <FinancialScreen
       title="Budget"
-      segments={['Budget', 'Expense']}
+      segments={['Budget', 'Expense', 'Forecast']}
       selected={budgetSection}
-      onSelect={value => setBudgetSection(value === 'Expense' ? 'Expense' : 'Budget')}
+      onSelect={value => setBudgetSection(value === 'Expense' || value === 'Forecast' ? value : 'Budget')}
       onSettings={onSettings}
       onAdd={canEdit && budgetSection === 'Expense' && !showAddBillModal ? openNewBillModal : undefined}
-      fabMenuItems={canEdit && budgetSection === 'Budget' && !showAddBillModal ? [
-        ...(trackingMode !== 'debt' ? [{ key: 'goal', label: 'Savings Goal', icon: 'flag' as const, onPress: () => setGoalAddTrigger(n => n + 1) }] : []),
-        { key: 'expense', label: 'Recurring Expense', icon: 'calendar', onPress: openNewBillModal },
-        { key: 'income', label: 'Income Source', icon: 'cash', onPress: () => openIncomeEditor() },
-      ] : undefined}
       addLabel="Add recurring expense"
-      renderSegment={segment => (segment === 'Expense' ? renderExpenseSegment() : (
+      renderSegment={segment => (segment === 'Forecast' ? (
+        <ForecastTimeline forecast={forecast} currencySymbol={currencySymbol} onChangeHorizon={setForecastHorizon} />
+      ) : segment === 'Expense' ? renderExpenseSegment() : (
         <>
           {statusNotices}
           {(pairingAudit.divergentLinks.length > 0 || pairingAudit.invalidLinks.length > 0) ? (
@@ -1279,7 +1460,7 @@ function BudgetScreenInner({
             { id: 'income', title: 'Monthly Income', render: () => (<Card style={{ padding: 0, borderRadius: 20, overflow: 'hidden', borderColor: cardBorderColor }}>
             <InspireCornerArt kind="hero-budget" borderRadius={20} />
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: incomeExpanded }}
-              accessibilityLabel={`Monthly Income, ${incomeConfigured ? formatCurrency(income, currencySymbol) : 'Not set'}`}
+              accessibilityLabel={`Monthly Income, ${incomeConfigured ? formatCurrency(monthlyIncome, currencySymbol) : 'Not set'}`}
               accessibilityHint={incomeExpanded ? 'Hide income sources' : 'Show income sources'}
               onPress={() => setIncomeExpanded(value => !value)} style={{ padding: 16, gap: 12 }}>
               <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }]}>
@@ -1293,7 +1474,7 @@ function BudgetScreenInner({
                       </Text>
                     </View>
                   </View>
-                  <AmountText style={[ui.title, { fontSize: 36, marginTop: 2, letterSpacing: -1 }, !incomeConfigured ? { color: palette.muted } : null]} value={incomeConfigured ? formatCurrency(income, currencySymbol) : 'Not set'} />
+                  <AmountText style={[ui.title, { fontSize: 36, marginTop: 2, letterSpacing: -1 }, !incomeConfigured ? { color: palette.muted } : null]} value={incomeConfigured ? formatCurrency(monthlyIncome, currencySymbol) : 'Not set'} />
                 </View>
                 <InspireQuote slot="budgetIncome" tiltDeg={-3} style={{ textAlign: 'right', maxWidth: 145, paddingTop: 4 }} />
               </View>
@@ -1309,23 +1490,32 @@ function BudgetScreenInner({
                     </Pressable>
                   ) : null}
                 </View>
-                {incomes.map(i => (
-                  <Pressable key={i.id} accessibilityRole="button" accessibilityLabel={canEdit ? `Edit ${i.name}` : i.name} disabled={!canEdit} onPress={() => { if (canEdit) openIncomeEditor(i.id); }} style={[ui.divider, ui.row, { justifyContent: 'space-between', gap: 10 }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={ui.text}>{i.name}</Text>
-                      <Text style={ui.small}>
-                        {`${formatCurrency(i.amount, currencySymbol)} · ${
-                          PAY_FREQUENCY_OPTIONS.find(o => o.value === i.frequency)?.label
-                        }`}
-                      </Text>
-                      {i.grossAmount != null ? <Text style={ui.small}>{`Gross ${formatCurrency(normalizeMonthlyIncome(i.grossAmount, i.frequency, currencyCode), currencySymbol)}`}</Text> : null}
-                    </View>
-                    <View style={[ui.row, { gap: 8, alignItems: 'center', maxWidth: '54%' }]}>
-                      <AmountText style={[ui.value, { textAlign: 'right' }]} value={formatCurrency(normalizeMonthlyIncome(i.amount, i.frequency, currencyCode), currencySymbol)} />
-                      {canEdit ? <AppIcon name="edit" size={14} color={palette.brand} /> : null}
-                    </View>
-                  </Pressable>
-                ))}
+                {incomes.map(i => {
+                  const nextPayday = getNextPaydayDate(todayStr, i.frequency, i.paydayDate, i.semiMonthlyDays);
+                  const paydayCount = getPaydayCountInMonth(spendingMonth, i.frequency, i.paydayDate, i.semiMonthlyDays);
+                  const paydayLabel = nextPayday
+                    ? `Next payday · ${formatShortDate(nextPayday)}${(i.frequency === 'biweekly' && paydayCount > 2) || (i.frequency === 'weekly' && paydayCount > 4) ? ` · ${paydayCount} paydays` : ''}`
+                    : 'Set payday';
+                  const netAmount = calculateMonthIncomeForSource(i.amount, i.frequency, spendingMonth, i.paydayDate, i.semiMonthlyDays, currencyCode);
+                  const grossAmount = i.grossAmount != null && i.grossAmount > 0
+                    ? calculateMonthIncomeForSource(i.grossAmount, i.frequency, spendingMonth, i.paydayDate, i.semiMonthlyDays, currencyCode)
+                    : null;
+                  return (
+                    <Pressable key={i.id} accessibilityRole="button" accessibilityLabel={canEdit ? `Edit ${i.name}` : i.name} disabled={!canEdit} onPress={() => { if (canEdit) openIncomeEditor(i.id); }} style={[ui.divider, ui.row, { justifyContent: 'space-between', gap: 10 }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text numberOfLines={1} style={ui.text}>{i.name}</Text>
+                        <Text numberOfLines={1} style={[ui.small, !nextPayday ? { color: palette.brand, fontWeight: '600' } : null]}>{paydayLabel}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', maxWidth: '54%', minWidth: 0 }}>
+                        <View style={[ui.row, { justifyContent: 'flex-end', gap: 8, alignItems: 'center' }]}>
+                          <AmountText style={[ui.value, { textAlign: 'right' }]} value={formatCurrency(netAmount, currencySymbol)} />
+                          {canEdit ? <AppIcon name="edit" size={14} color={palette.brand} /> : null}
+                        </View>
+                        {grossAmount !== null ? <Text numberOfLines={1} style={[ui.small, { textAlign: 'right' }]}>{`Gross ${formatCurrency(grossAmount, currencySymbol)}`}</Text> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
               </View>
             ) : null}
           </Card>) },
@@ -1334,10 +1524,10 @@ function BudgetScreenInner({
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={ui.heading}>Budget breakdown</Text>
               </View>
-              <View style={[ui.row, { gap: 0 }]}>
-                <Pressable accessibilityRole="button" accessibilityLabel="Previous spending month" onPress={() => setSpendingMonth(getPreviousMonthString(spendingMonth))} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}><AppIcon name="chevronLeft" size={16} color={palette.brand} /></Pressable>
-                <Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>{spendingMonthLabel}</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="Next spending month" onPress={() => setSpendingMonth(getNextMonthString(spendingMonth))} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}><AppIcon name="chevronRight" size={16} color={palette.brand} /></Pressable>
+              <View style={monthSwitcherStyle}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Previous spending month" onPress={() => setSpendingMonth(getPreviousMonthString(spendingMonth))} style={monthSwitcherButtonStyle}><AppIcon name="chevronLeft" size={14} color={palette.text} /></Pressable>
+                <Text style={monthSwitcherLabelStyle}>{spendingMonthLabel}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Next spending month" onPress={() => setSpendingMonth(getNextMonthString(spendingMonth))} style={monthSwitcherButtonStyle}><AppIcon name="chevronRight" size={14} color={palette.text} /></Pressable>
               </View>
             </View>
             <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }}>
@@ -1383,7 +1573,7 @@ function BudgetScreenInner({
                       ? 'Shortfall'
                       : safeToSpendDisplay.status === 'tight'
                         ? 'Tight'
-                        : 'Surplus';
+                        : 'Left to allocate';
                 const statusValue =
                   safeToSpendDisplay.status === 'unavailable'
                     ? 'Not set'
@@ -1398,7 +1588,7 @@ function BudgetScreenInner({
                       : safeToSpendDisplay.status === 'tight'
                         ? { backgroundColor: isLight ? '#FFF9E6' : 'rgba(245, 197, 99, 0.12)', borderWidth: 1, borderColor: isLight ? '#F7DE9C' : 'rgba(245, 197, 99, 0.35)' }
                         : { backgroundColor: isLight ? '#E6F4F0' : 'rgba(118, 220, 185, 0.12)', borderWidth: 1, borderColor: isLight ? '#A3D9C9' : 'rgba(118, 220, 185, 0.35)' };
-                const denom = Math.max(income, plannedOutflow);
+                const denom = Math.max(monthlyIncome, plannedOutflow);
                 const barSegments = [
                   ...visibleBreakdown.filter(item => item.amount > 0).map(item => ({
                     percent: denom > 0 ? (item.amount / denom) * 100 : 0,
@@ -1486,7 +1676,7 @@ function BudgetScreenInner({
               const catColor = appearanceColor(budgetCategoryColor(item.categoryKey), isLight, accentColor, isInspire);
 
               return (
-                <View key={item.categoryKey} style={{ borderBottomWidth: idx < displayBreakdown.length - 1 ? StyleSheet.hairlineWidth : 0, borderBottomColor: palette.border, paddingVertical: 12, paddingHorizontal: 16, gap: 9 }}>
+                <View key={item.categoryKey} style={{ borderBottomWidth: idx < displayBreakdown.length - 1 || showBudgetGoals ? StyleSheet.hairlineWidth : 0, borderBottomColor: palette.border, paddingVertical: 12, paddingHorizontal: 16, gap: 9 }}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityState={{ expanded: expandedCategory === item.categoryKey }}
@@ -1507,7 +1697,7 @@ function BudgetScreenInner({
                         </View>
                         <Text numberOfLines={1} style={ui.small}>
                             {isDebt
-                              ? (debtCommitment.extra > 0 ? 'Minimums + planned extra' : 'Minimum payments')
+                              ? (debtCommitment.extra > 0 ? 'Min. + extra' : 'Minimums')
                               : item.count > 0
                                 ? (matchingUnifiedLoans.length > 0
                                     ? `${item.count} active ${item.count === 1 ? 'item' : 'items'}`
@@ -1626,6 +1816,17 @@ function BudgetScreenInner({
                 </View>
               );
             })}
+            {showBudgetGoals ? <SavingsGoalsSection
+              savingsGoals={budgetGoals}
+              cashAccounts={cashAccounts}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              householdTimeZone={householdTimeZone}
+              canEdit={canEdit}
+              onUpsertSavingsGoal={onUpsertSavingsGoal}
+              onDeleteSavingsGoal={onDeleteSavingsGoal}
+              onRecordGoalTransaction={onRecordGoalTransaction}
+            /> : null}
             <InspireQuote slot="budgetFooter" color="#0B89A8" style={{ textAlign: 'center', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 }} />
           </Card>) },
             ...(annualFeeReserve.monthlySinkingReserve > 0 ? [{ id: 'annual-fees', title: 'Annual Fee Reserve', render: () => (<Card style={{ paddingHorizontal: 16, paddingVertical: 14, borderRadius: 16, gap: 4, borderColor: cardBorderColor }}>
@@ -1642,23 +1843,13 @@ function BudgetScreenInner({
                 />
               </View>
             </Card>) }] : []),
-            ...(trackingMode !== 'debt' && savingsGoals.length > 0 && onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction ? [{ id: 'savings-goals', title: 'Savings Goals', render: () => (<SavingsGoalsSection
-              savingsGoals={savingsGoals}
-              cashAccounts={cashAccounts}
-              currencyCode={currencyCode}
-              currencySymbol={currencySymbol}
-              householdTimeZone={householdTimeZone}
-              canEdit={canEdit}
-              onUpsertSavingsGoal={onUpsertSavingsGoal}
-              onDeleteSavingsGoal={onDeleteSavingsGoal}
-              onRecordGoalTransaction={onRecordGoalTransaction}
-            />) }] : []),
           ]} />
 
 
         </>
       ))}
     >
+          {expenseTransaction ? renderTransactionDetails?.(expenseTransaction, () => setExpenseTransaction(null)) : null}
           {onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction ? <SavingsGoalsSection modalsOnly
               openAddGoalTrigger={goalAddTrigger}
               savingsGoals={savingsGoals}
@@ -1765,7 +1956,7 @@ function BudgetScreenInner({
                       <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                       <TextInput
                         accessibilityLabel="Bill amount"
-                        style={[inlineInputStyle, { flex: 1, minWidth: 90 }]}
+                        style={[inlineInputStyle, { width: 120, flexGrow: 0, flexShrink: 1, minWidth: 80 }]}
                         placeholder="0.00"
                         placeholderTextColor={palette.muted}
                         keyboardType="decimal-pad"
@@ -1790,7 +1981,7 @@ function BudgetScreenInner({
                     );
                   })()}
 
-                  {onSaveIrregularBillSchedules ? <View style={[rowStyle, rowBorderStyle, { flexWrap: 'wrap', gap: 8 }]}><Text style={[ui.text, { color: palette.muted }]}>Frequency</Text><View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>{([['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['semiannual', '6 mo'], ['annual', 'Annual']] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: billFrequency === value }} onPress={() => setBillFrequency(value)} style={{ paddingHorizontal: 8, paddingVertical: 6, borderRadius: 12, backgroundColor: billFrequency === value ? palette.brand : palette.raised }}><Text style={[ui.small, { color: billFrequency === value ? ctaFg : palette.text }]}>{label}</Text></Pressable>)}</View></View> : null}
+                  {onSaveIrregularBillSchedules ? <View style={[rowStyle, rowBorderStyle, { flexWrap: 'wrap', gap: 8 }]}><Text style={[ui.text, { color: palette.muted }]}>Frequency (Optional)</Text><View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>{([['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['semiannual', '6 mo'], ['annual', 'Annual']] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: billFrequency === value }} onPress={() => setBillFrequency(value)} style={{ paddingHorizontal: 8, paddingVertical: 6, borderRadius: 12, backgroundColor: billFrequency === value ? palette.brand : palette.raised }}><Text style={[ui.small, { color: billFrequency === value ? ctaFg : palette.text }]}>{label}</Text></Pressable>)}</View></View> : null}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={selectedBillCategoryLabel ? `Category: ${selectedBillCategoryLabel}` : 'Category: Choose category'}
@@ -1861,7 +2052,7 @@ function BudgetScreenInner({
                     </Pressable>
                     {!editingBill && parsedBillDueDay !== null ? (
                       <Text style={[ui.small, { color: palette.muted, paddingBottom: 10 }]}>
-                        {`First due date: ${obligationFirstDueDate(parsedBillDueDay, currentHouseholdDate(effectiveTimeZone), currencyCode)}`}
+                        {`First due date: ${formatShortDate(obligationFirstDueDate(parsedBillDueDay, currentHouseholdDate(effectiveTimeZone), currencyCode))}`}
                       </Text>
                     ) : null}
                   </View>
@@ -2035,48 +2226,167 @@ function BudgetScreenInner({
 
       <SheetModal visible={capKey !== null} onClose={() => setCapKey(null)} contentSized>
         <View style={{ gap: 10 }}>
-          <SheetFormHeader title="Monthly cap" closeLabel="Close cap editor" onClose={() => setCapKey(null)} />
-          <TextInput accessibilityLabel="Monthly cap amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={capAmount} onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />
+          <SheetFormHeader title="Monthly spending limit" closeLabel="Close spending limit" onClose={() => setCapKey(null)} />
+          <TextInput accessibilityLabel="Monthly limit amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={capAmount} onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />
           {(onSaveVariableCategoryRollovers || onSaveVariableCategoryCapSettings) ? (
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 }]}>
               <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>Roll over unused cap</Text>
-                <Text style={ui.small}>Opt-in · unspent balance carries forward to future months</Text>
+                <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>Roll over unused amount</Text>
               </View>
-              <Switch value={capRollover} onValueChange={setCapRollover} />
+              <Switch
+                accessibilityLabel="Roll over unused amount"
+                value={capRollover}
+                onValueChange={setCapRollover}
+                trackColor={{ false: isLight ? '#AAB5AE' : '#59645E', true: isLight ? '#49CC68' : '#84FB7F' }}
+                thumbColor={capRollover ? (isLight ? '#FFFFFF' : '#0B120D') : (isLight ? '#F7F9F8' : '#D7DEDA')}
+                ios_backgroundColor={isLight ? '#AAB5AE' : '#59645E'}
+              />
             </View>
           ) : null}
           {capError ? <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{capError}</Text> : null}
-          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; const rollovers = { ...(data.variableCategoryRollovers ?? {}) }; if (amount === 0 || !capRollover) { delete rollovers[capKey]; } else { rollovers[capKey] = { enabled: true, startMonth: resolveCategoryRolloverSetting(rollovers[capKey]).startMonth ?? spendingMonth }; } if (onSaveVariableCategoryCapSettings) { await onSaveVariableCategoryCapSettings({ variableCategoryCaps: caps, variableCategoryRollovers: rollovers }); } else { if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(caps); if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(rollovers); } setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save cap.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { alignItems: 'center' }]}>
-            <Text style={ui.buttonText}>{capBusy ? 'Saving…' : 'Save'}</Text>
+          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; const rollovers = { ...(data.variableCategoryRollovers ?? {}) }; if (amount === 0 || !capRollover) { delete rollovers[capKey]; } else { rollovers[capKey] = { enabled: true, startMonth: resolveCategoryRolloverSetting(rollovers[capKey]).startMonth ?? spendingMonth }; } if (onSaveVariableCategoryCapSettings) { await onSaveVariableCategoryCapSettings({ variableCategoryCaps: caps, variableCategoryRollovers: rollovers }); } else { if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(caps); if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(rollovers); } setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save spending limit.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: capBusy ? 0.45 : 1 }]}>
+            <Text style={[ui.buttonText, { color: ctaFg }]}>{capBusy ? 'Saving…' : 'Save'}</Text>
           </Pressable>
         </View>
       </SheetModal>
-      <SheetModal visible={showIncomeModal} onClose={() => setShowIncomeModal(false)} contentSized>
-        <View style={{ gap: 8 }}>
-          <SheetFormHeader title={incomeEditorId === 'new' ? 'Add income' : 'Edit income'}
-            closeLabel="Close income editor" onClose={() => setShowIncomeModal(false)} />
-            <Text style={ui.small}>Income source name *</Text>
-            <TextInput accessibilityLabel="Income source name" style={[ui.input, { flex: 0 }]} value={incomeName} onChangeText={setIncomeName} maxLength={512} placeholder="Salary, side income" placeholderTextColor="#6E7571" />
-          <Text style={ui.small}>{`Amount per pay period (${currencySymbol}) *`}</Text>
-          <TextInput accessibilityLabel="Income amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={incomeAmount} onChangeText={value => setIncomeAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor="#6E7571" />
-          <Text style={ui.small}>Pay frequency *</Text>
-          <SelectDropdown accessibilityLabel="Pay frequency" sheetTitle="Select pay frequency" placeholder="Select frequency" value={incomeFrequency} options={PAY_FREQUENCY_OPTIONS.map(option => ({ value: option.value, label: option.label }))} onSelect={setIncomeFrequency} />
-          <Text style={ui.small}>{`Gross amount per pay period (${currencySymbol}) · optional`}</Text>
-          <TextInput accessibilityLabel="Gross income amount" style={[ui.input, { flex: 0 }]} keyboardType="decimal-pad" value={incomeGrossAmount} onChangeText={value => setIncomeGrossAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="Before taxes and deductions" placeholderTextColor="#6E7571" />
-          {incomeFrequency ? <View style={[ui.row, { justifyContent: 'space-between', paddingVertical: 6 }]}><Text style={ui.small}>Monthly equivalent</Text><Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>{formatCurrency(normalizeMonthlyIncome(parseMoneyInput(incomeAmount, currencyCode) || 0, incomeFrequency, currencyCode), currencySymbol)}</Text></View> : null}
-          {!!addBillError ? <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{addBillError}</Text> : null}
-          {(() => {
-            const parsedModalIncome = parseMoneyInput(incomeAmount, currencyCode);
-            const incomeAmountInvalid = parsedModalIncome === null || (incomeEditorId === 'primary' ? parsedModalIncome < 0 : parsedModalIncome <= 0);
-            const saveDisabled = incomeBusy || !incomeFrequency || !incomeName.trim() || incomeAmountInvalid;
-            return (
-              <View style={{ borderTopWidth: 1, borderTopColor: palette.border, paddingTop: 12, marginTop: 4 }}><Pressable accessibilityRole="button" accessibilityLabel="Save income" disabled={saveDisabled} onPress={() => void saveIncome()} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: saveDisabled ? 0.45 : 1 }]}><Text style={[ui.buttonText, { color: ctaFg }]}>{incomeBusy ? 'Saving…' : incomeEditorId === 'new' ? 'Add income' : 'Save income'}</Text></Pressable></View>
-            );
-          })()}
-          {incomeEditorId !== 'primary' && incomeEditorId !== 'new' ? <Pressable accessibilityRole="button" accessibilityLabel="Remove income source" disabled={incomeBusy} onPress={() => setConfirmRemoveIncome(true)} style={[ui.button, { marginTop: 8, alignItems: 'center' }]}><Text style={[ui.buttonText, { color: '#F08B78' }]}>Remove source</Text></Pressable> : null}
+      <SheetModal
+        visible={showIncomeModal}
+        onClose={() => setShowIncomeModal(false)}
+        contentSized
+        footer={(() => {
+          const parsedAmount = parseMoneyInput(incomeAmount, currencyCode);
+          const amountInvalid = parsedAmount === null || (incomeEditorId === 'primary' ? parsedAmount < 0 : parsedAmount <= 0);
+          const saveDisabled = incomeBusy || !incomeFrequency || !incomeName.trim() || amountInvalid;
+          return (
+            <View style={{ paddingHorizontal: 16, paddingTop: 10, borderTopWidth: 1, borderTopColor: palette.border, gap: 8 }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Save income" disabled={saveDisabled} onPress={() => void saveIncome()} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: saveDisabled ? 0.45 : 1 }]}>
+                <Text style={[ui.buttonText, { color: ctaFg }]}>{incomeBusy ? 'Saving…' : 'Save income'}</Text>
+              </Pressable>
+              {incomeEditorId !== 'primary' && incomeEditorId !== 'new' ? (
+                <Pressable accessibilityRole="button" accessibilityLabel="Remove income" disabled={incomeBusy} onPress={() => setConfirmRemoveIncome(true)} style={[ui.button, { alignItems: 'center', backgroundColor: 'transparent', borderColor: '#F08B78', opacity: incomeBusy ? 0.45 : 1 }]}>
+                  <Text style={[ui.buttonText, { color: '#F08B78' }]}>Remove income</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          );
+        })()}
+      >
+        <View style={{ gap: 12 }}>
+          <SheetFormHeader title={incomeEditorId === 'new' ? 'Add income' : 'Edit income'} closeLabel="Close income editor" onClose={() => setShowIncomeModal(false)} />
+
+          <View style={{ padding: 14, gap: 12, borderRadius: 18, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
+            <Text style={[ui.heading, { fontSize: 15 }]}>Source & Schedule</Text>
+            <View style={{ gap: 5 }}>
+              <Text style={ui.small}>Income source name *</Text>
+              <TextInput accessibilityLabel="Income source name" style={[ui.input, { flex: 0 }]} value={incomeName} onChangeText={setIncomeName} maxLength={512} placeholder="Salary, side income" placeholderTextColor={palette.muted} />
+            </View>
+            <View style={{ gap: 5 }}>
+              <Text style={ui.small}>Pay frequency *</Text>
+              <SelectDropdown accessibilityLabel="Pay frequency" sheetTitle="Select pay frequency" placeholder="Select frequency" value={incomeFrequency} options={PAY_FREQUENCY_OPTIONS.map(option => ({ value: option.value, label: option.label }))} onSelect={setIncomeFrequency} />
+            </View>
+            {incomeFrequency === 'weekly' || incomeFrequency === 'biweekly' || incomeFrequency === 'monthly' ? (
+              <View style={{ gap: 5 }}>
+                <Text style={ui.small}>Next payday (Optional)</Text>
+                <View style={[ui.row, { gap: 8 }]}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={incomePaydayDate ? `Next payday ${formatShortDate(incomePaydayDate)}` : 'Select payday'} onPress={() => setShowIncomePaydayPicker(true)} style={[ui.button, { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }]}>
+                    <View style={[ui.row, { gap: 8, flex: 1, minWidth: 0 }]}>
+                      <AppIcon name="calendar" size={16} color={palette.brand} />
+                      <Text numberOfLines={1} style={[ui.text, { color: incomePaydayDate ? palette.text : palette.muted, flex: 1 }]}>
+                        {incomePaydayDate ? SHORT_DATE_YEAR_FMT.format(new Date(`${incomePaydayDate}T12:00:00`)) : 'Select payday'}
+                      </Text>
+                    </View>
+                    <AppIcon name="chevronDown" size={15} color={palette.muted} />
+                  </Pressable>
+                  {incomePaydayDate ? (
+                    <Pressable accessibilityRole="button" accessibilityLabel="Clear payday" onPress={() => setIncomePaydayDate('')} style={[ui.button, { minWidth: 52, justifyContent: 'center', paddingHorizontal: 10 }]}>
+                      <Text style={[ui.small, { color: palette.muted, fontWeight: '700' }]}>Clear</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+            {incomeFrequency === 'twice_monthly' ? (
+              <View style={{ gap: 8 }}>
+                <Text style={ui.small}>Paydays</Text>
+                <View style={[ui.row, { flexWrap: 'wrap', gap: 6 }]}>
+                  {[
+                    { label: '1st & 15th', days: [1, 15] as const },
+                    { label: '15th & Last', days: [15, 31] as const },
+                  ].map(preset => {
+                    const selected = Number(incomeSemiMonthlyDay1) === preset.days[0] && Number(incomeSemiMonthlyDay2) === preset.days[1];
+                    return (
+                      <Pressable key={preset.label} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => {
+                        setIncomeSemiMonthlyDay1(String(preset.days[0]));
+                        setIncomeSemiMonthlyDay2(String(preset.days[1]));
+                      }} style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: selected ? palette.brand : palette.border, backgroundColor: selected ? palette.tint : palette.surface }}>
+                        <Text style={[ui.small, { color: selected ? palette.brand : palette.text, fontWeight: '700' }]}>{preset.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={[ui.row, { gap: 8 }]}>
+                  <View style={{ flex: 1, gap: 5 }}>
+                    <Text style={ui.small}>Day 1</Text>
+                    <SelectDropdown accessibilityLabel="Payday day 1" sheetTitle="Select first payday" value={incomeSemiMonthlyDay1} options={SEMI_MONTHLY_DAY_OPTIONS} onSelect={setIncomeSemiMonthlyDay1} />
+                  </View>
+                  <View style={{ flex: 1, gap: 5 }}>
+                    <Text style={ui.small}>Day 2</Text>
+                    <SelectDropdown accessibilityLabel="Payday day 2" sheetTitle="Select second payday" value={incomeSemiMonthlyDay2} options={SEMI_MONTHLY_DAY_OPTIONS} onSelect={setIncomeSemiMonthlyDay2} />
+                  </View>
+                </View>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={{ padding: 14, gap: 12, borderRadius: 18, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
+            <Text style={[ui.heading, { fontSize: 15 }]}>Paycheck Amounts</Text>
+            <View style={{ gap: 5 }}>
+              <Text style={ui.small}>Net per pay period ($) *</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface }}>
+                <Text style={[ui.text, { color: palette.muted, marginRight: 8 }]}>{currencySymbol}</Text>
+                <TextInput accessibilityLabel="Net income per pay period" style={[ui.input, { flex: 1, minHeight: 44, borderWidth: 0, backgroundColor: 'transparent', paddingHorizontal: 0 }]} keyboardType="decimal-pad" value={incomeAmount} onChangeText={value => setIncomeAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />
+              </View>
+            </View>
+            <View style={{ gap: 5 }}>
+              <Text style={ui.small}>Gross per pay period ($) (Optional)</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface }}>
+                <Text style={[ui.text, { color: palette.muted, marginRight: 8 }]}>{currencySymbol}</Text>
+                <TextInput accessibilityLabel="Gross income per pay period" style={[ui.input, { flex: 1, minHeight: 44, borderWidth: 0, backgroundColor: 'transparent', paddingHorizontal: 0 }]} keyboardType="decimal-pad" value={incomeGrossAmount} onChangeText={value => setIncomeGrossAmount(previous => acceptMoneyEdit(previous, value, currencyCode))} placeholder="0.00" placeholderTextColor={palette.muted} />
+              </View>
+            </View>
+            {incomeFrequency ? (() => {
+              const paydayDate = incomePaydayDate && isValidDateOnlyInput(incomePaydayDate) ? parseDateOnly(incomePaydayDate) : null;
+              const semiMonthlyDays = normalizeSemiMonthlyDays([Number(incomeSemiMonthlyDay1), Number(incomeSemiMonthlyDay2)]);
+              const paydayCount = getPaydayCountInMonth(spendingMonth, incomeFrequency, paydayDate, semiMonthlyDays);
+              const net = calculateMonthIncomeForSource(parseMoneyInput(incomeAmount, currencyCode) ?? 0, incomeFrequency, spendingMonth, paydayDate, semiMonthlyDays, currencyCode);
+              const grossInput = incomeGrossAmount.trim() ? parseMoneyInput(incomeGrossAmount, currencyCode) : null;
+              const gross = grossInput !== null && grossInput > 0
+                ? calculateMonthIncomeForSource(grossInput, incomeFrequency, spendingMonth, paydayDate, semiMonthlyDays, currencyCode)
+                : null;
+              return (
+                <View style={{ padding: 11, borderRadius: 12, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border }}>
+                  <View style={[ui.row, { justifyContent: 'space-between', gap: 8, marginBottom: 8 }]}>
+                    <Text style={[ui.small, { color: palette.text, fontWeight: '700', flex: 1 }]}>{`${spendingMonthLabel} · ${paydayCount} ${paydayCount === 1 ? 'payday' : 'paydays'}`}</Text>
+                    <Text style={[ui.small, { color: posInkColor, fontWeight: '800' }]}>Net {formatCurrency(net, currencySymbol)}</Text>
+                  </View>
+                  {gross !== null ? <Text style={[ui.small, { textAlign: 'right', color: palette.muted, fontWeight: '600' }]}>{`Gross ${formatCurrency(gross, currencySymbol)}`}</Text> : null}
+                </View>
+              );
+            })() : null}
+            {!!addBillError ? <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{addBillError}</Text> : null}
+          </View>
         </View>
       </SheetModal>
+      <CalendarDatePickerModal
+        visible={showIncomePaydayPicker}
+        value={incomePaydayDate}
+        defaultDate={todayStr}
+        timeZone={effectiveTimeZone}
+        title="Next payday"
+        allowClear
+        onSelect={setIncomePaydayDate}
+        onClose={() => setShowIncomePaydayPicker(false)}
+      />
 
       <ConfirmModal
         visible={confirmEndBill !== null}

@@ -82,6 +82,8 @@ export type AdditionalIncomeSource = {
   monthlyAmount: number;
   /** Optional pre-tax amount for income-ratio calculations; existing amount remains take-home. */
   grossAmount?: number | null;
+  paydayDate?: DateOnly | null;
+  semiMonthlyDays?: [number, number] | null;
 };
 
 /** Explicitly reviewed relationship between a mortgage/auto loan and its payment bill. */
@@ -177,6 +179,8 @@ export type UserOnboardingData = {
   /** Optional pre-tax amount per pay period; uses primaryPayFrequency. */
   primaryGrossIncomeAmount?: number | null;
   primaryPayFrequency: PayFrequency;
+  primaryPaydayDate?: DateOnly | null;
+  primarySemiMonthlyDays?: [number, number] | null;
   primaryMonthlyIncome: number;
   additionalIncomes: AdditionalIncomeSource[];
   // Onboarding Step 2 (Premium)
@@ -218,6 +222,40 @@ export type UserOnboardingData = {
   /** Server-maintained debt identities archived after a confirmed payment reaches zero. */
   archivedPaidOffDebtIds?: string[];
 };
+
+/** Keep optional payday values safe at storage and JSON boundaries. */
+export function sanitizePaydayDate(value: unknown): DateOnly | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string') return null;
+  try { return parseDateOnly(value); } catch { return null; }
+}
+
+/** Keep only a valid ascending semi-monthly tuple; malformed values become null. */
+export function sanitizeSemiMonthlyDays(value: unknown): [number, number] | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (!Array.isArray(value) || value.length !== 2 || !value.every(day => Number.isInteger(day) && day >= 1 && day <= 31) || value[0] > value[1]) return null;
+  return [value[0], value[1]];
+}
+
+/** Clone onboarding data while preserving valid optional payday fields. */
+export function sanitizeIncomePaydayFields<T extends UserOnboardingData>(data: T): T {
+  const primaryPaydayDate = sanitizePaydayDate(data.primaryPaydayDate);
+  const primarySemiMonthlyDays = sanitizeSemiMonthlyDays(data.primarySemiMonthlyDays);
+  return {
+    ...data,
+    ...(primaryPaydayDate === undefined ? {} : { primaryPaydayDate }),
+    ...(primarySemiMonthlyDays === undefined ? {} : { primarySemiMonthlyDays }),
+    additionalIncomes: data.additionalIncomes.map(source => {
+      const paydayDate = sanitizePaydayDate(source.paydayDate);
+      const semiMonthlyDays = sanitizeSemiMonthlyDays(source.semiMonthlyDays);
+      return {
+        ...source,
+        ...(paydayDate === undefined ? {} : { paydayDate }),
+        ...(semiMonthlyDays === undefined ? {} : { semiMonthlyDays }),
+      };
+    }),
+  };
+}
 
 /** Round a numeric dollar amount to two decimal places using integer-cent precision. */
 export function roundCents(value: number): number {
@@ -278,8 +316,143 @@ export function formatCurrency(amount: number, symbolOrCurrency = '$', decimals?
 export function normalizeMonthlyIncome(amount: number, frequency: PayFrequency, currencyCode = 'USD'): number {
   if (!Number.isFinite(amount) || amount <= 0) return 0;
   const source = moneyFromMajor(amount, currencyCode);
-  const [numerator, denominator] = frequency === 'weekly' ? [52, 12] : frequency === 'biweekly' ? [26, 12] : frequency === 'twice_monthly' ? [2, 1] : [1, 1];
+  const [numerator, denominator] = frequency === 'weekly' ? [4, 1] : frequency === 'biweekly' || frequency === 'twice_monthly' ? [2, 1] : [1, 1];
   return multiplyMoneyRatio(source, BigInt(numerator), BigInt(denominator)).minorUnits / 10 ** getCurrency(currencyCode).scale;
+}
+
+/** Return sorted, bounded semi-monthly days, using the standard 1st/15th default. */
+export function normalizeSemiMonthlyDays(days?: readonly [number, number] | null): [number, number] {
+  if (!days || days.length !== 2 || !days.every(Number.isFinite)) return [1, 15];
+  const clamped = days.map(day => Math.max(1, Math.min(31, Math.trunc(day)))).sort((a, b) => a - b) as [number, number];
+  return clamped[0] === clamped[1] ? [1, 15] : clamped;
+}
+
+function monthParts(month: string): { year: number; monthNumber: number; lastDay: number } | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const monthNumber = Number(match[2]);
+  if (year < 1 || monthNumber < 1 || monthNumber > 12) return null;
+  return { year, monthNumber, lastDay: daysInMonth(year, monthNumber) };
+}
+
+function utcDateMillis(date: DateOnly): number {
+  const [year, month, day] = date.split('-').map(Number);
+  const result = new Date(0);
+  result.setUTCHours(0, 0, 0, 0);
+  result.setUTCFullYear(year, month - 1, day);
+  return result.getTime();
+}
+
+/** Exact payday dates within one calendar month. */
+export function getPaydaysInMonth(
+  month: string,
+  frequency: PayFrequency,
+  paydayDate?: DateOnly | null,
+  semiMonthlyDays?: readonly [number, number] | null,
+): DateOnly[] {
+  const parts = monthParts(month);
+  if (!parts) return [];
+  const { lastDay } = parts;
+  if (frequency === 'twice_monthly') {
+    const days = normalizeSemiMonthlyDays(semiMonthlyDays);
+    return [...new Set(days.map(day => parseDateOnly(`${month}-${String(Math.min(day, lastDay)).padStart(2, '0')}`)))].sort();
+  }
+  const anchor = sanitizePaydayDate(paydayDate);
+  if (!anchor) return [];
+  if (frequency === 'monthly') {
+    const paydayDay = Number(anchor.slice(8, 10));
+    return [parseDateOnly(`${month}-${String(Math.min(paydayDay, lastDay)).padStart(2, '0')}`)];
+  }
+  if (frequency !== 'weekly' && frequency !== 'biweekly') return [];
+  const startDate = parseDateOnly(`${month}-01`);
+  const endDate = parseDateOnly(`${month}-${String(lastDay).padStart(2, '0')}`);
+  const startMillis = utcDateMillis(startDate);
+  const endMillis = utcDateMillis(endDate);
+  const stepMillis = (frequency === 'weekly' ? 7 : 14) * 24 * 60 * 60 * 1000;
+  const anchorMillis = utcDateMillis(anchor);
+  const firstStep = Math.ceil((startMillis - anchorMillis) / stepMillis);
+  const result: DateOnly[] = [];
+  for (let millis = anchorMillis + firstStep * stepMillis; millis <= endMillis; millis += stepMillis) {
+    result.push(new Date(millis).toISOString().slice(0, 10) as DateOnly);
+  }
+  return result;
+}
+
+/** Count scheduled paydays, falling back to conservative standard periods when no anchor exists. */
+export function getPaydayCountInMonth(
+  month: string,
+  frequency: PayFrequency,
+  paydayDate?: DateOnly | null,
+  semiMonthlyDays?: readonly [number, number] | null,
+): number {
+  const paydays = getPaydaysInMonth(month, frequency, paydayDate, semiMonthlyDays);
+  if (paydays.length) return paydays.length;
+  return frequency === 'weekly' ? 4 : frequency === 'biweekly' || frequency === 'twice_monthly' ? 2 : 1;
+}
+
+/** Find the first scheduled payday on or after today. */
+export function getNextPaydayDate(
+  today: DateOnly,
+  frequency: PayFrequency,
+  paydayDate?: DateOnly | null,
+  semiMonthlyDays?: readonly [number, number] | null,
+): DateOnly | null {
+  const validToday = sanitizePaydayDate(today);
+  if (!validToday) return null;
+  if (frequency !== 'twice_monthly' && !sanitizePaydayDate(paydayDate)) return null;
+  const candidates = [validToday.slice(0, 7), getNextMonthString(validToday.slice(0, 7))]
+    .flatMap(month => getPaydaysInMonth(month, frequency, paydayDate, semiMonthlyDays))
+    .filter(date => date >= validToday)
+    .sort();
+  return candidates[0] ?? null;
+}
+
+/** Scale a per-paycheck amount by the actual or conservative paycheck count in a month. */
+export function calculateMonthIncomeForSource(
+  amount: number,
+  frequency: PayFrequency,
+  month: string,
+  paydayDate?: DateOnly | null,
+  semiMonthlyDays?: readonly [number, number] | null,
+  currencyCode = 'USD',
+): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const source = moneyFromMajor(amount, currencyCode);
+  const total = multiplyMoneyRatio(source, BigInt(getPaydayCountInMonth(month, frequency, paydayDate, semiMonthlyDays)), 1n);
+  return total.minorUnits / 10 ** getCurrency(currencyCode).scale;
+}
+
+/** Exact calendar-month take-home income for all saved income sources. */
+export function calculateTotalMonthlyIncomeForMonth(
+  data: Pick<UserOnboardingData, 'primaryIncomeAmount' | 'primaryPayFrequency' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>,
+  month: string,
+  currencyCode = 'USD',
+): number {
+  const total = data.additionalIncomes.reduce((sum, source) => addMoney(sum, moneyFromMajor(
+    calculateMonthIncomeForSource(source.amount, source.frequency, month, source.paydayDate, source.semiMonthlyDays, currencyCode), currencyCode,
+  )), moneyFromMajor(calculateMonthIncomeForSource(data.primaryIncomeAmount, data.primaryPayFrequency, month,
+    data.primaryPaydayDate, data.primarySemiMonthlyDays, currencyCode), currencyCode));
+  return total.minorUnits / 10 ** getCurrency(currencyCode).scale;
+}
+
+/** Exact calendar-month gross income, when every active net source has gross pay saved. */
+export function calculateTotalGrossMonthlyIncomeForMonth(
+  data: Pick<UserOnboardingData, 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>,
+  month: string,
+  currencyCode = 'USD',
+): number | null {
+  const activeSources = [
+    ...(data.primaryIncomeAmount > 0 ? [{ amount: data.primaryGrossIncomeAmount, frequency: data.primaryPayFrequency,
+      paydayDate: data.primaryPaydayDate, semiMonthlyDays: data.primarySemiMonthlyDays }] : []),
+    ...data.additionalIncomes.filter(source => source.amount > 0).map(source => ({ amount: source.grossAmount,
+      frequency: source.frequency, paydayDate: source.paydayDate, semiMonthlyDays: source.semiMonthlyDays })),
+  ];
+  if (activeSources.length === 0 || activeSources.some(source => source.amount == null || !Number.isFinite(source.amount) || source.amount <= 0)) return null;
+  const total = activeSources.reduce((sum, source) => addMoney(sum, moneyFromMajor(
+    calculateMonthIncomeForSource(source.amount!, source.frequency, month, source.paydayDate, source.semiMonthlyDays, currencyCode), currencyCode,
+  )), makeMoney(currencyCode, 0));
+  return total.minorUnits / 10 ** getCurrency(currencyCode).scale;
 }
 
 /** Total monthly household take-home income across primary and additional income sources. */
@@ -328,6 +501,8 @@ export function createDefaultOnboardingData(userId: string): UserOnboardingData 
     worksWithProfessional: null,
     primaryIncomeAmount: 0,
     primaryPayFrequency: 'biweekly',
+    primaryPaydayDate: null,
+    primarySemiMonthlyDays: null,
     primaryMonthlyIncome: 0,
     additionalIncomes: [],
     selectedPlan: 'premium',

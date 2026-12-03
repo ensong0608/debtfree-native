@@ -12,8 +12,8 @@ export type TabUiPreferences = {
   accountsSort: number;
   debtSection: 'Accounts' | 'Strategy';
   transactionsSection: 'History' | 'Upcoming' | 'Scheduled';
-  budgetSection: 'Budget' | 'Expense';
-  progressSection: 'Overview' | 'Utilization' | 'Milestones';
+  budgetSection: 'Budget' | 'Expense' | 'Forecast';
+  progressSection: 'Snapshot' | 'Utilization' | 'Milestones';
   transactionsDateFilter: TransactionsDateFilter;
   transactionsTypeFilters: HistoryTransactionTypeFilter[];
   transactionsAccountGroups: string[];
@@ -31,7 +31,7 @@ export const DEFAULT_TAB_UI_PREFERENCES: TabUiPreferences = {
   debtSection: 'Accounts',
   transactionsSection: 'History',
   budgetSection: 'Budget',
-  progressSection: 'Overview',
+  progressSection: 'Snapshot',
   transactionsDateFilter: { scope: 'month', value: '' },
   transactionsTypeFilters: [],
   transactionsAccountGroups: [],

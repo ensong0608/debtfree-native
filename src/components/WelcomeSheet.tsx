@@ -2,19 +2,20 @@ import React from 'react';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { SheetModal } from './SheetModal';
 import { AppIcon } from './AppIcon';
+import { formatCurrency } from '../onboarding-domain';
 
-type Item = { id: string; name: string; dueDate: string; settlementStatus: string };
+type Item = { id: string; name: string; dueDate: string; settlementStatus: string; amount?: number };
 
 function formatWelcomeDueDate(isoDate: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!match) return isoDate;
   const parsed = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0));
   if (Number.isNaN(parsed.getTime())) return isoDate;
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(parsed);
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(parsed).replace(/\s+(?=\d)/g, '\u00a0');
 }
 
-export function WelcomeSheet({ visible, onClose, name, overdue, upcoming, pendingCount, status, pairingCount, dataVerified, onUpcoming, onPending, onPairing }: {
-  visible: boolean; onClose: () => void; name: string; timeZone: string;
+export function WelcomeSheet({ visible, onClose, name, currencySymbol, overdue, upcoming, pendingCount, status, pairingCount, dataVerified, onUpcoming, onPending, onPairing }: {
+  visible: boolean; onClose: () => void; name: string; timeZone: string; currencySymbol: string;
   overdue: readonly Item[]; upcoming: readonly Item[]; pendingCount: number; status: string; pairingCount: number; dataVerified: boolean;
   onUpcoming: () => void; onPending: () => void; onPairing: () => void;
 }) {
@@ -44,7 +45,7 @@ export function WelcomeSheet({ visible, onClose, name, overdue, upcoming, pendin
       {items.map(item => {
         const settlement = item.settlementStatus === 'pending_confirmation' ? ' · Pending confirmation' : item.settlementStatus === 'partially_paid' ? ' · Partially paid' : '';
         const statusPrefix = item.label === 'Overdue' ? 'Overdue' : 'Due';
-        return row(`${item.name} · ${statusPrefix} ${formatWelcomeDueDate(item.dueDate)}${settlement}`, 'View', onUpcoming, item.id);
+        return row(`${item.name} · ${statusPrefix} ${formatWelcomeDueDate(item.dueDate)}${item.amount && item.amount > 0 ? ` \u00b7 ${formatCurrency(item.amount, currencySymbol)}` : ''}${settlement}`, 'View', onUpcoming, item.id);
       })}
       {pendingCount > 0 ? row(`${pendingCount} pending transaction${pendingCount === 1 ? '' : 's'}`, 'Review', onPending, 'pending') : null}
       {pairingCount > 0 ? row(`${pairingCount} loan link${pairingCount === 1 ? '' : 's'} to review`, 'Review', onPairing, 'pairing') : null}
