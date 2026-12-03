@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
+import { AppIcon } from './AppIcon';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { formatCurrency } from '../onboarding-domain';
 import type { ForecastPaydayWindows, ForecastPaydayWindow } from '../finance/forecast';
@@ -78,7 +79,14 @@ function BillRail({ window, currencySymbol, isLight, palette, negInk }: {
               </View>
               <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11, fontWeight: '500', marginTop: 2 }}>{bill.subtitle}</Text>
             </View>
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: overdue ? negInk : palette.text, fontSize: 12.5, fontWeight: '800', textAlign: 'right' }}>-{formatCurrency(bill.amount, currencySymbol)}</Text>
+            <View style={{ alignItems: 'flex-end' }}>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: overdue ? negInk : bill.affectsCashOut ? palette.text : palette.muted, fontSize: 12.5, fontWeight: '800', textAlign: 'right' }}>
+                {bill.affectsCashOut ? `-${formatCurrency(bill.amount, currencySymbol)}` : formatCurrency(bill.amount, currencySymbol)}
+              </Text>
+              {!bill.affectsCashOut ? (
+                <Text style={{ color: palette.muted, fontSize: 9.5, fontWeight: '700' }}>On card</Text>
+              ) : null}
+            </View>
           </View>
         );
       })}
@@ -118,10 +126,81 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
 }) {
   const payday = window.kind === 'payday';
   const previous = window.kind === 'previous_payday';
+  const [prevExpanded, setPrevExpanded] = useState(false);
   const neutralBanner = isLight ? 'rgba(127,141,156,0.08)' : 'rgba(127,141,156,0.12)';
   const billMinor = window.billsTotal;
   const netColor = window.windowNet >= 0 ? palette.posInk : negInk;
   const overdueCount = window.bills.filter(bill => bill.status === 'overdue').length;
+
+  if (previous) {
+    const statusLabel = window.bills.length > 0
+      ? (window.billsTotal > 0 ? `-${formatCurrency(window.billsTotal, currencySymbol)}` : `${window.bills.length} on card`)
+      : 'All paid';
+    return (
+      <View style={{ overflow: 'hidden', borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Previous payday ${formatShortDate(window.paydayDate!)}, ${prevExpanded ? 'collapse' : 'expand'}`}
+          accessibilityState={{ expanded: prevExpanded }}
+          onPress={() => setPrevExpanded(open => !open)}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 13, backgroundColor: neutralBanner, borderBottomWidth: prevExpanded ? 1 : 0, borderBottomColor: palette.border }}
+        >
+          <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.cardBorder }}>
+            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800', lineHeight: 18 }}>↺</Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
+              {`Previous payday · ${formatShortDate(window.paydayDate!)}`}
+            </Text>
+            <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
+              {window.bills.length > 0
+                ? `${window.bills.length} open${overdueCount > 0 ? ` (${overdueCount} overdue)` : ''}`
+                : `${window.coveredPaidBills.length} covered · Prior pay ${formatCurrency(window.priorIncomeTotal, currencySymbol)}`}
+            </Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <Text numberOfLines={1} style={{ color: window.billsTotal > 0 ? negInk : window.bills.length > 0 ? palette.text : palette.posInk, fontSize: 13.5, fontWeight: '900' }}>
+              {statusLabel}
+            </Text>
+            <AppIcon name={prevExpanded ? 'chevronDown' : 'chevronRight'} size={16} color={palette.text} />
+          </View>
+        </Pressable>
+        {prevExpanded ? (
+          <>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 4 }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '600' }}>
+                {window.sources.map(source => `${source.name} ${formatCurrency(source.amount, currencySymbol)}`).join(' · ')}
+              </Text>
+              {window.budgetMonth && onOpenBudgetMonth ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${formatMonthShort(window.budgetMonth)} budget`}
+                  onPress={() => onOpenBudgetMonth(window.budgetMonth!)}
+                  style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
+                >
+                  <Text style={{ color: palette.text, fontSize: 10.5, fontWeight: '800' }}>{formatMonthShort(window.budgetMonth)} budget →</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <View style={{ paddingHorizontal: 14 }}>
+              <BillRail window={window} currencySymbol={currencySymbol} isLight={isLight} palette={palette} negInk={negInk} />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: isLight ? 'rgba(20,31,42,0.035)' : 'rgba(255,255,255,0.045)', borderTopWidth: 1, borderTopColor: palette.border }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
+                {`${window.bills.length} open${overdueCount > 0 ? ` (${overdueCount} overdue)` : ''}${window.coveredPaidBills.length > 0 ? ` · ${window.coveredPaidBills.length} paid` : ''}`}
+              </Text>
+              {window.priorIncomeTotal > 0 ? (
+                <Text numberOfLines={1} style={{ flexShrink: 0, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
+                  Prior pay {formatCurrency(window.priorIncomeTotal, currencySymbol)}
+                </Text>
+              ) : null}
+            </View>
+          </>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View style={{ overflow: 'hidden', borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 13, backgroundColor: payday ? palette.selection : neutralBanner, borderBottomWidth: 1, borderBottomColor: payday ? palette.cardBorder : palette.border }}>
@@ -129,32 +208,12 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
           <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.brand }}>
             <Text style={{ color: palette.onBrand, fontSize: 18, fontWeight: '800', lineHeight: 21 }}>↓</Text>
           </View>
-        ) : previous ? (
-          <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.cardBorder }}>
-            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800', lineHeight: 18 }}>↺</Text>
-          </View>
         ) : null}
         <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <Text numberOfLines={1} style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
-              {payday
-                ? `Payday · ${formatPayday(window.paydayDate!)}`
-                : previous
-                  ? `Previous payday · ${formatShortDate(window.paydayDate!)}`
-                  : (hasUpcomingPayday ? 'Due before next payday' : 'Open bills')}
-            </Text>
-            {previous && window.budgetMonth && onOpenBudgetMonth ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${formatMonthShort(window.budgetMonth)} budget`}
-                onPress={() => onOpenBudgetMonth(window.budgetMonth!)}
-                style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
-              >
-                <Text style={{ color: palette.text, fontSize: 10.5, fontWeight: '800' }}>{formatMonthShort(window.budgetMonth)} budget →</Text>
-              </Pressable>
-            ) : null}
-          </View>
-          {payday || previous ? (
+          <Text numberOfLines={1} style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
+            {payday ? `Payday · ${formatPayday(window.paydayDate!)}` : (hasUpcomingPayday ? 'Due before next payday' : 'Open bills')}
+          </Text>
+          {payday ? (
             <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11, fontWeight: '600', marginTop: 3 }}>
               {window.sources.map(source => `${source.name} ${formatCurrency(source.amount, currencySymbol)}`).join(' · ')}
             </Text>
@@ -162,15 +221,6 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
         </View>
         {payday ? (
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: palette.posInk, fontSize: 15, fontWeight: '900', textAlign: 'right' }}>{formatSigned(window.incomeTotal, currencySymbol)}</Text>
-        ) : previous ? (
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: window.billsTotal > 0 ? negInk : palette.posInk, fontSize: 14, fontWeight: '900', textAlign: 'right' }}>
-              {window.billsTotal > 0 ? `-${formatCurrency(window.billsTotal, currencySymbol)}` : 'All paid'}
-            </Text>
-            <Text style={{ color: palette.muted, fontSize: 10, fontWeight: '700' }}>
-              {window.billsTotal > 0 ? 'Still open' : `Paycheck ${formatCurrency(window.priorIncomeTotal, currencySymbol)}`}
-            </Text>
-          </View>
         ) : (
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: negInk, fontSize: 15, fontWeight: '900', textAlign: 'right' }}>-{formatCurrency(window.billsTotal, currencySymbol)}</Text>
         )}
@@ -180,17 +230,11 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: isLight ? 'rgba(20,31,42,0.035)' : 'rgba(255,255,255,0.045)', borderTopWidth: 1, borderTopColor: palette.border }}>
         <Text numberOfLines={1} style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
-          {previous
-            ? `${window.bills.length} open${overdueCount > 0 ? ` (${overdueCount} overdue)` : ''}${window.coveredPaidBills.length > 0 ? ` · ${window.coveredPaidBills.length} paid` : ''}`
-            : `${window.bills.length} ${window.bills.length === 1 ? 'bill' : 'bills'}${payday ? ` · -${formatCurrency(billMinor, currencySymbol)}` : ''}`}
+          {window.bills.length} {window.bills.length === 1 ? 'bill' : 'bills'}{payday && billMinor > 0 ? ` · -${formatCurrency(billMinor, currencySymbol)}` : ''}{window.cardChargesTotal > 0 ? ` · ${formatCurrency(window.cardChargesTotal, currencySymbol)} card` : ''}
         </Text>
         {payday ? (
           <Text numberOfLines={1} style={{ flexShrink: 0, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
             Window net <Text style={{ color: netColor, fontWeight: '900' }}>{formatSigned(window.windowNet, currencySymbol)}</Text>
-          </Text>
-        ) : previous && window.priorIncomeTotal > 0 ? (
-          <Text numberOfLines={1} style={{ flexShrink: 0, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
-            Prior pay {formatCurrency(window.priorIncomeTotal, currencySymbol)}
           </Text>
         ) : null}
       </View>

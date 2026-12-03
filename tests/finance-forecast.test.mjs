@@ -41,7 +41,8 @@ function assertWindowsReconcile(result) {
   assert.equal(result.windows.reduce((sum, window) => sum + minorUnits(window.incomeTotal), 0), minorUnits(result.totalIn));
   assert.equal(result.windows.reduce((sum, window) => sum + minorUnits(window.windowNet), 0), minorUnits(result.projectedInMinusOut));
   for (const window of result.windows) {
-    assert.equal(window.bills.reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.billsTotal));
+    assert.equal(window.bills.filter(item => item.affectsCashOut).reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.billsTotal));
+    assert.equal(window.bills.filter(item => !item.affectsCashOut).reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.cardChargesTotal));
   }
 }
 
@@ -231,9 +232,43 @@ test('shows prior payday with overdue and upcoming open bills counted once while
   assertWindowsReconcile(result);
 });
 
-test('ForecastTimeline uses theme palette tokens instead of hardcoded decorative greens', () => {
+test('includes credit-funded subscriptions and utilities without double-counting them in cash Bills Out', () => {
+  const result = buildForecastPaydayWindows({
+    ...empty,
+    todayDate: '2026-12-03',
+    horizonDays: 30,
+    primaryIncomeName: 'Salary',
+    primaryIncomeAmount: 2000,
+    primaryPayFrequency: 'biweekly',
+    primaryPaydayDate: '2026-12-11',
+    debts: [debt('citi', 'Citi Costco', 250, 20, 'Credit card')],
+    recurringBills: [
+      { ...bill('netflix', 'Netflix', 2699, 5, 'subscription'), paymentMethod: 'credit', creditAccountId: 'citi' },
+      { ...bill('phone', 'Phone', 13973, 9, 'utilities'), paymentMethod: 'credit', creditAccountId: 'citi' },
+      bill('water', 'Water', 5000, 15, 'utilities'),
+    ],
+  });
+
+  const prev = result.windows.find(w => w.kind === 'previous_payday');
+  assert.ok(prev);
+  assert.deepEqual(prev.bills.map(b => [b.label, b.paymentMethod, b.affectsCashOut, b.amount]), [
+    ['Netflix', 'credit', false, 26.99],
+    ['Phone', 'credit', false, 139.73],
+  ]);
+  assert.equal(prev.billsTotal, 0);
+  assert.equal(prev.cardChargesTotal, 166.72);
+
+  // Cash totalOut includes only debit Water ($50) + Citi minimum ($250) = $300 (never double-counting Netflix/Phone).
+  assert.equal(result.totalOut, 300);
+  assertWindowsReconcile(result);
+});
+
+test('ForecastTimeline uses theme palette tokens and collapses previous payday by default with chevron', () => {
   const source = fs.readFileSync(new URL('../src/components/ForecastTimeline.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /#15803D|#84FB7F|rgba\(34,\s*197,\s*94|rgba\(73,\s*204,\s*104|rgba\(132,\s*251,\s*127/i);
   assert.match(source, /palette\.selection/);
   assert.match(source, /palette\.brand/);
+  assert.match(source, /useState\(false\)/);
+  assert.match(source, /chevronDown/);
+  assert.match(source, /chevronRight/);
 });

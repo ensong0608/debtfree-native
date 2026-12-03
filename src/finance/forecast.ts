@@ -27,6 +27,8 @@ export type ForecastBill = Readonly<{
   amount: number;
   kind: 'debt_minimum' | 'recurring_bill' | 'annual_fee';
   status: ForecastBillStatus;
+  paymentMethod: 'debit' | 'credit';
+  affectsCashOut: boolean;
 }>;
 
 export type ForecastPaydayWindow = Readonly<{
@@ -39,6 +41,7 @@ export type ForecastPaydayWindow = Readonly<{
   priorIncomeTotal: number;
   bills: readonly ForecastBill[];
   billsTotal: number;
+  cardChargesTotal: number;
   coveredPaidBills: readonly ForecastBill[];
   coveredPaidTotal: number;
   windowNet: number;
@@ -324,8 +327,17 @@ export function buildForecastPaydayWindows(params: {
     ...archived,
   ]);
 
+  const debtNameById = new Map(params.debts.map(d => [d.id, d.name]));
+
   for (const bill of params.recurringBills) {
-    if (!bill.active || bill.paymentMethod !== 'debit' || excludedBillIds.has(bill.id) || excludedUnifiedBills.has(bill.id)) continue;
+    if (!bill.active || excludedBillIds.has(bill.id) || excludedUnifiedBills.has(bill.id)) continue;
+    const isCreditFunded = bill.paymentMethod === 'credit';
+    const cardName = isCreditFunded && bill.creditAccountId ? debtNameById.get(bill.creditAccountId) : undefined;
+    const billSubtitle = isCreditFunded
+      ? `${titleWords(bill.category)} · ${cardName ?? 'Credit card'}`
+      : titleWords(bill.category);
+    const paymentMethod: 'debit' | 'credit' = isCreditFunded ? 'credit' : 'debit';
+    const affectsCashOut = !isCreditFunded;
     const schedule = params.obligationSchedules?.[`bill:${bill.id}`];
     const irregular = params.irregularBillScheduleByBillId?.[bill.id];
     const frequency = irregular?.frequency ?? 'monthly';
@@ -349,21 +361,25 @@ export function buildForecastPaydayWindows(params: {
       const required = cycle?.amount ?? bill.amount;
       if (cycle?.acknowledgedPaid) {
         addCoveredPaidBill({
-          id: bill.id, date, label: bill.name, subtitle: titleWords(bill.category), amount: moneyToMajor(required), kind: 'recurring_bill',
+          id: bill.id, date, label: bill.name, subtitle: billSubtitle, amount: moneyToMajor(required),
+          kind: 'recurring_bill', paymentMethod, affectsCashOut,
         }, BigInt(required.minorUnits));
         continue;
       }
       const match = matchPaymentsToObligation({
-        kind: 'bill', bill, billId: bill.id, dueDate: parseDateOnly(date), dueCycleMonth: cycleMonth, requiredAmount: required,
+        kind: 'bill', bill, billId: bill.id, accountId: bill.creditAccountId,
+        dueDate: parseDateOnly(date), dueCycleMonth: cycleMonth, requiredAmount: required,
       }, params.transactions, { currencyCode });
       if (match.remainingAmount.minorUnits <= 0) {
         addCoveredPaidBill({
-          id: bill.id, date, label: bill.name, subtitle: titleWords(bill.category), amount: moneyToMajor(required), kind: 'recurring_bill',
+          id: bill.id, date, label: bill.name, subtitle: billSubtitle, amount: moneyToMajor(required),
+          kind: 'recurring_bill', paymentMethod, affectsCashOut,
         }, BigInt(required.minorUnits));
         continue;
       }
       addOpenBill({
-        id: bill.id, date, label: bill.name, subtitle: titleWords(bill.category), amount: moneyToMajor(match.remainingAmount), kind: 'recurring_bill',
+        id: bill.id, date, label: bill.name, subtitle: billSubtitle, amount: moneyToMajor(match.remainingAmount),
+        kind: 'recurring_bill', paymentMethod, affectsCashOut,
       }, BigInt(match.remainingAmount.minorUnits));
     }
   }
@@ -382,7 +398,7 @@ export function buildForecastPaydayWindows(params: {
       if (cycle?.acknowledgedPaid) {
         addCoveredPaidBill({
           id: `minimum:${debt.id}:${month}`, date, label: debt.name, subtitle: `${titleWords(debt.category)} · Minimum`,
-          amount: moneyToMajor(required), kind: 'debt_minimum',
+          amount: moneyToMajor(required), kind: 'debt_minimum', paymentMethod: 'debit', affectsCashOut: true,
         }, BigInt(required.minorUnits));
         continue;
       }
@@ -393,13 +409,13 @@ export function buildForecastPaydayWindows(params: {
       if (match.remainingAmount.minorUnits <= 0) {
         addCoveredPaidBill({
           id: `minimum:${debt.id}:${month}`, date, label: debt.name, subtitle: `${titleWords(debt.category)} · Minimum`,
-          amount: moneyToMajor(required), kind: 'debt_minimum',
+          amount: moneyToMajor(required), kind: 'debt_minimum', paymentMethod: 'debit', affectsCashOut: true,
         }, BigInt(required.minorUnits));
         continue;
       }
       addOpenBill({
         id: `minimum:${debt.id}:${month}`, date, label: debt.name, subtitle: `${titleWords(debt.category)} · Minimum`,
-        amount: moneyToMajor(match.remainingAmount), kind: 'debt_minimum',
+        amount: moneyToMajor(match.remainingAmount), kind: 'debt_minimum', paymentMethod: 'debit', affectsCashOut: true,
       }, BigInt(match.remainingAmount.minorUnits));
     }
   }
@@ -413,25 +429,28 @@ export function buildForecastPaydayWindows(params: {
     if (params.transactions.some(tx => isAnnualFeeTransaction(tx, debt.id, renewalDate))) {
       addCoveredPaidBill({
         id: `annual-fee:${debt.id}:${renewalDate}`, date: renewalDate, label: debt.name, subtitle: 'Annual fee',
-        amount: moneyToMajor(amount), kind: 'annual_fee',
+        amount: moneyToMajor(amount), kind: 'annual_fee', paymentMethod: 'debit', affectsCashOut: true,
       }, BigInt(amount.minorUnits));
       continue;
     }
     addOpenBill({
       id: `annual-fee:${debt.id}:${renewalDate}`, date: renewalDate, label: debt.name, subtitle: 'Annual fee',
-      amount: moneyToMajor(amount), kind: 'annual_fee',
+      amount: moneyToMajor(amount), kind: 'annual_fee', paymentMethod: 'debit', affectsCashOut: true,
     }, BigInt(amount.minorUnits));
   }
 
   rawBills.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
   coveredPaidRawBills.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  const sumCashOut = (items: readonly RawBill[]) => items.reduce((sum, bill) => sum + (bill.affectsCashOut ? bill.minorUnits : 0n), 0n);
+  const sumCardCharges = (items: readonly RawBill[]) => items.reduce((sum, bill) => sum + (bill.affectsCashOut ? 0n : bill.minorUnits), 0n);
   const incomeMinor = [...paydays.values()].reduce((sum, payday) => sum + payday.minorUnits, 0n);
-  const billsMinor = rawBills.reduce((sum, bill) => sum + bill.minorUnits, 0n);
+  const billsMinor = sumCashOut(rawBills);
   const toMajor = (minor: bigint) => moneyToMajor(makeMoney(currencyCode, Number(minor)));
   const windows: ForecastPaydayWindow[] = [];
 
   const prePaydayBills = firstUpcomingPayday ? rawBills.filter(bill => bill.date < firstUpcomingPayday) : rawBills;
-  const prePaydayMinor = prePaydayBills.reduce((sum, bill) => sum + bill.minorUnits, 0n);
+  const prePaydayMinor = sumCashOut(prePaydayBills);
+  const prePaydayCardMinor = sumCardCharges(prePaydayBills);
   const coveredPaidMinor = coveredPaidRawBills.reduce((sum, bill) => sum + bill.minorUnits, 0n);
 
   if (previousPayday) {
@@ -445,6 +464,7 @@ export function buildForecastPaydayWindows(params: {
       priorIncomeTotal: toMajor(previousPayday.minorUnits),
       bills: prePaydayBills.map(toForecastBill),
       billsTotal: toMajor(prePaydayMinor),
+      cardChargesTotal: toMajor(prePaydayCardMinor),
       coveredPaidBills: coveredPaidRawBills.map(toForecastBill),
       coveredPaidTotal: toMajor(coveredPaidMinor),
       windowNet: toMajor(-prePaydayMinor),
@@ -460,6 +480,7 @@ export function buildForecastPaydayWindows(params: {
       priorIncomeTotal: 0,
       bills: prePaydayBills.map(toForecastBill),
       billsTotal: toMajor(prePaydayMinor),
+      cardChargesTotal: toMajor(prePaydayCardMinor),
       coveredPaidBills: [],
       coveredPaidTotal: 0,
       windowNet: toMajor(-prePaydayMinor),
@@ -470,7 +491,8 @@ export function buildForecastPaydayWindows(params: {
     const nextPayday = paydayDates[index + 1];
     const payday = paydays.get(paydayDate)!;
     const assigned = rawBills.filter(bill => bill.date >= paydayDate && (!nextPayday || bill.date < nextPayday));
-    const assignedMinor = assigned.reduce((sum, bill) => sum + bill.minorUnits, 0n);
+    const assignedMinor = sumCashOut(assigned);
+    const assignedCardMinor = sumCardCharges(assigned);
     windows.push({
       id: `payday:${paydayDate}`,
       kind: 'payday',
@@ -481,6 +503,7 @@ export function buildForecastPaydayWindows(params: {
       priorIncomeTotal: 0,
       bills: assigned.map(toForecastBill),
       billsTotal: toMajor(assignedMinor),
+      cardChargesTotal: toMajor(assignedCardMinor),
       coveredPaidBills: [],
       coveredPaidTotal: 0,
       windowNet: toMajor(payday.minorUnits - assignedMinor),
@@ -498,6 +521,6 @@ export function buildForecastPaydayWindows(params: {
   };
 }
 
-function toForecastBill({ id, date, label, subtitle, amount, kind, status }: RawBill): ForecastBill {
-  return { id, date, label, subtitle, amount, kind, status };
+function toForecastBill({ id, date, label, subtitle, amount, kind, status, paymentMethod, affectsCashOut }: RawBill): ForecastBill {
+  return { id, date, label, subtitle, amount, kind, status, paymentMethod, affectsCashOut };
 }
