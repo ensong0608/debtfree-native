@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { registerHooks } from 'node:module';
 import { moneyFromMajor } from '../src/finance/money.ts';
@@ -20,8 +20,8 @@ const {
 } = await import('../src/finance/recap.ts');
 
 const debts = [
-  { id: 'a', name: 'Card A', minimumPayment: 100 },
-  { id: 'b', name: 'Card B', minimumPayment: 75 },
+  { id: 'a', name: 'Card A', category: 'Credit card', minimumPayment: 100 },
+  { id: 'b', name: 'Card B', category: 'Credit card', minimumPayment: 75 },
 ];
 
 function tx(category, amount, month = '2026-11', accountId = 'a', overrides = {}) {
@@ -70,8 +70,8 @@ test('recap totals include confirmed payments and exclude pending and deleted tr
   assert.equal(recap.hasActivity, true);
   assert.equal(recap.strategyLabel, 'Avalanche');
   assert.deepEqual(recap.accountBreakdowns, [
-    { accountId: 'a', name: 'Card A', paid: 150, extraPaid: 50, charges: 30, netReduction: 114 },
-    { accountId: 'b', name: 'Card B', paid: 50, extraPaid: 0, charges: 0, netReduction: 60 },
+    { accountId: 'a', name: 'Card A', category: 'Credit card', paid: 150, principalPaid: 150, interestPaid: 0, escrowPaid: 0, hasUnknownSplit: false, extraPaid: 50, charges: 30, netReduction: 114 },
+    { accountId: 'b', name: 'Card B', category: 'Credit card', paid: 50, principalPaid: 50, interestPaid: 0, escrowPaid: 0, hasUnknownSplit: false, extraPaid: 0, charges: 0, netReduction: 60 },
   ]);
 });
 
@@ -140,4 +140,90 @@ test('default month selects latest completed tracked month, falling back to curr
   assert.equal(resolveDefaultRecapMonth(transactions, debts, '2026-11'), '2026-08');
   assert.equal(resolveDefaultRecapMonth([tx('payment', 10, '2026-11')], debts, '2026-11'), '2026-11');
   assert.equal(resolveDefaultRecapMonth([], debts, '2026-11'), '2026-11');
+});
+
+test('mortgage and auto loan balance changes use principal only, separate interest/escrow, and reflect balance adjustments', () => {
+  const loanDebts = [
+    { id: 'mort', name: 'Home Mortgage', category: 'Mortgage', minimumPayment: 1800 },
+    { id: 'auto', name: 'Auto Loan', category: 'Auto loan', minimumPayment: 500 },
+  ];
+  const recap = summarizeMonthlyDebtRecap({
+    month: '2026-11',
+    debts: loanDebts,
+    strategy: 'avalanche',
+    currencyCode: 'USD',
+    transactions: [
+      tx('payment', 1800, '2026-11', 'mort', {
+        principalAmount: moneyFromMajor(600, 'USD'),
+        interestAmount: moneyFromMajor(900, 'USD'),
+        escrowAmount: moneyFromMajor(300, 'USD'),
+      }),
+      tx('balance_adjustment', 50, '2026-11', 'mort'),
+      tx('payment', 500, '2026-11', 'auto', {
+        principalAmount: moneyFromMajor(400, 'USD'),
+        interestAmount: moneyFromMajor(100, 'USD'),
+      }),
+      tx('payment', 125, '2026-11', 'auto', {
+        id: 'auto-extra',
+        principalAmount: moneyFromMajor(125, 'USD'),
+      }),
+    ],
+  });
+
+  assert.equal(recap.totalDebtPaid, 2425);
+  assert.equal(recap.principalPaid, 1125);
+  assert.equal(recap.loanInterestPaid, 1000);
+  assert.equal(recap.interestAndFees, 1000);
+  assert.equal(recap.escrowPaid, 300);
+  assert.equal(recap.balanceAdjustments, 50);
+  // Mortgage: 600 principal - 50 upward adjustment = 550; Auto: 400 + 125 = 525; Total = 1075
+  assert.equal(recap.debtBalanceDown, 1075);
+  assert.equal(recap.hasUnknownLoanSplit, false);
+  assert.equal(recap.accountHealth.tone, 'positive');
+  assert.match(recap.accountHealth.headline, /Debt down \$1,075\.00/);
+  const mortRow = recap.accountBreakdowns.find(r => r.accountId === 'mort');
+  assert.equal(mortRow.netReduction, 550);
+  assert.equal(mortRow.principalPaid, 600);
+  assert.equal(mortRow.interestPaid, 900);
+  assert.equal(mortRow.escrowPaid, 300);
+  const autoRow = recap.accountBreakdowns.find(r => r.accountId === 'auto');
+  assert.equal(autoRow.netReduction, 525);
+  assert.equal(autoRow.principalPaid, 525);
+  assert.equal(autoRow.interestPaid, 100);
+});
+
+test('unknown loan split is not treated as confirmed principal and yields honest Account Health guidance', () => {
+  const loanDebts = [{ id: 'mort', name: 'Home Mortgage', category: 'Mortgage', minimumPayment: 1800 }];
+  const recap = summarizeMonthlyDebtRecap({
+    month: '2026-11',
+    debts: loanDebts,
+    strategy: 'snowball',
+    currencyCode: 'USD',
+    transactions: [tx('payment', 1800, '2026-11', 'mort')],
+  });
+
+  assert.equal(recap.totalDebtPaid, 1800);
+  assert.equal(recap.principalPaid, 0);
+  assert.equal(recap.debtBalanceDown, 0);
+  assert.equal(recap.hasUnknownLoanSplit, true);
+  assert.equal(recap.accountHealth.tone, 'neutral');
+  assert.equal(recap.accountHealth.headline, 'Loan payment split needed');
+
+  const emptyRecap = summarizeMonthlyDebtRecap({
+    month: '2026-11',
+    debts: loanDebts,
+    strategy: 'snowball',
+    currencyCode: 'USD',
+    transactions: [],
+  });
+  assert.equal(emptyRecap.accountHealth.headline, 'Not enough activity yet');
+});
+
+test('MonthlyRecapView reuses AccountMark, shows Account Health, and preserves SwipeProtectedHorizontalArea', () => {
+  const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
+  assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
+  assert.match(src, /ACCOUNT HEALTH/);
+  assert.match(src, /<SwipeProtectedHorizontalArea>/);
+  assert.match(src, /<AppIcon name="chevronLeft"/);
+  assert.match(src, /<AppIcon name="chevronRight"/);
 });
