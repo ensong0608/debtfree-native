@@ -302,7 +302,8 @@ test('trackingMode helpers normalize defaults, persist cleanly, and notify subsc
   assert.equal(normalizeTrackingMode('invalid'), 'debt');
   assert.equal(parseTrackingMode(null), 'debt');
   assert.equal(parseTrackingMode('debt'), 'debt');
-  assert.equal(parseTrackingMode('assets'), 'assets');
+  assert.equal(parseTrackingMode('assets'), 'all');
+  assert.equal(parseTrackingMode('all'), 'all');
   assert.ok(!trackingModeStorageKey('user:1').includes(':'));
 
   const values = new Map();
@@ -315,12 +316,12 @@ test('trackingMode helpers normalize defaults, persist cleanly, and notify subsc
   const events = [];
   const unsubscribe = subscribeTrackingMode('user-1', mode => events.push(mode));
   await saveTrackingMode('user-1', 'assets', store);
-  assert.equal(await loadTrackingMode('user-1', store), 'assets');
+  assert.equal(await loadTrackingMode('user-1', store), 'all');
   await saveTrackingMode('user-1', 'debt', store);
   assert.equal(await loadTrackingMode('user-1', store), 'debt');
   unsubscribe();
   await saveTrackingMode('user-1', 'all', store);
-  assert.deepEqual(events, ['assets', 'debt']);
+  assert.deepEqual(events, ['all', 'debt']);
 });
 
 test('Citi account-name variants resolve to the Citi mark', () => {

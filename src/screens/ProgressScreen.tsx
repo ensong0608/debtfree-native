@@ -3,9 +3,11 @@ import { StyleSheet, useWindowDimensions, type DimensionValue } from 'react-nati
 import Svg, { Circle, Defs, Line, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg';
 import { AmountText } from '../components/AmountText';
 import { MonthlyCheckInCard } from '../components/MonthlyCheckInCard';
+import { MonthlyRecapView } from '../components/MonthlyRecapView';
 import { calculateHouseholdMonthlyCheckIn } from '../finance/phase-c';
 import { AccountMark } from '../components/AccountMark';
 import { AppIcon } from '../components/AppIcon';
+import { formatShortDate } from '../components/DatePickerModal';
 import { Bar, Card, FinancialScreen, ui } from '../components/FinancialScreen';
 import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
 import { scopedCardLayoutOwnerKey } from '../components/card-layout';
@@ -13,13 +15,14 @@ import { InformationButton as InfoButton } from '../components/InformationSheet'
 import { InspireCornerArt } from '../components/InspireArt';
 import { PeriodDateSheet } from '../components/PeriodDateSheet';
 import { Pressable, Text, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
-import { summarizeMonthlyExpenses } from '../finance/budget';
+import { calculateActualExtraCardPaymentsForMonth, summarizeMonthlyExpenses } from '../finance/budget';
 import { currentHouseholdDate, getPreviousMonthString } from '../finance/calendar';
 import {
   filterTransactionsForFocus,
   isIncomeConfigured,
   resolveProgressOutflowState,
   summarizeAllBalanceActivity,
+  type ProgressOutflowTone,
 } from '../finance/focus-scope';
 import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction } from '../finance/ledger';
 import { addMoney, makeMoney, moneyFromMajor, moneyToMajor } from '../finance/money';
@@ -59,7 +62,6 @@ const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 
 const longMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
-const shortMonth = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const monthOnlyFmt = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' });
 function polarPoint(cx: number, cy: number, radius: number, angleDeg: number) {
   const rad = (angleDeg * Math.PI) / 180;
@@ -75,11 +77,16 @@ function describeArc(cx: number, cy: number, radius: number, startAngleDeg: numb
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 0 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
-function ProgressSpeedometer({ percent, variant = 'paydown' }: { percent: number; variant?: 'paydown' | 'outflow' }) {
+function ProgressSpeedometer({ percent, variant = 'paydown', outflowTone }: {
+  percent: number;
+  variant?: 'paydown' | 'outflow';
+  outflowTone?: ProgressOutflowTone | null;
+}) {
   const { isLight, isInspire, palette } = useNativeAppearance();
   const { width } = useWindowDimensions();
   const gaugeWidth = Math.min(160, Math.round(width * 0.38));
   const isOutflow = variant === 'outflow';
+  const isDebtLedOutflow = isOutflow && outflowTone === 'paydown';
   const maxScale = isOutflow ? 120 : 200;
   const clamped = Math.max(0, Math.min(maxScale, percent));
   const needleAngle = 180 - (clamped / maxScale) * 179.99;
@@ -94,7 +101,7 @@ function ProgressSpeedometer({ percent, variant = 'paydown' }: { percent: number
   const thresholdOuter = polarPoint(cx, cy, radius + 7, thresholdAngle);
   const gradientId = isOutflow ? 'outflowProgressGauge' : 'progressGauge';
   const valueColor = isOutflow
-    ? (percent > 100 ? palette.neg : percent >= 75 ? appearanceColor('#F5C563', isLight) : palette.posInk)
+    ? (isDebtLedOutflow ? palette.brand : percent > 100 ? palette.neg : percent >= 75 ? appearanceColor('#F5C563', isLight) : palette.posInk)
     : (percent >= 100 ? palette.posInk : palette.text);
 
   return (
@@ -118,7 +125,7 @@ function ProgressSpeedometer({ percent, variant = 'paydown' }: { percent: number
         {isInspire ? <Path d={describeArc(cx, cy, radius, 180, 0)} fill="none" stroke={palette.graphOutline} strokeWidth={14} strokeLinecap="round" /> : null}
         <Path d={describeArc(cx, cy, radius, 180, 0)} fill="none" stroke={palette.raised} strokeWidth={12} strokeLinecap="round" />
         {isInspire && clamped > 0 ? <Path d={describeArc(cx, cy, radius, 180, needleAngle)} fill="none" stroke={palette.graphOutline} strokeWidth={14} strokeLinecap="round" /> : null}
-        {clamped > 0 ? <Path d={describeArc(cx, cy, radius, 180, needleAngle)} fill="none" stroke={`url(#${gradientId})`} strokeWidth={12} strokeLinecap="round" /> : null}
+        {clamped > 0 ? <Path d={describeArc(cx, cy, radius, 180, needleAngle)} fill="none" stroke={isDebtLedOutflow ? palette.brand : `url(#${gradientId})`} strokeWidth={12} strokeLinecap="round" /> : null}
         <Line x1={thresholdInner.x} y1={thresholdInner.y} x2={thresholdOuter.x} y2={thresholdOuter.y} stroke={palette.text} strokeOpacity={0.4} strokeWidth={1.5} strokeDasharray="2 2" />
         <Path d={`M ${left.x} ${left.y} L ${tip.x} ${tip.y} L ${right.x} ${right.y} Z`} fill={palette.text} stroke={isInspire ? palette.graphOutline : 'none'} />
         <Circle cx={cx} cy={cy} r={6} fill={palette.text} />
@@ -217,6 +224,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   currencyCode = 'USD',
   plannedMonthlyPayment,
   archivedPaidOffDebtIds = [],
+  strategy,
   householdTimeZone,
   onSettings,
   onSelectDebt,
@@ -262,8 +270,8 @@ export const ProgressScreen = memo(function ProgressScreen({
   const [localUiPreferences, setLocalUiPreferences] = useState<TabUiPreferences>(DEFAULT_TAB_UI_PREFERENCES);
   const uiPreferences = progressUi ?? localUiPreferences;
   const setUiPreferences = shellSetUiPreferences ?? setLocalUiPreferences;
-  const tab = uiPreferences.progressSection;
-  const setTab = (value: 'Overview' | 'Utilization' | 'Milestones') => setUiPreferences(current => ({ ...current, progressSection: value }));
+  const tab = (uiPreferences.progressSection as string) === 'Overview' ? 'Snapshot' : uiPreferences.progressSection;
+  const setTab = (value: 'Snapshot' | 'Utilization' | 'Milestones') => setUiPreferences(current => ({ ...current, progressSection: value }));
   const [period, setPeriod] = useState<ProgressPeriod>('current_month');
   const [showDate, setShowDate] = useState(false);
   const { isLight, isInspire, palette, trackingMode } = useNativeAppearance();
@@ -312,7 +320,6 @@ export const ProgressScreen = memo(function ProgressScreen({
     [selectedPeriod],
   );
   const dateLabel = lifetime ? 'Lifetime' : selectedDate ? longMonth.format(selectedDate) : selectedPeriod;
-  const periodTag = selectedDate ? shortMonth.format(selectedDate).toLocaleUpperCase() : dateLabel.toLocaleUpperCase();
   const earliestYear = useMemo(
     () => transactions.reduce((earliest, tx) => {
       const year = Number(tx.date.slice(0, 4));
@@ -413,6 +420,7 @@ export const ProgressScreen = memo(function ProgressScreen({
       ? {
           title: 'Lifetime total',
           subtitle: `${summary.transactionsCount} confirmed ${summary.transactionsCount === 1 ? 'entry' : 'entries'}`,
+          subtitleAmount: null,
           pill: `${formatCurrency(summary.totalPayments, currencySymbol)} paid`,
           bannerBg: isLight ? '#EDF7F1' : 'rgba(118, 220, 185, 0.12)',
           pillBg: isLight ? '#DCF0E5' : 'rgba(118, 220, 185, 0.2)',
@@ -421,7 +429,8 @@ export const ProgressScreen = memo(function ProgressScreen({
       : isAhead && gaugePercent >= 120
       ? {
           title: 'Excellent!',
-          subtitle: `${formatCurrency(planDelta, currencySymbol)} above your plan`,
+          subtitle: 'above your plan',
+          subtitleAmount: planDelta,
           pill: `${gaugePercent - 100}% above target`,
           bannerBg: isLight ? '#EDF7F1' : 'rgba(118, 220, 185, 0.12)',
           pillBg: isLight ? '#DCF0E5' : 'rgba(118, 220, 185, 0.2)',
@@ -430,10 +439,8 @@ export const ProgressScreen = memo(function ProgressScreen({
       : isAhead
       ? {
           title: 'On target!',
-          subtitle:
-            planDelta > 0
-              ? `${formatCurrency(planDelta, currencySymbol)} above your plan`
-              : 'Monthly target met',
+          subtitle: planDelta > 0 ? 'above your plan' : 'Monthly target met',
+          subtitleAmount: planDelta > 0 ? planDelta : null,
           pill: `${gaugePercent}% of target`,
           bannerBg: isLight ? '#EDF7F1' : 'rgba(118, 220, 185, 0.12)',
           pillBg: isLight ? '#DCF0E5' : 'rgba(118, 220, 185, 0.2)',
@@ -442,7 +449,8 @@ export const ProgressScreen = memo(function ProgressScreen({
       : isBehind && gaugePercent >= 60
       ? {
           title: 'In progress',
-          subtitle: `${formatCurrency(Math.abs(planDelta), currencySymbol)} left to reach plan`,
+          subtitle: 'left to reach plan',
+          subtitleAmount: Math.abs(planDelta),
           pill: `${gaugePercent}% of target`,
           bannerBg: isLight ? '#EBF3FA' : 'rgba(96, 165, 250, 0.12)',
           pillBg: isLight ? '#DCEAF7' : 'rgba(96, 165, 250, 0.2)',
@@ -450,10 +458,8 @@ export const ProgressScreen = memo(function ProgressScreen({
         }
       : {
           title: 'Getting started',
-          subtitle:
-            plannedForPeriod > 0
-              ? `${formatCurrency(Math.abs(planDelta), currencySymbol)} left to reach plan`
-              : 'Record payments to track progress',
+          subtitle: plannedForPeriod > 0 ? 'left to reach plan' : 'Record payments to track progress',
+          subtitleAmount: plannedForPeriod > 0 ? Math.abs(planDelta) : null,
           pill: plannedForPeriod > 0 ? `${gaugePercent}% of target` : 'No payment target',
           bannerBg: isLight ? '#FFF8E8' : 'rgba(245, 197, 99, 0.12)',
           pillBg: isLight ? '#FBECC8' : 'rgba(245, 197, 99, 0.2)',
@@ -519,10 +525,14 @@ export const ProgressScreen = memo(function ProgressScreen({
   const creditCards = activeProgressDebts.filter(debt => debt.category === 'Credit card');
   const hideUtilization = trackingMode === 'assets' || (trackingMode === 'all' && creditCards.length === 0);
   useEffect(() => {
-    if (hideUtilization && tab === 'Utilization') {
-      setUiPreferences(current => ({ ...current, progressSection: 'Overview' }));
+    if ((uiPreferences.progressSection as string) === 'Overview') {
+      setUiPreferences(current => ({ ...current, progressSection: 'Snapshot' }));
+      return;
     }
-  }, [hideUtilization, tab, setUiPreferences]);
+    if (hideUtilization && tab === 'Utilization') {
+      setUiPreferences(current => ({ ...current, progressSection: 'Snapshot' }));
+    }
+  }, [hideUtilization, tab, setUiPreferences, uiPreferences.progressSection]);
 
   const scopedAssetsBills = useMemo(() => {
     const excludedBillIds = new Set<string>();
@@ -566,8 +576,8 @@ export const ProgressScreen = memo(function ProgressScreen({
   );
 
   const outflowPeriod: 'month' | 'year' | 'lifetime' = lifetime ? 'lifetime' : selectedDate ? 'month' : 'year';
-  const periodCashOutflow = useMemo(() => {
-    if (trackingMode === 'debt') return 0;
+  const periodExpense = useMemo(() => {
+    if (trackingMode === 'debt') return { cashOutflow: 0, debtPayments: 0 };
     const summarizeMonth = (month: string) =>
       summarizeMonthlyExpenses({
         month,
@@ -579,9 +589,10 @@ export const ProgressScreen = memo(function ProgressScreen({
         loanBillPairingByDebtId,
         archivedPaidOffDebtIds,
         historicalBillIdsByDebtId,
-      }).cashOutflow;
+      });
     if (outflowPeriod === 'month') {
-      return summarizeMonth(selectedPeriod);
+      const { cashOutflow, totalDebtPayments } = summarizeMonth(selectedPeriod);
+      return { cashOutflow, debtPayments: totalDebtPayments };
     }
     const months = new Set<string>();
     for (const tx of scopedProgressTransactions) {
@@ -591,9 +602,9 @@ export const ProgressScreen = memo(function ProgressScreen({
     }
     let total = makeMoney(currencyCode, 0);
     for (const month of months) {
-      total = addMoney(total, moneyFromMajor(summarizeMonth(month), currencyCode));
+      total = addMoney(total, moneyFromMajor(summarizeMonth(month).cashOutflow, currencyCode));
     }
-    return moneyToMajor(total);
+    return { cashOutflow: moneyToMajor(total), debtPayments: 0 };
   }, [
     trackingMode,
     outflowPeriod,
@@ -613,17 +624,30 @@ export const ProgressScreen = memo(function ProgressScreen({
         period: outflowPeriod,
         plannedMonthlyIncome: monthlyIncome,
         incomeConfigured,
-        cashOutflow: periodCashOutflow,
+        cashOutflow: periodExpense.cashOutflow,
+        debtPayments: periodExpense.debtPayments,
         currencyCode,
       }),
-    [outflowPeriod, monthlyIncome, incomeConfigured, periodCashOutflow, currencyCode],
+    [outflowPeriod, monthlyIncome, incomeConfigured, periodExpense, currencyCode],
   );
+
+  const extraDebtPayments = useMemo(() => {
+    if (outflowPeriod !== 'month' || periodExpense.debtPayments <= 0) return 0;
+    return Math.min(periodExpense.debtPayments, calculateActualExtraCardPaymentsForMonth({
+      month: selectedPeriod,
+      debts: scopedProgressDebts,
+      transactions: scopedProgressTransactions,
+      currencyCode,
+      bucketByPostingMonth: true,
+    }));
+  }, [outflowPeriod, selectedPeriod, periodExpense.debtPayments, scopedProgressDebts, scopedProgressTransactions, currencyCode]);
 
   const scopedTrends = useMemo(
     () =>
       calculateMonthlyCashflowTrends({
         months: trendMonths,
         monthlyIncome: incomeConfigured ? monthlyIncome : 0,
+        bucketByCycleMonth: false,
         transactions: scopedProgressTransactions,
         debts: scopedProgressDebts,
         recurringBills: scopedProgressBills,
@@ -808,18 +832,19 @@ export const ProgressScreen = memo(function ProgressScreen({
     <>
     <FinancialScreen
       title="Progress"
-      segments={hideUtilization ? ['Overview', 'Milestones'] : ['Overview', 'Utilization', 'Milestones']}
-      selected={hideUtilization && tab === 'Utilization' ? 'Overview' : tab}
-      onSelect={value => setTab(value === 'Utilization' || value === 'Milestones' ? value : 'Overview')}
+      segments={hideUtilization ? ['Snapshot', 'Milestones'] : ['Snapshot', 'Utilization', 'Milestones']}
+      selected={hideUtilization && tab === 'Utilization' ? 'Snapshot' : tab}
+      onSelect={value => setTab(value === 'Utilization' || value === 'Milestones' ? value : 'Snapshot')}
       onSettings={onSettings}
       renderSegment={segment => (
         <>
           {pendingNotice}
-          {segment === 'Overview' ? (() => {
-            if (trackingMode !== 'debt') {
+          {segment === 'Snapshot' ? (() => {
+            if (trackingMode !== 'debt' && isZeroDebtMode) {
               const isMonthPeriod = outflowPeriod === 'month';
               const marginValue = outflowState.planMargin ?? 0;
-              const marginColor = !incomeConfigured
+              const showDebtPaid = periodExpense.debtPayments > 0;
+              const marginColor = !incomeConfigured || outflowState.tone === 'paydown'
                 ? palette.muted
                 : marginValue > 0
                   ? palette.posInk
@@ -829,10 +854,10 @@ export const ProgressScreen = memo(function ProgressScreen({
               const marginStatusLabel = !incomeConfigured
                 ? 'No income'
                 : marginValue > 0
-                  ? 'Surplus'
+                  ? 'Available'
                   : marginValue === 0
                     ? 'Tight'
-                    : 'Shortfall';
+                    : 'Over plan';
               const signedMarginText = !incomeConfigured
                 ? 'Not set'
                 : `${marginValue >= 0 ? '+' : '-'}${formatCurrency(Math.abs(marginValue), currencySymbol)}`;
@@ -863,17 +888,19 @@ export const ProgressScreen = memo(function ProgressScreen({
                         <>
                           <View style={{ paddingVertical: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                              <Text style={[ui.small, { fontWeight: '700' }]}>Plan Margin</Text>
+                              <View style={[ui.row, { gap: 5, alignItems: 'center' }]}>
+                                {showDebtPaid ? <AppIcon name="check" size={15} color={palette.posInk} /> : null}
+                                <Text style={[ui.small, { flexShrink: 1, fontWeight: '700', color: showDebtPaid ? palette.posInk : palette.muted }]}>
+                                  {extraDebtPayments > 0 ? 'Extra Debt Paid' : showDebtPaid ? 'Debt Paid' : 'Plan Margin'}
+                                </Text>
+                              </View>
                               <AmountText
-                                style={[ui.title, { fontSize: 28, fontWeight: '800', letterSpacing: -0.5, color: marginColor }]}
-                                value={signedMarginText}
+                                style={[ui.title, { fontSize: 28, fontWeight: '800', letterSpacing: -0.5, color: showDebtPaid ? palette.posInk : marginColor }]}
+                                value={showDebtPaid ? formatCurrency(extraDebtPayments || periodExpense.debtPayments, currencySymbol) : signedMarginText}
                               />
-                              <Text style={ui.small}>
-                                {trackingMode === 'assets' ? 'Debit cash outflow' : 'Total cash outflow'}
-                              </Text>
                             </View>
                             {outflowState.outflowPercent !== null ? (
-                              <ProgressSpeedometer percent={outflowState.outflowPercent} variant="outflow" />
+                              <ProgressSpeedometer percent={outflowState.outflowPercent} variant="outflow" outflowTone={outflowState.tone} />
                             ) : null}
                           </View>
                           <View style={[ui.row, { gap: 8, alignItems: 'stretch' }]}>
@@ -889,8 +916,8 @@ export const ProgressScreen = memo(function ProgressScreen({
                                 color: palette.text,
                               },
                               {
-                                label: 'Status',
-                                value: marginStatusLabel,
+                                label: showDebtPaid ? (incomeConfigured && marginValue < 0 ? 'Over Plan' : 'Plan Margin') : 'Status',
+                                value: showDebtPaid ? (incomeConfigured && marginValue < 0 ? formatCurrency(Math.abs(marginValue), currencySymbol) : signedMarginText) : marginStatusLabel,
                                 color: marginColor,
                               },
                             ].map(metric => (
@@ -933,35 +960,38 @@ export const ProgressScreen = memo(function ProgressScreen({
                                 const label = Number.isNaN(monthDate.getTime()) ? point.month : monthOnlyFmt.format(monthDate);
                                 const incomePct = point.income > 0 ? Math.round((point.income / scopedTrendMaxAmount) * 100) : 0;
                                 const outflowPct = point.totalOutflow > 0 ? Math.round((point.totalOutflow / scopedTrendMaxAmount) * 100) : 0;
-                                const ratioPercent = point.income > 0 ? Math.round((point.totalOutflow / point.income) * 100) : 0;
+                                 const { outflowPercent: ratioPercent, tone } = resolveProgressOutflowState({
+                                   period: 'month', plannedMonthlyIncome: point.income, incomeConfigured: true,
+                                   cashOutflow: point.totalOutflow, debtPayments: point.debtPaydown, currencyCode,
+                                 });
                                 const barColor =
-                                  ratioPercent > 100
+                                   tone === 'red'
                                     ? palette.neg
-                                    : ratioPercent >= 75
+                                     : tone === 'amber'
                                       ? appearanceColor('#F5C563', isLight)
                                       : palette.brand;
                                 const badgeBg =
-                                  ratioPercent > 100
+                                   tone === 'red'
                                     ? (isLight ? 'rgba(217, 68, 54, 0.12)' : 'rgba(240, 139, 120, 0.18)')
-                                    : ratioPercent >= 75
+                                     : tone === 'amber'
                                       ? (isLight ? 'rgba(217, 119, 6, 0.12)' : 'rgba(245, 197, 99, 0.18)')
-                                      : palette.posSoft;
+                                       : tone === 'paydown' ? palette.selection : palette.posSoft;
                                 const badgeTextColor =
-                                  ratioPercent > 100
+                                   tone === 'red'
                                     ? palette.neg
-                                    : ratioPercent >= 75
+                                     : tone === 'amber'
                                       ? appearanceColor('#F5C563', isLight)
-                                      : palette.posInk;
+                                       : tone === 'paydown' ? palette.selectionInk : palette.posInk;
                                 return (
                                   <View key={point.month} style={{ gap: 4 }}>
                                     <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
                                       <Text style={[ui.small, { fontWeight: '700', color: palette.text }]}>{label}</Text>
-                                      <Text style={ui.small}>
+                                       <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[ui.small, { flex: 1, minWidth: 0 }]}>
                                         {`Plan ${formatCurrency(point.income, currencySymbol)} · Out ${formatCurrency(point.totalOutflow, currencySymbol)}`}
                                       </Text>
                                       <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: badgeBg }}>
                                         <Text style={{ fontSize: 11.5, fontWeight: '700', color: badgeTextColor }}>
-                                          {`${ratioPercent}%`}
+                                           {ratioPercent === null ? '—' : `${ratioPercent}%`}
                                         </Text>
                                       </View>
                                     </View>
@@ -1160,7 +1190,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                               </Text>
                               <Text style={{ color: palette.text, fontSize: 14, fontWeight: '600' }}>
                                 {activeMonthTrend && activeMonthTrend.income > 0
-                                  ? `${formatCurrency(Math.abs(activeMonthTrend.netSaved), currencySymbol)} ${activeMonthTrend.netSaved >= 0 ? 'monthly surplus' : 'above income'} this month`
+                                  ? `${formatCurrency(Math.abs(activeMonthTrend.netSaved), currencySymbol)} ${activeMonthTrend.netSaved >= 0 ? 'available' : 'above income'} this month`
                                   : 'Set monthly income in Budget to track your savings rate'}
                               </Text>
                             </View>
@@ -1198,8 +1228,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                       render: () => (
                         <Card style={{ padding: 14, borderRadius: 20, gap: 10 }}>
                           <InspireCornerArt kind="hero-overview" borderRadius={20} />
-                          <View style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
-                            <Text accessibilityRole="header" style={{ color: palette.text, fontSize: 14, fontWeight: '800', letterSpacing: 0.5 }}>{periodTag}</Text>
+                          <View style={[ui.row, { justifyContent: 'flex-end', gap: 8 }]}>
                             <Pressable accessibilityRole="button" accessibilityLabel={`Date, ${dateLabel}`} accessibilityState={{ expanded: showDate }} onPress={() => setShowDate(true)}
                               hitSlop={5} style={[ui.row, { minHeight: 34, borderRadius: 22, paddingHorizontal: 12, gap: 8, backgroundColor: palette.raised, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1 }]}>
                               <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>{dateLabel}</Text>
@@ -1217,7 +1246,15 @@ export const ProgressScreen = memo(function ProgressScreen({
                             <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
                               <Text style={[ui.title, { fontSize: 26, fontWeight: '800', letterSpacing: -0.45 }]}>{statusMeta.title}</Text>
                               <Text style={{ color: palette.text, fontSize: 14, fontWeight: '600' }}>
-                                {isAhead && planDelta > 0 ? <><Text style={{ color: palette.posInk }}>{formatCurrency(planDelta, currencySymbol)}</Text> above your plan</> : statusMeta.subtitle}
+                                {statusMeta.subtitleAmount !== null ? (
+                                  <>
+                                    <AmountText
+                                      style={{ color: isAhead ? palette.posInk : palette.text, fontSize: 14, fontWeight: '600' }}
+                                      value={formatCurrency(statusMeta.subtitleAmount, currencySymbol)}
+                                    />
+                                    {' '}{statusMeta.subtitle}
+                                  </>
+                                ) : statusMeta.subtitle}
                               </Text>
                               <View
                                 style={{
@@ -1483,12 +1520,23 @@ export const ProgressScreen = memo(function ProgressScreen({
             ];
             return (
               <View style={{ gap: 12 }}>
-                <EditableCardStack
-                  tab="progress"
-                  ownerKey={scopedCardLayoutOwnerKey(ownerKey, trackingMode)}
-                  hapticsEnabled={hapticsEnabled}
-                  cards={overviewCards.filter(card => card.id !== 'net_worth_goals')}
-                />
+                {trackingMode !== 'debt' && isZeroDebtMode ? (
+                  <EditableCardStack
+                    tab="progress"
+                    ownerKey={scopedCardLayoutOwnerKey(ownerKey, trackingMode)}
+                    hapticsEnabled={hapticsEnabled}
+                    cards={overviewCards.filter(card => card.id !== 'net_worth_goals')}
+                  />
+                ) : (
+                  <MonthlyRecapView
+                    debts={debts}
+                    transactions={transactions}
+                    strategy={strategy ?? 'avalanche'}
+                    currencyCode={currencyCode}
+                    currencySymbol={currencySymbol}
+                    currentMonth={currentMonth}
+                  />
+                )}
               </View>
             );
           })() : segment === 'Utilization' ? (
@@ -1557,7 +1605,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     <Text style={{ color: palette.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.5, lineHeight: 28 }}>
                       {`${utilization.utilizationPercent}%`}
                     </Text>
-                    <Text style={{ color: palette.muted, fontSize: 13, fontWeight: '600', lineHeight: 16 }}>Utilization</Text>
+                    <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ color: palette.muted, fontSize: 10, fontWeight: '600', lineHeight: 12, marginTop: 1, maxWidth: 82, textAlign: 'center' }}>Utilization</Text>
                   </View>
                   <Text style={[ui.heading, { fontSize: 17 }]}>{overallUtilStatus}</Text>
                   <View style={[ui.row, { gap: 12, justifyContent: 'center' }]}>
@@ -1577,7 +1625,7 @@ export const ProgressScreen = memo(function ProgressScreen({
             )}
           </Card>
 
-          <View style={[ui.row, { gap: 10 }]}>
+          <View style={[ui.row, { gap: 10, alignItems: 'stretch' }]}>
             <Card style={{ flex: 1, padding: 14, borderRadius: 16, gap: 6 }}>
               <InspireCornerArt kind="corner-wave" />
               <Text style={[ui.small, { fontSize: 13 }]}>Missing credit limits</Text>
@@ -1928,7 +1976,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                         {isNonDebtMilestone
                           ? item.description
                           : item.status === 'completed'
-                            ? (isZeroDebtMode ? item.description : 'Recorded' + (item.earnedDate ? ' · ' + item.earnedDate : ''))
+                            ? (isZeroDebtMode ? item.description : 'Recorded' + (item.earnedDate ? ' · ' + formatShortDate(item.earnedDate) : ''))
                             : item.id === 'first_1000'
                               ? formatCurrency(item.currentValue, currencySymbol) +
                                 ' of ' +
@@ -2137,7 +2185,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                       </View>
                       <Text style={ui.small}>
                         {item.status === 'completed'
-                          ? (isZeroDebtMode ? item.description : 'Recorded' + (item.earnedDate ? ' · ' + item.earnedDate : ''))
+                          ? (isZeroDebtMode ? item.description : 'Recorded' + (item.earnedDate ? ' · ' + formatShortDate(item.earnedDate) : ''))
                           : item.id === 'first_1000'
                           ? formatCurrency(item.currentValue, currencySymbol) +
                             ' of ' +

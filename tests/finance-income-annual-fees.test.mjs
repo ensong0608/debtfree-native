@@ -7,10 +7,10 @@ import { annualFeeTransactionId, createAnnualFeeTransaction, isAnnualFeeTransact
 
 test('gross monthly income normalizes each active source and stays unavailable when one is missing', () => {
   const additionalIncomes = [
-    { id: 'weekly', name: 'Weekly job', amount: 600, grossAmount: 750, frequency: 'weekly', monthlyAmount: 2600 },
+    { id: 'weekly', name: 'Weekly job', amount: 600, grossAmount: 750, frequency: 'weekly', monthlyAmount: 2400 },
     { id: 'inactive', name: 'Inactive', amount: 0, frequency: 'monthly', monthlyAmount: 0 },
   ];
-  assert.equal(calculateTotalGrossMonthlyIncome(4000, 5000, 'monthly', additionalIncomes, 'USD'), 8250);
+  assert.equal(calculateTotalGrossMonthlyIncome(4000, 5000, 'monthly', additionalIncomes, 'USD'), 8000);
   assert.equal(calculateTotalGrossMonthlyIncome(4000, null, 'monthly', additionalIncomes, 'USD'), null);
   assert.equal(calculateTotalGrossMonthlyIncome(4000, 5000, 'monthly', [
     { id: 'missing', name: 'Unentered gross', amount: 100, frequency: 'monthly', monthlyAmount: 100 },

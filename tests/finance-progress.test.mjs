@@ -389,13 +389,14 @@ test('monthly cashflow trends bucket early payments by cycle and separate living
       deletedAt: null,
     },
   ];
-  const trends = calculateMonthlyCashflowTrends({
+  const trendInputs = {
     months: ['2026-11', '2026-12'],
     monthlyIncome: 100,
     transactions,
     debts: [{ id: 'card', name: 'Card', category: 'Credit card', balance: 1000, minimumPayment: 50, dueDay: 1 }],
     currencyCode: 'USD',
-  });
+  };
+  const trends = calculateMonthlyCashflowTrends(trendInputs);
 
   assert.equal(trends[0].debtPaydown, 0);
   assert.equal(trends[1].livingSpending, 80);
@@ -403,4 +404,7 @@ test('monthly cashflow trends bucket early payments by cycle and separate living
   assert.equal(trends[1].debtPaydown, 50);
   assert.equal(trends[1].totalOutflow, 130);
   assert.equal(trends[1].netSaved, -30);
+
+  const byPostingMonth = calculateMonthlyCashflowTrends({ ...trendInputs, bucketByCycleMonth: false });
+  assert.deepEqual(byPostingMonth.map(point => [point.totalOutflow, point.debtPaydown]), [[50, 50], [80, 0]]);
 });

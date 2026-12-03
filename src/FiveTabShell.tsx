@@ -139,7 +139,7 @@ function FiveTabShellContent({
     } else if (tab === 'budget') {
       setUiPreferences(current => (current.budgetSection === 'Budget' ? current : { ...current, budgetSection: 'Budget' }));
     } else if (tab === 'progress') {
-      setUiPreferences(current => (current.progressSection === 'Overview' ? current : { ...current, progressSection: 'Overview' }));
+      setUiPreferences(current => (current.progressSection === 'Snapshot' ? current : { ...current, progressSection: 'Snapshot' }));
     }
   }, []);
 
@@ -160,22 +160,28 @@ function FiveTabShellContent({
       activateTab('transactions');
       return;
     }
+    if (tab === 'transactions' && section === 'Forecast') {
+      setUiPreferences(current => (current.budgetSection === 'Forecast' ? current : { ...current, budgetSection: 'Forecast' }));
+      bumpTabScrollReset('budget');
+      activateTab('budget');
+      return;
+    }
     if (tab === 'debt') {
       const nextDebtSection = section === 'Strategy' && trackingMode !== 'assets' ? 'Strategy' : 'Accounts';
       setDebtSection(nextDebtSection === 'Strategy' ? 'Strategy' : 'Cards & Loans');
       setUiPreferences(current => current.debtSection === nextDebtSection ? current : { ...current, debtSection: nextDebtSection });
-      setTargetDebtId(section && section !== 'Strategy' && section !== 'Scheduled' && section !== 'Cards & Loans' && section !== 'Accounts' ? section : null);
+      setTargetDebtId(section && section !== 'Strategy' && section !== 'Scheduled' && section !== 'Cards & Loans' && section !== 'Accounts' && section !== 'Recap' ? section : null);
       setDebtResetKey(value => value + 1);
     } else if (tab === 'transactions') {
-      const nextTxSection = section === 'Scheduled' || (section === 'Upcoming' && trackingMode === 'debt') ? 'Scheduled' : section === 'Upcoming' ? 'Upcoming' : 'History';
+      const nextTxSection = section === 'Scheduled' || section === 'Upcoming' ? 'Scheduled' : 'History';
       setTransactionSection(nextTxSection);
       setUiPreferences(current => current.transactionsSection === nextTxSection ? current : { ...current, transactionsSection: nextTxSection });
-      setTargetTransactionId(section && !['History', 'Upcoming', 'Scheduled'].includes(section) ? section : null);
+      setTargetTransactionId(section && !['History', 'Upcoming', 'Scheduled', 'Forecast'].includes(section) ? section : null);
     } else if (tab === 'budget') {
-      const nextBudgetSection = section === 'Expense' ? 'Expense' : 'Budget';
+      const nextBudgetSection = section === 'Expense' ? 'Expense' : section === 'Forecast' ? 'Forecast' : 'Budget';
       setUiPreferences(current => current.budgetSection === nextBudgetSection ? current : { ...current, budgetSection: nextBudgetSection });
     } else if (tab === 'progress') {
-      const nextProgressSection = section === 'Utilization' ? 'Utilization' : section === 'Milestones' ? 'Milestones' : 'Overview';
+      const nextProgressSection = section === 'Utilization' ? 'Utilization' : section === 'Milestones' ? 'Milestones' : 'Snapshot';
       setUiPreferences(current => current.progressSection === nextProgressSection ? current : { ...current, progressSection: nextProgressSection });
     }
     bumpTabScrollReset(tab);
@@ -183,18 +189,13 @@ function FiveTabShellContent({
   }, [activateTab, bumpTabScrollReset, trackingMode]);
 
   useEffect(() => {
-    if (trackingMode === 'debt') {
-      // Focus changes must clear a previously selected unsupported section.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setTransactionSection(current => current === 'Upcoming' ? 'Scheduled' : current);
-    }
     if (trackingMode === 'assets') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setDebtSection(current => current === 'Strategy' ? 'Cards & Loans' : current);
     }
     setUiPreferences(current => {
-      const transactionsSection = trackingMode === 'debt' && current.transactionsSection === 'Upcoming' ? 'Scheduled' : current.transactionsSection;
       const debtSection = trackingMode === 'assets' && current.debtSection === 'Strategy' ? 'Accounts' : current.debtSection;
-      return transactionsSection === current.transactionsSection && debtSection === current.debtSection ? current : { ...current, transactionsSection, debtSection };
+      return debtSection === current.debtSection ? current : { ...current, debtSection };
     });
   }, [trackingMode]);
 

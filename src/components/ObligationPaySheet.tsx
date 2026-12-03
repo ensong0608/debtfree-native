@@ -397,20 +397,19 @@ export function ObligationPaySheet({
           closeLabel="Close payment details"
           onClose={handleClose}
         />
-        <Text style={ui.small}>Records a payment in your BitLess ledger. BitLess does not connect to banks or move money.</Text>
         <Text style={ui.small}>
-          {target?.installmentLabel ? `Due ${target?.dueDate ?? ''} · ${target.installmentLabel}` : `Due ${target?.dueDate ?? ''}`}
+          {target?.installmentLabel ? `Due ${target?.dueDate ? formatShortDate(target.dueDate) : ''} · ${target.installmentLabel}` : `Due ${target?.dueDate ? formatShortDate(target.dueDate) : ''}`}
         </Text>
         {!!error && <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{error}</Text>}
-        <View style={{ backgroundColor: palette.hero, borderRadius: 16, padding: 16, gap: 12, overflow: 'hidden' }}>
+        <View style={{ backgroundColor: palette.hero, borderWidth: 1, borderColor: palette.cardBorder, borderRadius: 16, padding: 16, gap: 12, overflow: 'hidden' }}>
           <HeroGradient borderRadius={16} />
           <Text style={[ui.small, { color: 'rgba(255,255,255,0.82)' }]}>REMAINING THIS CYCLE</Text>
           <AmountText style={[ui.title, { fontSize: 32, color: '#FFFFFF' }]} value={formatCurrency(remainingAmount, currencySymbol)} />
         </View>
         <View style={[ui.row, { justifyContent: 'space-between', marginVertical: 12 }]}>
-          <View><Text style={ui.small}>Required</Text><Text style={ui.heading}>{formatCurrency(requiredAmount, currencySymbol)}</Text></View>
-          <View><Text style={ui.small}>Paid</Text><Text style={ui.heading}>{formatCurrency(paidThisCycle, currencySymbol)}</Text></View>
-          <View><Text style={ui.small}>Remaining</Text><Text style={ui.value}>{formatCurrency(remainingAmount, currencySymbol)}</Text></View>
+          <View><Text style={ui.small}>Required</Text><AmountText style={ui.heading} value={formatCurrency(requiredAmount, currencySymbol)} /></View>
+          <View><Text style={ui.small}>Paid</Text><AmountText style={ui.heading} value={formatCurrency(paidThisCycle, currencySymbol)} /></View>
+          <View><Text style={ui.small}>Remaining</Text><AmountText style={ui.value} value={formatCurrency(remainingAmount, currencySymbol)} /></View>
         </View>
         {pendingThisCycle > 0 ? <Text style={[ui.small, { color: '#F5C563' }]}>{`${formatCurrency(pendingThisCycle, currencySymbol)} awaiting confirmation`}</Text> : null}
         {!readOnly ? (
@@ -420,7 +419,7 @@ export function ObligationPaySheet({
               <View key={tx.id} style={[ui.divider, ui.row, { justifyContent: 'space-between' }]}>
                 <View style={{ flex: 1 }}>
                   <Text style={ui.text}>{tx.payee}</Text>
-                  <Text style={ui.small}>{`${tx.date} · ${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`}</Text>
+                  <Text style={ui.small}>{formatShortDate(tx.date)} · <AmountText style={ui.small} value={formatCurrency(moneyToMajor(tx.amount), currencySymbol)} /></Text>
                 </View>
                 <Pressable
                   accessibilityRole="button"
@@ -456,7 +455,7 @@ export function ObligationPaySheet({
                     }}
                     placeholder={formatEditableMoney(0, currencyCode)}
                     placeholderTextColor={palette.muted}
-                    style={ui.input}
+                    style={[ui.input, { borderWidth: 0, backgroundColor: 'transparent', flex: 1 }]}
                   />
                 </View>
                 {loanDebt ? (

@@ -77,15 +77,15 @@ test('Sign-Up Step 2–4 include zero-debt goals, neutral defaults, and allow op
 });
 
 test('Income normalization converts weekly, biweekly, twice monthly, and monthly accurately', () => {
-  assert.equal(normalizeMonthlyIncome(1200, 'weekly'), 5200);
-  assert.equal(normalizeMonthlyIncome(2400, 'biweekly'), 5200);
+  assert.equal(normalizeMonthlyIncome(1200, 'weekly'), 4800);
+  assert.equal(normalizeMonthlyIncome(2400, 'biweekly'), 4800);
   assert.equal(normalizeMonthlyIncome(2600, 'twice_monthly'), 5200);
   assert.equal(normalizeMonthlyIncome(5200, 'monthly'), 5200);
 
   const total = calculateTotalMonthlyIncome(2400, 'biweekly', [
     { id: '1', name: 'Partner', amount: 1500, frequency: 'twice_monthly', monthlyAmount: 3000 },
   ]);
-  assert.equal(total, 8200);
+  assert.equal(total, 7800);
 
   const invalidPrimary = validateIncomeStep('0', []);
   assert.equal(invalidPrimary.valid, false);

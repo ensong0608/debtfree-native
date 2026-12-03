@@ -370,7 +370,7 @@ test('resolveHomeHeroState covers Assets/All titles, not-set states, status pill
       subtitle: 'Cash & Assets',
       amount: 15000,
       isNotSet: false,
-      statusPill: 'SURPLUS',
+      statusPill: 'AVAILABLE',
       bufferPercent: 50,
       segmentFillCount: 4, // round(0.5 * 7) = 4
     },
@@ -390,7 +390,7 @@ test('resolveHomeHeroState covers Assets/All titles, not-set states, status pill
       subtitle: 'Cash & Assets',
       amount: 4200,
       isNotSet: false,
-      statusPill: 'SURPLUS',
+      statusPill: 'AVAILABLE',
       bufferPercent: 140,
       segmentFillCount: 7,
     },
@@ -515,6 +515,14 @@ test('resolveProgressOutflowState handles Month thresholds and Year/Lifetime rec
   assert.deepEqual(
     resolveProgressOutflowState({ period: 'month', plannedMonthlyIncome: 4000, incomeConfigured: true, cashOutflow: 4400 }),
     { period: 'month', recordedOutflow: 4400, planMargin: -400, outflowPercent: 110, tone: 'red' },
+  );
+  assert.deepEqual(
+    resolveProgressOutflowState({ period: 'month', plannedMonthlyIncome: 7840, incomeConfigured: true, cashOutflow: 11075.26, debtPayments: 4000 }),
+    { period: 'month', recordedOutflow: 11075.26, planMargin: -3235.26, outflowPercent: 141, tone: 'paydown' },
+  );
+  assert.equal(
+    resolveProgressOutflowState({ period: 'month', plannedMonthlyIncome: 7840, incomeConfigured: true, cashOutflow: 11075.26, debtPayments: 1000 }).tone,
+    'red',
   );
   assert.deepEqual(
     resolveProgressOutflowState({ period: 'month', plannedMonthlyIncome: 0, incomeConfigured: false, cashOutflow: 500 }),
@@ -692,7 +700,7 @@ test('subscribeIncomeExplicitZero notifies subscribers and concurrent trackingMo
 
   releaseModeWrite();
   await modePromise;
-  assert.equal(await loadTrackingMode(owner, store), 'assets');
+  assert.equal(await loadTrackingMode(owner, store), 'all');
 
   unsubscribe();
   await saveIncomeExplicitZero(owner, false, store);

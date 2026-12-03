@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateActualExtraCardPaymentsForMonth, calculateMonthlyCashflow, calculateCategoryBreakdown, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeExpenseDebtPayments, summarizeMonthlyExpenses, selectCardDebtCommitment, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
+import { calculateActualExtraCardPaymentsForMonth, calculateMonthlyCashflow, calculateCategoryBreakdown, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeExpenseDebtPayments, summarizeMonthlyExpenses, selectBudgetItemsForMonth, selectCardDebtCommitment, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
 import { makeMoney } from '../src/finance/money.ts';
+
+test('Budget carries dated items forward from the household month in which they were added', () => {
+  const legacy = { id: 'existing' };
+  const bill = { id: 'new-bill', createdAt: '2027-01-01T02:00:00Z', firstDueDate: '2027-01-15' };
+  const goal = { id: 'new-goal', createdAt: '2027-02-05T19:00:00Z' };
+  const debt = { id: 'new-debt', createdAt: '2027-01-04' };
+  const items = [legacy, bill, goal, debt];
+  const select = month => selectBudgetItemsForMonth(items, month, 'America/Los_Angeles');
+  assert.deepEqual(select('2026-11'), [legacy]);
+  assert.deepEqual(select('2026-12'), [legacy, bill]);
+  assert.deepEqual(select('2027-01'), [legacy, bill, debt]);
+  assert.deepEqual(select('2027-02'), [legacy, bill, goal, debt]);
+});
 
 test('T-090: Budget uses entered card minimums plus extra, excludes loan projections and counts Auto once', () => {
   const cards = [
@@ -679,6 +692,9 @@ test('T-405: calculateActualExtraCardPaymentsForMonth counts confirmed excess pa
   // cc-paid: 300, cc-closed: 166.97, cc-min: 173.60 (Nov) + 300 (Oct 31 For Nov 1) = 473.60 => 300.00 extra
   // p-for-oct (Nov 3 For Oct 27) stays out of Nov and belongs to Oct
   assert.equal(actualExtra, 766.97); // 300.00 + 166.97 + 300.00
+  assert.equal(calculateActualExtraCardPaymentsForMonth({
+    month: '2026-11', debts, transactions, currencyCode: 'USD', bucketByPostingMonth: true,
+  }), 1040.57); // $466.97 on other cards + $400 on the October cycle + $173.60 on the November cycle
 });
 
 test('T-407: summarizeExpenseDebtPayments groups card payments per card and totals card-only actual extra', () => {

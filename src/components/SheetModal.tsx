@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Animated, Dimensions, PanResponder, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
 import Svg, { Path } from 'react-native-svg';
@@ -41,17 +42,91 @@ export function SheetModal({ visible, onClose, children, footer, height = '92%',
 }) {
   const { palette } = useNativeAppearance();
   const insets = useSafeAreaInsets();
+  const translateY = useMemo(() => new Animated.Value(0), []);
+  const [atScrollTop, setAtScrollTop] = useState(true);
+  const backdropOpacity = translateY.interpolate({
+    inputRange: [0, 260],
+    outputRange: [1, 0.25],
+    extrapolate: 'clamp',
+  });
+  const closeSheet = useCallback(() => {
+    setAtScrollTop(true);
+    onClose();
+  }, [onClose]);
+  const finishSwipe = useCallback((dy: number, vy: number) => {
+    if (dy > 85 || vy > 0.55) {
+      Animated.timing(translateY, {
+        toValue: Math.max(480, Dimensions.get('window').height),
+        duration: 180,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) closeSheet();
+      });
+    } else {
+      Animated.spring(translateY, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
+    }
+  }, [closeSheet, translateY]);
+  const handlePanResponder = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: (_, gesture) => gesture.dy > 4 && gesture.dy > Math.abs(gesture.dx),
+    onPanResponderGrant: () => {
+      translateY.stopAnimation();
+    },
+    onPanResponderMove: (_, gesture) => translateY.setValue(Math.max(0, gesture.dy)),
+    onPanResponderRelease: (_, gesture) => finishSwipe(gesture.dy, gesture.vy),
+    onPanResponderTerminate: () => {
+      Animated.spring(translateY, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
+    },
+    onPanResponderTerminationRequest: () => false,
+  }), [finishSwipe, translateY]);
+  const sheetPanResponder = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      atScrollTop && gesture.dy > 14 && gesture.dy > Math.abs(gesture.dx) * 1.4,
+    onPanResponderGrant: () => {
+      translateY.stopAnimation();
+    },
+    onPanResponderMove: (_, gesture) => translateY.setValue(Math.max(0, gesture.dy)),
+    onPanResponderRelease: (_, gesture) => finishSwipe(gesture.dy, gesture.vy),
+    onPanResponderTerminate: () => {
+      Animated.spring(translateY, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
+    },
+    onPanResponderTerminationRequest: () => false,
+  }), [atScrollTop, finishSwipe, translateY]);
+
+  useEffect(() => {
+    translateY.stopAnimation();
+    translateY.setValue(0);
+  }, [translateY, visible]);
+
   return (
-    <AdaptiveModal visible={visible} transparent animationType="slide" presentationStyle="overFullScreen" onRequestClose={onClose}>
-      <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.62)' }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose} style={{ flex: 1 }} />
-        <View accessibilityViewIsModal style={{ ...(contentSized ? { maxHeight: '90%' as const } : { height }), backgroundColor: palette.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden' }}>
-          <View accessible={false} style={{ alignSelf: 'center', width: 32, height: 4, borderRadius: 2, backgroundColor: palette.border, marginTop: 8 }} />
-          <ScrollView automaticallyAdjustKeyboardInsets style={contentSized ? (footer ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : { flexGrow: 0 }) : footer ? { flex: 1, minHeight: 0 } : undefined} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentContainerStyle={{ padding: 16, paddingBottom: footer ? 16 : bottomInsetPadding(insets.bottom, 24) }}>
+    <AdaptiveModal visible={visible} transparent animationType="slide" presentationStyle="overFullScreen" onRequestClose={closeSheet} swipeToDismiss={false}>
+      <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.62)', opacity: backdropOpacity }]} />
+        <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={closeSheet} style={{ flex: 1 }} />
+        <Animated.View
+          {...sheetPanResponder.panHandlers}
+          accessibilityViewIsModal
+          style={{ ...(contentSized ? { maxHeight: '90%' as const } : { height }), backgroundColor: palette.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden', transform: [{ translateY }] }}
+        >
+          <View {...handlePanResponder.panHandlers} accessible={false} style={{ height: 42, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ width: 42, height: 5, borderRadius: 3, backgroundColor: palette.border }} />
+          </View>
+          <ScrollView
+            automaticallyAdjustKeyboardInsets
+            onScroll={event => {
+              const nextAtTop = event.nativeEvent.contentOffset.y <= 2;
+              setAtScrollTop(prev => (prev === nextAtTop ? prev : nextAtTop));
+            }}
+            scrollEventThrottle={16}
+            style={contentSized ? (footer ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : { flexGrow: 0 }) : footer ? { flex: 1, minHeight: 0 } : undefined}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            contentContainerStyle={{ padding: 16, paddingBottom: footer ? 16 : bottomInsetPadding(insets.bottom, 24) }}
+          >
             {children}
           </ScrollView>
           {footer ? <View style={{ paddingBottom: bottomInsetPadding(insets.bottom, 4) }}>{footer}</View> : null}
-        </View>
+        </Animated.View>
       </View>
     </AdaptiveModal>
   );

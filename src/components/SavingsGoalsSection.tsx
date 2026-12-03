@@ -1,13 +1,12 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import * as Crypto from 'expo-crypto';
-import { Switch, TextInput } from 'react-native';
+import { StyleSheet, Switch, TextInput } from 'react-native';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { AppIcon } from './AppIcon';
 import { AmountText } from './AmountText';
 import { ConfirmModal } from './ConfirmModal';
 import { CalendarDatePickerModal, formatShortDate } from './DatePickerModal';
-import { Card, ui } from './FinancialScreen';
-import { InformationButton as InfoButton } from './InformationSheet';
+import { ui } from './FinancialScreen';
 import { SelectDropdown, type DropdownOption } from './SelectDropdown';
 import { SheetFormHeader, SheetModal } from './SheetModal';
 import {
@@ -92,10 +91,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
     [cashAccounts, currencySymbol],
   );
 
-  const totalMonthlyTargets = useMemo(
-    () => savingsGoals.filter(g => g.active).reduce((sum, g) => sum + Math.max(0, g.monthlyContributionTarget), 0),
-    [savingsGoals],
-  );
+  const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null);
 
   // Add / Edit Goal modal state
   const [editorVisible, setEditorVisible] = useState(false);
@@ -284,159 +280,115 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
 
   return (
     <>
-    {!modalsOnly && <Card style={{ padding: 16, marginTop: 10, borderRadius: 20, gap: 12, borderColor: palette.cardBorder }}>
-      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-            <Text style={ui.heading}>Savings Goals</Text>
-            <InfoButton
-              label="Savings Goals & Safe to Spend"
-              detail="Active goals' Monthly Contribution Targets reserve money inside Safe to Spend without counting goal transfers as spending expenses.\n\nContributing or withdrawing updates the goal balance (and the linked cash account if selected) atomically."
-            />
-          </View>
-          <Text style={ui.small}>
-            {totalMonthlyTargets > 0
-              ? `${formatCurrency(totalMonthlyTargets, currencySymbol)}/mo committed to active goals`
-              : 'Plan Emergency Fund, Travel, Maintenance & sinking funds'}
-          </Text>
-        </View>
+      {!modalsOnly && savingsGoals.map((goal, idx) => {
+        const projection = calculateGoalProjection(goal, today, currencyCode);
+        const linkedAccount = goal.linkedCashAccountId ? cashAccountById.get(goal.linkedCashAccountId) : undefined;
+        const expanded = expandedGoalId === goal.id;
+        const monthlyTarget = goal.active ? Math.max(0, goal.monthlyContributionTarget) : 0;
+        const color = projection.isComplete ? posInk : palette.brand;
+        const projectionText = projection.isComplete
+          ? null
+          : projection.monthsToTargetByContribution !== null
+            ? `${projection.monthsToTargetByContribution} mo to target`
+            : projection.requiredMonthlyByTargetDate !== null
+              ? `Need ${formatCurrency(projection.requiredMonthlyByTargetDate, currencySymbol)}/mo`
+              : null;
 
-      </View>
-
-      {savingsGoals.length === 0 ? (
-        <View style={{ gap: 6, paddingVertical: 6 }}>
-          <Text style={ui.small}>
-            No savings goals yet. Set a target for an Emergency Fund, vacation, car/home maintenance, or custom sinking fund.
-          </Text>
-        </View>
-      ) : (
-        <View style={{ gap: 10 }}>
-          {savingsGoals.map((goal, idx) => {
-            const projection = calculateGoalProjection(goal, today, currencyCode);
-            const linkedAccount = goal.linkedCashAccountId ? cashAccountById.get(goal.linkedCashAccountId) : undefined;
-            const statusText = projection.isComplete
-              ? 'Goal funded'
-              : projection.monthsToTargetByContribution !== null
-                ? `${projection.monthsToTargetByContribution} mo at ${formatCurrency(goal.monthlyContributionTarget, currencySymbol)}/mo`
-                : projection.requiredMonthlyByTargetDate !== null
-                  ? `Need ${formatCurrency(projection.requiredMonthlyByTargetDate, currencySymbol)}/mo`
-                  : `${formatCurrency(projection.remainingAmount, currencySymbol)} to go`;
-
-            return (
-              <View
-                key={goal.id}
-                style={{
-                  borderTopWidth: idx > 0 ? 1 : 0,
-                  borderTopColor: palette.border,
-                  paddingTop: idx > 0 ? 12 : 2,
-                  gap: 8,
-                  opacity: goal.active ? 1 : 0.72,
-                }}
-              >
-                <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 10 }]}>
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
-                      <Text numberOfLines={1} style={[ui.heading, { fontSize: 15.5, flexShrink: 1 }]}>
-                        {goal.name}
-                      </Text>
-                      {goal.name.trim().toLowerCase() !== SAVINGS_GOAL_CATEGORY_LABELS[goal.category].toLowerCase() ? <View
-                        style={{
-                          paddingHorizontal: 7,
-                          paddingVertical: 1.5,
-                          borderRadius: 999,
-                          backgroundColor: palette.raised,
-                          borderWidth: 1,
-                          borderColor: palette.border,
-                        }}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>
-                          {SAVINGS_GOAL_CATEGORY_LABELS[goal.category]}
-                        </Text>
-                      </View> : null}
-                      {!goal.active ? (
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>Paused</Text>
-                      ) : null}
-                    </View>
-                    <Text style={ui.small}>
-                      {statusText}
-                      {goal.targetDate ? ` · Target ${formatShortDate(goal.targetDate)}` : ''}
-                      {linkedAccount ? ` · ${linkedAccount.name}` : ''}
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                    <AmountText
-                      value={formatCurrency(goal.savedAmount, currencySymbol)}
-                      style={[ui.value, { color: projection.isComplete ? posInk : palette.text, textAlign: 'right' }]}
-                    />
-                    <Text style={[ui.small, { fontSize: 12 }]}>
-                      {`of ${formatCurrency(goal.targetAmount, currencySymbol)} · ${projection.progressPercent}%`}
-                    </Text>
-                  </View>
+        return (
+          <View
+            key={goal.id}
+            style={{
+              borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+              borderTopColor: palette.border,
+              paddingHorizontal: 16,
+              paddingVertical: 12,
+              gap: 9,
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              accessibilityLabel={`${goal.name}, ${goal.active ? `${projection.progressPercent}% funded` : 'Paused'}, ${formatCurrency(monthlyTarget, currencySymbol)} per month`}
+              onPress={() => setExpandedGoalId(expanded ? null : goal.id)}
+              style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}
+            >
+              <View style={[ui.row, { flex: 1, minWidth: 0, gap: 8 }]}>
+                <View style={[ui.iconCircle, { width: 34, height: 34, borderRadius: 17, borderWidth: 0, backgroundColor: color + '18' }]}>
+                  <AppIcon name={goal.category === 'emergency_fund' ? 'shield' : 'flag'} size={18} color={color} />
                 </View>
-
-                <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.raised, overflow: 'hidden' }}>
-                  <View
-                    style={{
-                      height: '100%',
-                      width: `${projection.progressPercent}%`,
-                      borderRadius: 4,
-                      backgroundColor: projection.isComplete ? posInk : palette.brand,
-                    }}
-                  />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={[ui.heading, { fontSize: 16 }]}>{goal.name}</Text>
+                  <Text numberOfLines={1} style={ui.small}>{goal.active ? `${projection.progressPercent}% funded` : 'Paused'}</Text>
                 </View>
-
-                {canEdit ? (
-                  <View style={[ui.row, { justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }]}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Contribute to ${goal.name}`}
-                      onPress={() => openFundingSheet(goal, 'goal_contribution')}
-                      style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10, backgroundColor: ctaBg, borderColor: ctaBg }]}
-                    >
-                      <Text style={[ui.buttonText, { color: ctaFg, fontSize: 12 }]}>Contribute</Text>
-                    </Pressable>
-                    {goal.savedAmount > 0 ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Withdraw from ${goal.name}`}
-                        onPress={() => openFundingSheet(goal, 'goal_withdrawal')}
-                        style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
-                      >
-                        <Text style={[ui.buttonText, { color: palette.text, fontSize: 12 }]}>Withdraw</Text>
-                      </Pressable>
-                    ) : null}
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Edit ${goal.name}`}
-                      onPress={() => openEditGoal(goal)}
-                      style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
-                    >
-                      <Text style={[ui.buttonText, { color: palette.brand, fontSize: 12 }]}>Edit</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Delete ${goal.name}`}
-                      onPress={() => setConfirmDeleteGoal(goal)}
-                      style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
-                    >
-                      <Text style={[ui.buttonText, { color: negInk, fontSize: 12 }]}>Delete</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
               </View>
-            );
-          })}
-        </View>
-      )}
+              <AmountText value={`${formatCurrency(monthlyTarget, currencySymbol)}/mo`} style={[ui.value, { color, maxWidth: '44%', textAlign: 'right' }]} />
+              <AppIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={15} color={palette.muted} />
+            </Pressable>
 
-    </Card>}
+            <View style={{ height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: 'hidden' }}>
+              <View
+                style={{
+                  height: '100%',
+                  width: `${projection.progressPercent}%`,
+                  backgroundColor: color,
+                }}
+              />
+            </View>
 
+            {expanded ? (
+              <View style={{ gap: 4 }}>
+                <Text style={ui.text}>{`${formatCurrency(goal.savedAmount, currencySymbol)} saved of ${formatCurrency(goal.targetAmount, currencySymbol)}`}</Text>
+                {goal.targetDate ? <Text style={ui.small}>{`Target ${formatShortDate(goal.targetDate)}`}</Text> : null}
+                {projectionText ? <Text style={ui.small}>{projectionText}</Text> : null}
+                {linkedAccount ? <Text style={ui.small}>{linkedAccount.name}</Text> : null}
+              </View>
+            ) : null}
+            {expanded && canEdit ? (
+              <View style={[ui.row, { justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Contribute to ${goal.name}`}
+                  onPress={() => openFundingSheet(goal, 'goal_contribution')}
+                  style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10, backgroundColor: ctaBg, borderColor: ctaBg }]}
+                >
+                  <Text style={[ui.buttonText, { color: ctaFg, fontSize: 12 }]}>Contribute</Text>
+                </Pressable>
+                {goal.savedAmount > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Withdraw from ${goal.name}`}
+                    onPress={() => openFundingSheet(goal, 'goal_withdrawal')}
+                    style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
+                  >
+                    <Text style={[ui.buttonText, { color: palette.text, fontSize: 12 }]}>Withdraw</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${goal.name}`}
+                  onPress={() => openEditGoal(goal)}
+                  style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
+                >
+                  <Text style={[ui.buttonText, { color: palette.brand, fontSize: 12 }]}>Edit</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${goal.name}`}
+                  onPress={() => setConfirmDeleteGoal(goal)}
+                  style={[ui.button, { minHeight: 32, paddingVertical: 4, paddingHorizontal: 10 }]}
+                >
+                  <Text style={[ui.buttonText, { color: negInk, fontSize: 12 }]}>Delete</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
       {/* Add / Edit Goal Modal */}
       <SheetModal visible={editorVisible} onClose={() => setEditorVisible(false)} contentSized>
         <View style={{ gap: 10 }}>
           <SheetFormHeader
             title={editingGoal ? 'Edit savings goal' : 'Add savings goal'}
-            subtitle="Track sinking funds without counting transfers as expenses"
             onClose={() => setEditorVisible(false)}
           />
           <Text style={ui.small}>Goal name *</Text>
@@ -487,7 +439,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             placeholder="0.00"
             placeholderTextColor={palette.muted}
           />
-          <Text style={ui.small}>Target date (optional)</Text>
+          <Text style={ui.small}>Target date (Optional)</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Pick target date"
@@ -501,7 +453,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
           </Pressable>
           {cashAccounts.length > 0 ? (
             <>
-              <Text style={ui.small}>Default linked cash account (optional)</Text>
+              <Text style={ui.small}>Default linked cash account (Optional)</Text>
               <SelectDropdown
                 accessibilityLabel="Linked cash account"
                 sheetTitle="Choose linked cash account"
@@ -512,7 +464,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             </>
           ) : null}
           <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 }]}>
-            <Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>Include monthly target in Safe to Spend</Text>
+            <Text style={[ui.small, { color: palette.text, fontWeight: '600', flex: 1, flexShrink: 1, marginRight: 12 }]}>Include monthly target in Safe to Spend</Text>
             <Switch value={draftActive} onValueChange={setDraftActive} />
           </View>
           {editorError ? (
@@ -569,7 +521,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
           {cashAccounts.length > 0 ? (
             <>
               <Text style={ui.small}>
-                {fundingModal?.kind === 'goal_withdrawal' ? 'Return to cash account (optional)' : 'Fund from cash account (optional)'}
+                {fundingModal?.kind === 'goal_withdrawal' ? 'Return to cash account (Optional)' : 'Fund from cash account (Optional)'}
               </Text>
               <SelectDropdown
                 accessibilityLabel="Goal funding cash account"
@@ -580,7 +532,7 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
               />
             </>
           ) : null}
-          <Text style={ui.small}>Note (optional)</Text>
+          <Text style={ui.small}>Note (Optional)</Text>
           <TextInput
             accessibilityLabel="Goal entry note"
             style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}

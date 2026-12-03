@@ -1,3 +1,4 @@
+import { formatShortDate } from './DatePickerModal';
 import { memo, useState } from 'react';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { AmountText } from './AmountText';
@@ -127,7 +128,7 @@ export const SubscriptionCreepCard = memo(function SubscriptionCreepCard({
                   {item.name}
                 </Text>
                 <Text style={[ui.small, { fontSize: 11.5 }]}>
-                  {`${item.daysUntil === 0 ? 'Due today' : `In ${item.daysUntil}d`} · ${item.date}${item.frequency !== 'monthly' ? ` · ${item.frequency}` : ''}`}
+                  {`${item.daysUntil === 0 ? 'Due today' : `In ${item.daysUntil}d`} · ${formatShortDate(item.date)}${item.frequency !== 'monthly' ? ` · ${item.frequency}` : ''}`}
                 </Text>
               </View>
               <AmountText style={[ui.value, { fontSize: 14 }]} value={formatCurrency(item.amount, currencySymbol)} />

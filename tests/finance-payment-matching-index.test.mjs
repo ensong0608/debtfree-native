@@ -11,6 +11,7 @@ import {
   matchPaymentsToObligation,
   paymentMatchesObligation,
 } from '../src/finance/payment-matching.ts';
+import { calculateActualExtraCardPaymentsForMonth, summarizeMonthlyExpenses } from '../src/finance/budget.ts';
 import { makeMoney } from '../src/finance/money.ts';
 
 function makeTx(patch) {
@@ -31,6 +32,110 @@ function makeTx(patch) {
     ...patch,
   };
 }
+
+test('an advance card payment with a clear due-date note settles the named cycle', () => {
+  const payment = makeTx({
+    id: 'tx:citi-nov-5',
+    accountId: 'citi',
+    date: '2026-11-05',
+    amount: makeMoney('USD', 20000),
+    memo: 'For 12/1 due | Payment',
+  });
+  const december = {
+    kind: 'debt', accountId: 'citi', name: 'Citi Card Double Cash',
+    dueDate: '2026-12-01', dueCycleMonth: '2026-12', requiredAmount: makeMoney('USD', 12152),
+  };
+  const november = { ...december, dueDate: '2026-11-01', dueCycleMonth: '2026-11' };
+  const transactions = [payment];
+
+  const decemberState = getObligationPaymentState(december, transactions, 'USD');
+  assert.equal(decemberState.status, 'paid');
+  assert.equal(decemberState.confirmedMatch.totalPaid.minorUnits, 20000);
+  assert.equal(decemberState.confirmedMatch.remainingAmount.minorUnits, 0);
+  assert.equal(decemberState.confirmedMatch.extraAmount.minorUnits, 7848);
+  assert.equal(decemberState.confirmedMatch.hasAdvancePayment, true);
+  assert.deepEqual(decemberState.confirmedMatch.matchedTransactions, [payment]);
+  assert.deepEqual(findUnassignedPaymentsForObligation(december, transactions), []);
+  assert.equal(getObligationPaymentState(november, transactions, 'USD').status, 'unpaid');
+  assert.deepEqual(findUnassignedPaymentsForObligation(november, transactions), []);
+  assert.equal(payment.date, '2026-11-05');
+  assert.equal(payment.appliesToDate, null);
+  assert.equal(
+    getObligationPaymentState(december, [{ ...payment, memo: 'For the Dec 1 due date' }], 'USD').status,
+    'paid',
+  );
+
+  const debts = [{
+    id: 'citi', name: 'Citi Card Double Cash', category: 'Credit card', balance: 800,
+    dueDay: 1, minimumPayment: 121.52, createdAt: '2026-10-01T12:00:00Z',
+  }];
+  const ledger = { debts, recurringBills: [], transactions, currencyCode: 'USD' };
+  const scheduled = getScheduledObligationRows({ ...ledger, asOfDate: '2026-11-05' });
+  assert.equal(scheduled.find(row => row.dueDate === december.dueDate).state.status, 'paid');
+  assert.equal(scheduled.find(row => row.dueDate === november.dueDate).state.status, 'unpaid');
+  assert.deepEqual([...getPaidMonthlyObligationKeys({
+    ...ledger, month: '2026-12', historicalBillIdsByDebtId: {},
+  })], ['debt:citi']);
+  assert.equal(calculateActualExtraCardPaymentsForMonth({ ...ledger, month: '2026-12' }), 78.48);
+  assert.equal(calculateActualExtraCardPaymentsForMonth({ ...ledger, month: '2026-11' }), 0);
+  const novemberExpenses = summarizeMonthlyExpenses({ ...ledger, month: '2026-11' });
+  const decemberExpenses = summarizeMonthlyExpenses({ ...ledger, month: '2026-12' });
+  assert.equal(novemberExpenses.cashOutflow, 200);
+  assert.equal(decemberExpenses.cashOutflow, 0);
+  assert.deepEqual(decemberExpenses.paidEarlyForMonth.map(entry => entry.tx), [payment]);
+});
+
+test('an explicit debt payment stays with its cycle when the due day changes', () => {
+  const transaction = makeTx({
+    accountId: 'citi', date: '2026-11-05', appliesToDate: '2026-12-01',
+    memo: 'Payment for January 1, 2027', amount: makeMoney('USD', 20000),
+  });
+  const movedDecember = {
+    kind: 'debt', accountId: 'citi', dueDate: '2026-12-08', dueCycleMonth: '2026-12',
+    requiredAmount: makeMoney('USD', 12152),
+  };
+  const january = { ...movedDecember, dueDate: '2027-01-01', dueCycleMonth: '2027-01' };
+
+  assert.equal(getObligationPaymentState(movedDecember, [transaction], 'USD').status, 'paid');
+  assert.deepEqual(findUnassignedPaymentsForObligation(movedDecember, [transaction]), []);
+  assert.equal(getObligationPaymentState(january, [transaction], 'USD').status, 'unpaid');
+  assert.deepEqual(findUnassignedPaymentsForObligation(january, [transaction]), []);
+});
+
+test('auto-matching respects account identity, clear intent, partial amounts, and pending confirmation', () => {
+  const january = {
+    kind: 'debt', accountId: 'citi', dueDate: '2027-01-01', requiredAmount: makeMoney('USD', 12152),
+  };
+  const payment = makeTx({ accountId: 'citi', date: '2026-12-29', amount: makeMoney('USD', 8000) });
+  const confirmed = { ...payment, id: 'tx:partial', memo: 'Jan 1st due date' };
+  const ambiguousPayments = [
+    { id: 'tx:multiple', memo: 'For Jan 1 or Feb 1' },
+    { id: 'tx:incidental', memo: 'Call the bank Jan 1' },
+    { id: 'tx:invalid', memo: 'Due Jan 32, 2027' },
+    { id: 'tx:ambiguous-date-format', memo: 'For 01/02/2027' },
+    { id: 'tx:ambiguous-nearby-dates', memo: 'For 12/1 due | Payment' },
+  ].map(fields => ({ ...payment, ...fields }));
+  const pending = { ...payment, id: 'tx:pending', memo: 'Payment for 2027-01-01', isPending: true };
+  const transactions = [
+    confirmed,
+    pending,
+    ...ambiguousPayments,
+    { ...confirmed, id: 'tx:other-account', accountId: 'other-card' },
+    { ...confirmed, id: 'tx:purchase', category: 'purchase' },
+    { ...confirmed, id: 'tx:refund', category: 'refund' },
+    { ...confirmed, id: 'tx:foreign-tag', memo: 'For Jan 1 [bill:other-bill]' },
+    { ...confirmed, id: 'tx:other-currency', amount: makeMoney('EUR', 8000) },
+    { ...confirmed, id: 'tx:deleted', deletedAt: '2026-12-29T07:00:00Z' },
+  ];
+
+  assert.equal(getObligationPaymentState(january, [confirmed], 'USD').status, 'partially_paid');
+  const state = getObligationPaymentState(january, transactions, 'USD');
+  assert.equal(state.status, 'pending_confirmation');
+  assert.deepEqual(state.confirmedMatch.matchedTransactions, [confirmed]);
+  assert.equal(state.confirmedMatch.remainingAmount.minorUnits, 4152);
+  assert.equal(state.pendingAmount.minorUnits, 8000);
+  assert.deepEqual(findUnassignedPaymentsForObligation(january, transactions), ambiguousPayments);
+});
 
 test('indexed obligation matching preserves exact parity with full-scan matching across aliases, links, pending, and duplicate bill tags', () => {
   const debts = [
@@ -313,7 +418,7 @@ test('multi-year transaction ledgers resolve scheduled and overdue obligations c
   assert.equal(scheduled.length, (debts.length + bills.length) * 12);
 });
 
-test('findUnassignedPaymentsForObligation surfaces manual bill charges and same-month moved debt payments while excluding foreign bill tags', () => {
+test('manual Match still offers unassigned bill charges and hides counted payments and foreign bill tags', () => {
   const cardBillObligation = {
     id: 'bill-cc',
     kind: 'bill',
@@ -427,8 +532,9 @@ test('findUnassignedPaymentsForObligation surfaces manual bill charges and same-
   );
   assert.deepEqual(
     findUnassignedPaymentsForObligation(debtObligation, allTxs).map(tx => tx.id),
-    ['tx:cc-repay', 'tx:debt-moved'],
+    [],
   );
+  assert.equal(paymentMatchesObligation(movedDebtPayment, debtObligation), true);
 
   // Confirm matching marks each obligation paid
   const matchedCc = { ...ccAmountMatch, appliesToDate: cardBillObligation.dueDate, memo: `${ccAmountMatch.memo} [bill:${cardBillObligation.billId}]` };

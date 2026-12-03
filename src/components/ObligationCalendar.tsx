@@ -84,7 +84,7 @@ export function ObligationCalendar({
   }}>
     {isInspire ? <InspireCornerArt kind="hero-calendar" borderRadius={18} /> : null}
     {hasMonthNav ? (
-      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingLeft: 2, marginBottom: 2 }]}>
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingLeft: 1, marginBottom: 2 }]}>
         <Text accessibilityRole="header" style={[ui.heading, { fontSize: 17 }]}>{monthLabel}</Text>
         <View style={[ui.row, { gap: 4 }]}>
           <Pressable
