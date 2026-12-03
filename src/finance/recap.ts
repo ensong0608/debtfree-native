@@ -20,6 +20,8 @@ export type MonthlyDebtRecap = {
   totalDebtPaid: number;
   principalPaid: number;
   minimumsCovered: number;
+  cardMinimumsRequired: number;
+  cardCount: number;
   extraPaid: number;
   newCharges: number;
   interestAndFees: number;
@@ -48,6 +50,33 @@ export type MonthlyDebtRecap = {
     netReduction: number;
   }[];
 };
+
+/** Actual posted interest and fee minor units visible on a saved transaction (never estimates or escrow). */
+export function getTransactionVisibleInterestAndFeesMinor(tx: LedgerTransaction, currencyCode?: string): number {
+  if (currencyCode && tx.amount.currency !== currencyCode) {
+    throw new TypeError('Transaction currency does not match recap currency');
+  }
+  if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee' || tx.category === 'interest_adjustment') {
+    return tx.amount.minorUnits;
+  }
+  if (tx.category === 'payment') {
+    let minor = 0;
+    if (tx.interestAmount != null && tx.interestAmount.minorUnits > 0) {
+      if (currencyCode && tx.interestAmount.currency !== currencyCode) {
+        throw new TypeError('Transaction currency does not match recap currency');
+      }
+      minor += tx.interestAmount.minorUnits;
+    }
+    if (tx.feeAmount != null && tx.feeAmount.minorUnits > 0) {
+      if (currencyCode && tx.feeAmount.currency !== currencyCode) {
+        throw new TypeError('Transaction currency does not match recap currency');
+      }
+      minor += tx.feeAmount.minorUnits;
+    }
+    return minor;
+  }
+  return 0;
+}
 
 export type MonthlyDebtRecapParams = {
   month: string;
@@ -140,6 +169,8 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
     totalNetReductionMinor += reductionMinor;
     netReductionByAccountId.set(accountId, (netReductionByAccountId.get(accountId) ?? 0) + reductionMinor);
 
+    interestAndFeesMinor += getTransactionVisibleInterestAndFeesMinor(tx, currencyCode);
+
     if (tx.category === 'payment') {
       totalDebtPaidMinor += amount;
       paidByAccountId.set(accountId, (paidByAccountId.get(accountId) ?? 0) + amount);
@@ -156,7 +187,6 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
       if (tx.interestAmount != null) {
         const interest = minorUnits(tx.interestAmount, currencyCode);
         loanInterestMinor += interest;
-        interestAndFeesMinor += interest;
         loanInterestByAccountId.set(accountId, (loanInterestByAccountId.get(accountId) ?? 0) + interest);
       }
       if (tx.escrowAmount != null) {
@@ -164,14 +194,9 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
         escrowPaidMinor += escrow;
         escrowByAccountId.set(accountId, (escrowByAccountId.get(accountId) ?? 0) + escrow);
       }
-      if (tx.feeAmount != null) {
-        interestAndFeesMinor += minorUnits(tx.feeAmount, currencyCode);
-      }
     } else if (tx.category === 'purchase' || tx.category === 'utilities' || tx.category === 'subscription') {
       newChargesMinor += amount;
       chargesByAccountId.set(accountId, (chargesByAccountId.get(accountId) ?? 0) + amount);
-    } else if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee' || tx.category === 'interest_adjustment') {
-      interestAndFeesMinor += amount;
     } else if (tx.category === 'balance_adjustment') {
       balanceAdjustmentsMinor += amount;
     } else if (tx.category === 'refund' || tx.category === 'credit_adjustment') {
@@ -180,6 +205,16 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
   }
 
   let minimumsCoveredMinor = 0;
+  let cardMinimumsRequiredMinor = 0;
+  let cardCount = 0;
+  for (const debt of debts) {
+    if (debt.category === 'Credit card') {
+      cardCount += 1;
+      if (debt.minimumPayment > 0) {
+        cardMinimumsRequiredMinor += moneyFromMajor(debt.minimumPayment, currencyCode).minorUnits;
+      }
+    }
+  }
   let extraPaidMinor = 0;
   const accountBreakdowns = [...accountActivity].map(accountId => {
     const debt = debtById.get(accountId)!;
@@ -187,7 +222,9 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
     const minimumMinor = debt.minimumPayment > 0 ? moneyFromMajor(debt.minimumPayment, currencyCode).minorUnits : 0;
     const accountMinimum = Math.min(paidMinor, minimumMinor);
     const accountExtra = Math.max(0, paidMinor - minimumMinor);
-    minimumsCoveredMinor += accountMinimum;
+    if (debt.category === 'Credit card') {
+      minimumsCoveredMinor += accountMinimum;
+    }
     extraPaidMinor += accountExtra;
     const chargesMinor = chargesByAccountId.get(accountId) ?? 0;
     const netReductionMinor = netReductionByAccountId.get(accountId) ?? 0;
@@ -228,6 +265,8 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
     totalDebtPaid,
     principalPaid: toMajor(principalPaidMinor, currencyCode),
     minimumsCovered: toMajor(minimumsCoveredMinor, currencyCode),
+    cardMinimumsRequired: toMajor(cardMinimumsRequiredMinor, currencyCode),
+    cardCount,
     extraPaid,
     newCharges: toMajor(newChargesMinor, currencyCode),
     interestAndFees: toMajor(interestAndFeesMinor, currencyCode),
@@ -256,45 +295,33 @@ function buildAccountHealthSummary(params: {
   hasUnknownLoanSplit: boolean;
   currencySymbol: string;
 }): AccountHealthSummary {
-  const { hasActivity, totalDebtPaid, extraPaid, debtBalanceDown, hasUnknownLoanSplit, currencySymbol } = params;
+  const { hasActivity, debtBalanceDown, currencySymbol } = params;
   const fmt = (val: number) => formatCurrency(Math.abs(val), currencySymbol);
   if (!hasActivity) {
     return {
       tone: 'neutral',
-      headline: 'Not enough activity yet',
-      detail: 'Record a confirmed payment or statement update for this month to measure real balance progress.',
-    };
-  }
-  if (hasUnknownLoanSplit && debtBalanceDown === 0 && totalDebtPaid > 0) {
-    return {
-      tone: 'neutral',
-      headline: 'Loan payment split needed',
-      detail: `${fmt(totalDebtPaid)} in payments recorded without principal splits. Add the statement breakdown to measure true payoff.`,
+      headline: 'Record a payment this month to see your progress.',
+      detail: '',
     };
   }
   if (debtBalanceDown > 0) {
-    const suffix = hasUnknownLoanSplit
-      ? ' Add missing loan splits to include full principal.'
-      : extraPaid > 0
-        ? ` ${fmt(extraPaid)} above minimums accelerated payoff.`
-        : ' Confirmed principal outpaced new charges and interest.';
     return {
       tone: 'positive',
-      headline: `Debt down ${fmt(debtBalanceDown)}`,
-      detail: `Verified balance reduction from recorded activity.${suffix}`,
+      headline: `You paid down ${fmt(debtBalanceDown)}. Keep it going!`,
+      detail: '',
     };
   }
   if (debtBalanceDown < 0) {
     return {
       tone: 'caution',
-      headline: `Debt up ${fmt(debtBalanceDown)}`,
-      detail: 'Charges, interest, or balance adjustments exceeded principal paid. Covering minimums and pausing new charges next month will reverse the trend.',
+      headline: `Balances rose ${fmt(debtBalanceDown)} — try holding off new charges next month.`,
+      detail: '',
     };
   }
   return {
     tone: 'neutral',
-    headline: 'Balance held steady',
-    detail: 'Recorded payments matched new charges and interest. Adding a small extra payment next month will lower your balance.',
+    headline: 'Balances held steady — even a small extra payment starts the drop.',
+    detail: '',
   };
 }
 

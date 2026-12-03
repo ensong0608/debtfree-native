@@ -2086,6 +2086,7 @@ export function HomeScreen({
       householdMemberCount={householdMemberCount ?? (onboardingData.managesWithPartner ? 2 : 1)}
       householdName={onboardingData.householdName}
       onOpenBudget={() => navigate('budget', 'Budget')}
+      onOpenAccountTransactions={() => navigate('transactions', 'History')}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
     />

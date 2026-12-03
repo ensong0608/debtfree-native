@@ -4,6 +4,7 @@ import { Card, SwipeProtectedHorizontalArea, ui } from './FinancialScreen';
 import { AccountMark } from './AccountMark';
 import { AppIcon } from './AppIcon';
 import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
+import { useProgressUiPreferences, useSetTabUiPreferences } from './TabShellContext';
 import { formatCurrency } from '../onboarding-domain';
 import { getNextMonthString, getPreviousMonthString } from '../finance/calendar';
 import {
@@ -22,6 +23,7 @@ type MonthlyRecapViewProps = {
   currencyCode: string;
   currencySymbol: string;
   currentMonth: string;
+  onOpenAccountTransactions?: (accountId: string, month: string) => void;
 };
 
 function formatMonth(month: string, options: Intl.DateTimeFormatOptions): string {
@@ -52,9 +54,17 @@ export function MonthlyRecapView({
   currencyCode,
   currencySymbol,
   currentMonth,
+  onOpenAccountTransactions,
 }: MonthlyRecapViewProps) {
   const { isLight, palette } = useNativeAppearance();
-  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
+  const progressUi = useProgressUiPreferences();
+  const setTabUiPreferences = useSetTabUiPreferences();
+  const [localSelectedMonth, setLocalSelectedMonth] = useState<string | null>(null);
+  const selectedMonth = progressUi ? progressUi.snapshotSelectedMonth : localSelectedMonth;
+  const setSelectedMonth = (nextMonth: string) => {
+    setLocalSelectedMonth(nextMonth);
+    setTabUiPreferences?.(current => (current.snapshotSelectedMonth === nextMonth ? current : { ...current, snapshotSelectedMonth: nextMonth }));
+  };
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [summaryWidth, setSummaryWidth] = useState(0);
   const [chartWidth, setChartWidth] = useState(0);
@@ -90,57 +100,98 @@ export function MonthlyRecapView({
   }, [chartLayout.shouldScroll, chartLayout.scrollOffsetX, chartWidth, month, trend.length]);
   const maxExtraPaid = Math.max(0, ...trend.map(point => point.extraPaid));
   const selectedPoint = trend.find(point => point.month === month);
+  const prevMonth = getPreviousMonthString(month);
   const nextMonth = getNextMonthString(month);
+  const hasPrevMonth = month > firstTrackedMonth;
+  const hasNextMonth = month < currentMonth;
   const stackSummaryPairs = summaryWidth > 0 && summaryWidth < SUMMARY_STACK_WIDTH_THRESHOLD;
 
   const positive = (amount: number) => formatCurrency(amount, currencySymbol);
   const money = (amount: number) => formatCurrency(Math.abs(amount), currencySymbol);
   const negInk = isLight ? '#B91C1C' : '#FCA5A5';
-  const healthAccent = recap.accountHealth.tone === 'positive'
+  const healthColor = recap.accountHealth.tone === 'positive'
     ? palette.posInk
     : recap.accountHealth.tone === 'caution'
       ? negInk
-      : palette.accentInk;
-  const healthBg = recap.accountHealth.tone === 'positive'
-    ? palette.selection
-    : recap.accountHealth.tone === 'caution'
-      ? (isLight ? 'rgba(185,28,28,0.08)' : 'rgba(252,165,165,0.12)')
-      : palette.raised;
+      : palette.muted;
+  const heroChangeLabel = recap.debtBalanceDown > 0 ? 'Paid down' : recap.debtBalanceDown < 0 ? 'Balance up' : 'No change';
+  const handleOpenAccount = (accountId: string) => {
+    setTabUiPreferences?.(current => ({
+      ...current,
+      snapshotSelectedMonth: month,
+      transactionsSection: 'History',
+      transactionsDateFilter: { scope: 'month', value: month },
+      transactionsTypeFilters: [],
+      transactionsAccountGroups: [],
+      transactionsAccountIds: [accountId],
+      transactionsSearchQuery: '',
+      transactionsSearchOpen: false,
+    }));
+    onOpenAccountTransactions?.(accountId, month);
+  };
 
   return (
     <View style={{ gap: 12, paddingBottom: 24 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 50, paddingHorizontal: 6, borderRadius: 16, borderWidth: 1, borderColor: palette.cardBorder, backgroundColor: palette.surface }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 4, borderRadius: 16, borderWidth: 1, borderColor: palette.cardBorder, backgroundColor: palette.surface }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Previous month, ${formatMonth(getPreviousMonthString(month), { month: 'long', year: 'numeric' })}`}
-          accessibilityState={{ disabled: month <= firstTrackedMonth }}
-          disabled={month <= firstTrackedMonth}
-          onPress={() => setSelectedMonth(getPreviousMonthString(month))}
-          style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', opacity: month <= firstTrackedMonth ? 0.32 : 1 }}
+          accessibilityLabel={`Previous month, ${formatMonth(prevMonth, { month: 'long', year: 'numeric' })}`}
+          accessibilityState={{ disabled: !hasPrevMonth }}
+          disabled={!hasPrevMonth}
+          onPress={() => setSelectedMonth(prevMonth)}
+          style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', opacity: hasPrevMonth ? 1 : 0.28 }}
         >
-          <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: palette.raised, alignItems: 'center', justifyContent: 'center' }}>
-            <AppIcon name="chevronLeft" size={16} color={palette.text} />
-          </View>
+          <AppIcon name="chevronLeft" size={16} color={palette.text} />
         </Pressable>
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
-          <Text accessibilityRole="header" style={{ color: palette.text, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 }}>
-            {formatMonth(month, { month: 'long', year: 'numeric' })}
-          </Text>
-          {month === currentMonth ? (
-            <Text style={{ color: palette.accentInk, fontSize: 10.5, fontWeight: '700' }}>Month to date</Text>
-          ) : null}
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}>
+          {hasPrevMonth ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={formatMonth(prevMonth, { month: 'long', year: 'numeric' })}
+              onPress={() => setSelectedMonth(prevMonth)}
+              style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 13, fontWeight: '600' }}>
+                {formatMonth(prevMonth, { month: 'short' })}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          <View
+            accessible
+            accessibilityRole="header"
+            accessibilityLabel={formatMonth(month, { month: 'long', year: 'numeric' })}
+            style={{ flex: 1, minHeight: 34, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: palette.selection }}
+          >
+            <Text numberOfLines={1} style={{ color: palette.text, fontSize: 13.5, fontWeight: '800' }}>
+              {formatMonth(month, { month: 'short' })}
+            </Text>
+          </View>
+          {hasNextMonth ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={formatMonth(nextMonth, { month: 'long', year: 'numeric' })}
+              onPress={() => setSelectedMonth(nextMonth)}
+              style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 13, fontWeight: '600' }}>
+                {formatMonth(nextMonth, { month: 'short' })}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
         </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Next month, ${formatMonth(nextMonth, { month: 'long', year: 'numeric' })}`}
-          accessibilityState={{ disabled: month >= currentMonth }}
-          disabled={month >= currentMonth}
+          accessibilityState={{ disabled: !hasNextMonth }}
+          disabled={!hasNextMonth}
           onPress={() => setSelectedMonth(nextMonth)}
-          style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', opacity: month >= currentMonth ? 0.32 : 1 }}
+          style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', opacity: hasNextMonth ? 1 : 0.28 }}
         >
-          <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: palette.raised, alignItems: 'center', justifyContent: 'center' }}>
-            <AppIcon name="chevronRight" size={16} color={palette.text} />
-          </View>
+          <AppIcon name="chevronRight" size={16} color={palette.text} />
         </Pressable>
       </View>
 
@@ -148,61 +199,50 @@ export function MonthlyRecapView({
         <View onLayout={event => {
           const width = Math.round(event.nativeEvent.layout.width);
           if (width > 0 && width !== summaryWidth) setSummaryWidth(width);
-        }} style={{ gap: 14 }}>
-        {(recap.hasActivity || recap.totalDebtPaid > 0 || recap.hasUnknownLoanSplit) ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {(recap.hasActivity || recap.totalDebtPaid > 0) ? (
-              <View style={{ alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}>
-                <Text style={{ color: palette.text, fontSize: 11, fontWeight: '700' }}>{`Strategy used: ${recap.strategyLabel}`}</Text>
-              </View>
-            ) : null}
-            {recap.hasUnknownLoanSplit ? (
-              <View style={{ alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
-                <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '700' }}>Loan split missing</Text>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
+        }} style={{ gap: 12 }}>
         <View style={{ flexDirection: stackSummaryPairs ? 'column' : 'row', alignItems: 'stretch', gap: 12 }}>
-          <View style={{ flex: stackSummaryPairs ? undefined : 1, minWidth: 0, justifyContent: 'space-between', gap: 5 }}>
-            <Text style={[ui.small, { color: palette.muted }]}>Extra paid</Text>
-            <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: palette.posInk, fontSize: 25, fontWeight: '800', letterSpacing: -0.5 }}>{recap.extraPaid > 0 ? `+${positive(recap.extraPaid)}` : positive(0)}</Text>
-          </View>
-          <View style={{ flex: stackSummaryPairs ? undefined : 1, minWidth: 0, justifyContent: 'space-between', gap: 5 }}>
-            <Text style={[ui.small, { color: palette.muted }]}>{recap.debtBalanceDown < 0 ? 'Debt balance up' : recap.debtBalanceDown > 0 ? 'Debt balance down' : 'Balance change'}</Text>
-            <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: recap.debtBalanceDown < 0 ? negInk : recap.debtBalanceDown > 0 ? palette.posInk : palette.text, fontSize: 25, fontWeight: '800', letterSpacing: -0.5 }}>
+          <View style={{ flex: stackSummaryPairs ? undefined : 1, minWidth: 0, justifyContent: 'space-between', gap: 4 }}>
+            <Text style={[ui.small, { color: palette.muted }]}>{heroChangeLabel}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: recap.debtBalanceDown < 0 ? negInk : recap.debtBalanceDown > 0 ? palette.posInk : palette.text, fontSize: 27, fontWeight: '800', letterSpacing: -0.6 }}>
               {recap.debtBalanceDown > 0 ? `↓ ${money(recap.debtBalanceDown)}` : recap.debtBalanceDown < 0 ? `↑ ${money(recap.debtBalanceDown)}` : positive(0)}
             </Text>
           </View>
+          <View style={{ flex: stackSummaryPairs ? undefined : 1, minWidth: 0, justifyContent: 'space-between', gap: 4 }}>
+            <Text style={[ui.small, { color: palette.muted }]}>Extra paid</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: palette.posInk, fontSize: 27, fontWeight: '800', letterSpacing: -0.6 }}>{recap.extraPaid > 0 ? `+${positive(recap.extraPaid)}` : positive(0)}</Text>
+          </View>
         </View>
 
+        <Text style={{ color: healthColor, fontSize: 13, fontWeight: '700', lineHeight: 18 }}>
+          {recap.accountHealth.headline}
+        </Text>
+
         {recap.extraPaidSharePercent !== null && recap.takeHomeIncome !== null ? (
-          <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}>
+          <Text style={{ color: palette.muted, fontSize: 12, fontWeight: '600' }}>
             {`${recap.extraPaidSharePercent}% of ${positive(recap.takeHomeIncome)} recorded take-home`}
           </Text>
         ) : null}
 
         <View style={{ flexDirection: stackSummaryPairs ? 'column' : 'row', alignItems: 'stretch', gap: 8 }}>
           <ActualMetric label="Total payments" value={positive(recap.totalDebtPaid)} stacked={stackSummaryPairs} />
-          <ActualMetric label="Minimums covered" value={positive(recap.minimumsCovered)} stacked={stackSummaryPairs} />
+          {recap.cardCount > 0 ? (
+            <ActualMetric label="Card minimums covered" value={positive(recap.minimumsCovered)} stacked={stackSummaryPairs} />
+          ) : (
+            <ActualMetric label="New charges" value={positive(recap.newCharges)} stacked={stackSummaryPairs} />
+          )}
         </View>
         <View style={{ flexDirection: stackSummaryPairs ? 'column' : 'row', alignItems: 'stretch', gap: 8 }}>
-          <ActualMetric label="New charges" value={positive(recap.newCharges)} stacked={stackSummaryPairs} />
+          {recap.cardCount > 0 ? <ActualMetric label="New charges" value={positive(recap.newCharges)} stacked={stackSummaryPairs} /> : null}
           <ActualMetric label="Interest & fees" value={positive(recap.interestAndFees)} stacked={stackSummaryPairs} />
+          {recap.cardCount === 0 && recap.balanceAdjustments > 0 ? (
+            <ActualMetric label="Adjustments" value={`+${positive(recap.balanceAdjustments)}`} stacked={stackSummaryPairs} />
+          ) : null}
         </View>
-        {(recap.escrowPaid > 0 || recap.balanceAdjustments > 0) ? (
+        {recap.cardCount > 0 && recap.balanceAdjustments > 0 ? (
           <View style={{ flexDirection: stackSummaryPairs ? 'column' : 'row', alignItems: 'stretch', gap: 8 }}>
-            {recap.escrowPaid > 0 ? <ActualMetric label="Mortgage escrow" value={positive(recap.escrowPaid)} stacked={stackSummaryPairs} /> : null}
-            {recap.balanceAdjustments > 0 ? <ActualMetric label="Adjustments" value={`+${positive(recap.balanceAdjustments)}`} stacked={stackSummaryPairs} /> : null}
+            <ActualMetric label="Adjustments" value={`+${positive(recap.balanceAdjustments)}`} stacked={stackSummaryPairs} />
           </View>
         ) : null}
-
-        <View style={{ borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11, backgroundColor: healthBg, gap: 4 }}>
-          <Text style={{ color: palette.muted, fontSize: 10.5, fontWeight: '800', letterSpacing: 0.3 }}>ACCOUNT HEALTH</Text>
-          <Text style={{ color: healthAccent, fontSize: 14, fontWeight: '800' }}>{recap.accountHealth.headline}</Text>
-          <Text style={{ color: palette.text, fontSize: 12, lineHeight: 17 }}>{recap.accountHealth.detail}</Text>
-        </View>
         </View>
       </Card>
 
@@ -257,37 +297,31 @@ export function MonthlyRecapView({
                 <Text style={{ color: palette.muted, fontSize: 10, fontWeight: '700', textAlign: 'right' }}>Balance change</Text>
               </View>
               {recap.accountBreakdowns.map((account, index) => {
-                const isLoan = account.category === 'Mortgage' || account.category === 'Auto loan';
-                const detailParts: string[] = [];
-                if (account.paid <= 0) {
-                  detailParts.push('No payment');
-                } else if (isLoan && account.hasUnknownSplit) {
-                  detailParts.push(`Paid ${positive(account.paid)} · Principal unknown`);
-                } else if (isLoan) {
-                  detailParts.push(`Principal ${positive(account.principalPaid)}`);
-                  if (account.interestPaid > 0) detailParts.push(`Interest ${positive(account.interestPaid)}`);
-                  if (account.escrowPaid > 0) detailParts.push(`Escrow ${positive(account.escrowPaid)}`);
-                } else if (account.extraPaid > 0) {
-                  detailParts.push(`Paid ${positive(account.paid)} · ${positive(account.extraPaid)} extra`);
-                } else {
-                  detailParts.push(`Paid ${positive(account.paid)}`);
-                }
+                const subline = account.paid <= 0
+                  ? 'No payment'
+                  : account.category === 'Credit card' && account.extraPaid > 0
+                    ? `Paid ${positive(account.paid)} · ${positive(account.extraPaid)} extra`
+                    : `Paid ${positive(account.paid)}`;
                 return (
-                  <View key={account.accountId} style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth, borderColor: palette.border, paddingVertical: 8 }}>
+                  <Pressable
+                    key={account.accountId}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${account.name} transactions for ${formatMonth(month, { month: 'long', year: 'numeric' })}`}
+                    onPress={() => handleOpenAccount(account.accountId)}
+                    style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth, borderColor: palette.border, paddingVertical: 8 }}
+                  >
                     <AccountMark name={account.name} category={account.category} size={34} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                       <Text numberOfLines={2} style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>{account.name}</Text>
-                      <Text style={{ color: palette.muted, fontSize: 11 }}>{detailParts.join(' · ')}</Text>
+                      <Text style={{ color: palette.muted, fontSize: 11 }}>{subline}</Text>
                     </View>
-                    <View style={{ flexShrink: 0, alignItems: 'flex-end' }}>
+                    <View style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <Text style={{ color: account.netReduction > 0 ? palette.posInk : account.netReduction < 0 ? negInk : palette.muted, fontSize: 13, fontWeight: '800' }}>
                         {account.netReduction > 0 ? `↓ ${money(account.netReduction)}` : account.netReduction < 0 ? `↑ ${money(account.netReduction)}` : positive(0)}
                       </Text>
-                      {isLoan && account.hasUnknownSplit && account.netReduction === 0 ? (
-                        <Text style={{ color: palette.muted, fontSize: 10, fontWeight: '600' }}>Split needed</Text>
-                      ) : null}
+                      <AppIcon name="chevronRight" size={14} color={palette.muted} />
                     </View>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>

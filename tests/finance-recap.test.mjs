@@ -179,8 +179,11 @@ test('mortgage and auto loan balance changes use principal only, separate intere
   // Mortgage: 600 principal - 50 upward adjustment = 550; Auto: 400 + 125 = 525; Total = 1075
   assert.equal(recap.debtBalanceDown, 1075);
   assert.equal(recap.hasUnknownLoanSplit, false);
+  // Credit-card minimums covered excludes mortgage/auto installments; zero cards here.
+  assert.equal(recap.cardCount, 0);
+  assert.equal(recap.minimumsCovered, 0);
   assert.equal(recap.accountHealth.tone, 'positive');
-  assert.match(recap.accountHealth.headline, /Debt down \$1,075\.00/);
+  assert.equal(recap.accountHealth.headline, 'You paid down $1,075.00. Keep it going!');
   const mortRow = recap.accountBreakdowns.find(r => r.accountId === 'mort');
   assert.equal(mortRow.netReduction, 550);
   assert.equal(mortRow.principalPaid, 600);
@@ -207,7 +210,7 @@ test('unknown loan split is not treated as confirmed principal and yields honest
   assert.equal(recap.debtBalanceDown, 0);
   assert.equal(recap.hasUnknownLoanSplit, true);
   assert.equal(recap.accountHealth.tone, 'neutral');
-  assert.equal(recap.accountHealth.headline, 'Loan payment split needed');
+  assert.equal(recap.accountHealth.headline, 'Balances held steady — even a small extra payment starts the drop.');
 
   const emptyRecap = summarizeMonthlyDebtRecap({
     month: '2026-11',
@@ -216,14 +219,18 @@ test('unknown loan split is not treated as confirmed principal and yields honest
     currencyCode: 'USD',
     transactions: [],
   });
-  assert.equal(emptyRecap.accountHealth.headline, 'Not enough activity yet');
+  assert.equal(emptyRecap.accountHealth.headline, 'Record a payment this month to see your progress.');
 });
 
-test('MonthlyRecapView reuses AccountMark, shows Account Health, and preserves SwipeProtectedHorizontalArea', () => {
+test('MonthlyRecapView uses Paid down wording, slim 3-month picker, AccountMark logos, filtered drilldown, and omits loan-split/escrow clutter', () => {
   const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
-  assert.match(src, /ACCOUNT HEALTH/);
+  assert.match(src, /Paid down/);
+  assert.match(src, /Card minimums covered/);
+  assert.match(src, /transactionsAccountIds: \[accountId\]/);
+  assert.match(src, /snapshotSelectedMonth: month/);
   assert.match(src, /<SwipeProtectedHorizontalArea>/);
   assert.match(src, /<AppIcon name="chevronLeft"/);
   assert.match(src, /<AppIcon name="chevronRight"/);
+  assert.doesNotMatch(src, /Loan split missing|Mortgage escrow|Principal unknown|Split needed/);
 });

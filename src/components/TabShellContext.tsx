@@ -14,6 +14,7 @@ export type TabUiPreferences = {
   transactionsSection: 'History' | 'Upcoming' | 'Scheduled';
   budgetSection: 'Budget' | 'Expense' | 'Forecast';
   progressSection: 'Snapshot' | 'Utilization' | 'Milestones';
+  snapshotSelectedMonth: string | null;
   transactionsDateFilter: TransactionsDateFilter;
   transactionsTypeFilters: HistoryTransactionTypeFilter[];
   transactionsAccountGroups: string[];
@@ -32,6 +33,7 @@ export const DEFAULT_TAB_UI_PREFERENCES: TabUiPreferences = {
   transactionsSection: 'History',
   budgetSection: 'Budget',
   progressSection: 'Snapshot',
+  snapshotSelectedMonth: null,
   transactionsDateFilter: { scope: 'month', value: '' },
   transactionsTypeFilters: [],
   transactionsAccountGroups: [],
@@ -87,7 +89,7 @@ export type BudgetUiPreferences = Pick<TabUiPreferences, 'budgetSection'>;
 export const BudgetUiContext = createContext<BudgetUiPreferences | null>(null);
 export const useBudgetUiPreferences = () => useContext(BudgetUiContext);
 
-export type ProgressUiPreferences = Pick<TabUiPreferences, 'progressSection'>;
+export type ProgressUiPreferences = Pick<TabUiPreferences, 'progressSection' | 'snapshotSelectedMonth'>;
 export const ProgressUiContext = createContext<ProgressUiPreferences | null>(null);
 export const useProgressUiPreferences = () => useContext(ProgressUiContext);
 

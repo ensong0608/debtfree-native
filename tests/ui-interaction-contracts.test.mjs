@@ -467,10 +467,10 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.doesNotMatch(txSrc, /segments=\{\['History', 'Scheduled', 'Forecast'\]\}/);
   assert.match(txSrc, /Payee & note \(Optional\)/);
   assert.match(recapSrc, /Extra paid/);
-  assert.match(recapSrc, /Debt balance down/);
-  assert.match(recapSrc, /Month to date/);
+  assert.match(recapSrc, /Paid down/);
+  assert.match(recapSrc, /Card minimums covered/);
   assert.match(recapSrc, /Balance change/);
-  assert.match(recapSrc, /Strategy used:/);
+  assert.doesNotMatch(recapSrc, /Loan split missing|Mortgage escrow/);
   assert.doesNotMatch(debtSrc, /MonthlyRecapView/);
   assert.doesNotMatch(debtSrc, /Compare 0% transfer \/ consolidation/);
   assert.match(budgetSrc, /paidEarlyExpanded/);

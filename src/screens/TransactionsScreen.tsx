@@ -36,6 +36,7 @@ import { makeMoney, moneyFromMajor, moneyToMajor, parseMoney, addMoney, type Mon
 import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { resolveRecurringBillDate, type RecurringBill } from '../finance/recurring-bills';
 import { autoTagTransactionForBills, findUnassignedPaymentsForObligation, getScheduledObligationRows, getTransactionCycleDate, resolveEffectiveDebtSchedule, shiftMonthString, sortScheduledObligationRows, type ScheduledObligationRow } from '../finance/payment-matching';
+import { getTransactionVisibleInterestAndFeesMinor } from '../finance/recap';
 import { getObligationCycle, type ObligationSchedules } from '../finance/obligation-schedule';
 import { AnnualFeeSchedule, getAnnualFeeRows } from '../components/AnnualFeeSchedule';
 import { clampDate, firstEligibleSplitTerm, getPlannedDebtInstallments, resolveDebtSplitPlanState, type DebtPaymentSplitPlansByDebtId, type BillPaymentSplitPlansByBillId, type PlannedDebtInstallment } from '../finance/debt-payment-split';
@@ -1380,12 +1381,11 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       const tx = filtered[i];
       if (tx.category === 'payment') {
         payments += tx.amount.minorUnits;
-      } else if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee') {
-        interestFees += tx.amount.minorUnits;
       }
+      interestFees += getTransactionVisibleInterestAndFeesMinor(tx, currencyCode);
     }
     return { totalPaymentsMinor: payments, totalInterestFeesMinor: interestFees };
-  }, [filtered]);
+  }, [filtered, currencyCode]);
   const assetsTiles = useMemo(
     () => summarizeAssetsHistoryTiles(filtered, currencyCode),
     [filtered, currencyCode],
