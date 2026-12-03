@@ -152,6 +152,12 @@ export type NotificationPreferences = {
   osPermissionStatus: 'undetermined' | 'granted' | 'denied' | 'unavailable';
 };
 
+export type LoanPaymentBreakdownDefault = Readonly<{
+  principal: number;
+  interest: number;
+  escrow?: number | null;
+}>;
+
 export type UserOnboardingData = {
   version: 1;
   userId: string;
@@ -213,6 +219,8 @@ export type UserOnboardingData = {
   billPaymentSplitPlansByBillId?: BillPaymentSplitPlansByBillId;
   /** User-entered monthly escrow component for mortgage payments; missing means unknown. */
   mortgageEscrowByDebtId?: Record<string, number>;
+  /** User-entered default principal/interest(/escrow) payment breakdown for auto loans and mortgages; applies only to future defaults, never rewrites history. */
+  loanPaymentBreakdownByDebtId?: Record<string, LoanPaymentBreakdownDefault>;
   /** Independently entered monthly extra payment for each mortgage projection. */
   mortgageExtraPaymentByDebtId?: Record<string, number>;
   /** User-confirmed loan-to-recurring-bill relationships and review choices. */
@@ -222,6 +230,58 @@ export type UserOnboardingData = {
   /** Server-maintained debt identities archived after a confirmed payment reaches zero. */
   archivedPaidOffDebtIds?: string[];
 };
+
+export function validateLoanPaymentBreakdownDraft(params: {
+  category: DebtCategory;
+  minimumPayment: number;
+  principalInput: string;
+  interestInput: string;
+  escrowInput?: string;
+  currencyCode: string;
+}): { valid: true; breakdown: LoanPaymentBreakdownDefault | null; escrow: number | null } | { valid: false; error: string } {
+  const { category, minimumPayment, principalInput, interestInput, escrowInput = '', currencyCode } = params;
+  const isMortgage = category === 'Mortgage';
+  const isInstallmentLoan = isMortgage || category === 'Auto loan';
+  if (!isInstallmentLoan) {
+    return { valid: true, breakdown: null, escrow: null };
+  }
+  const escrowTrimmed = isMortgage ? escrowInput.trim() : '';
+  const escrowVal = escrowTrimmed ? parseMoneyInput(escrowTrimmed, currencyCode) : null;
+  if (escrowTrimmed && (escrowVal === null || escrowVal < 0 || moneyFromMajor(escrowVal, currencyCode).minorUnits > moneyFromMajor(minimumPayment, currencyCode).minorUnits)) {
+    return { valid: false, error: 'Mortgage escrow must be a valid amount between zero and the monthly payment.' };
+  }
+  const principalTrimmed = principalInput.trim();
+  const interestTrimmed = interestInput.trim();
+  if (!principalTrimmed && !interestTrimmed) {
+    return { valid: true, breakdown: null, escrow: escrowVal };
+  }
+  const principalVal = principalTrimmed ? parseMoneyInput(principalTrimmed, currencyCode) : null;
+  const interestVal = interestTrimmed ? parseMoneyInput(interestTrimmed, currencyCode) : null;
+  if (principalVal === null || principalVal < 0 || interestVal === null || interestVal < 0) {
+    return { valid: false, error: 'Enter valid non-negative amounts for both principal and interest, or clear both.' };
+  }
+  const minMinor = moneyFromMajor(minimumPayment, currencyCode).minorUnits;
+  const principalMinor = moneyFromMajor(principalVal, currencyCode).minorUnits;
+  const interestMinor = moneyFromMajor(interestVal, currencyCode).minorUnits;
+  const escrowMinor = isMortgage && escrowVal != null ? moneyFromMajor(escrowVal, currencyCode).minorUnits : 0;
+  const totalMinor = principalMinor + interestMinor + escrowMinor;
+  if (minMinor <= 0 || totalMinor !== minMinor) {
+    const partsLabel = isMortgage ? 'Principal + interest + escrow' : 'Principal + interest';
+    return {
+      valid: false,
+      error: `${partsLabel} must equal the monthly payment (${formatEditableMoney(minimumPayment, currencyCode)}).`,
+    };
+  }
+  return {
+    valid: true,
+    breakdown: {
+      principal: principalVal,
+      interest: interestVal,
+      ...(isMortgage && escrowVal != null ? { escrow: escrowVal } : {}),
+    },
+    escrow: escrowVal,
+  };
+}
 
 /** Keep optional payday values safe at storage and JSON boundaries. */
 export function sanitizePaydayDate(value: unknown): DateOnly | null | undefined {

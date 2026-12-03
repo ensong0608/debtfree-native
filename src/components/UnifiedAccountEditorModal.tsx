@@ -21,6 +21,8 @@ import {
   acceptAprEdit,
   acceptMoneyEdit,
   estimateMinimumPayment,
+  suggestLoanPaymentSplit,
+  validateLoanPaymentBreakdownDraft,
   formatCurrency,
   formatEditableMoney,
   parseMoneyInput,
@@ -111,6 +113,15 @@ function validateDebtDraft(draft: DebtDetailsDraft, currencyCode: string): strin
   if (draft.category === 'Mortgage' && draft.mortgageEscrow.trim() && (escrowNum === null || escrowNum < 0 || escrowNum > minNum)) {
     return 'Mortgage escrow must be a valid amount between zero and the monthly payment.';
   }
+  const breakdownCheck = validateLoanPaymentBreakdownDraft({
+    category: draft.category,
+    minimumPayment: minNum,
+    principalInput: draft.defaultPrincipal ?? '',
+    interestInput: draft.defaultInterest ?? '',
+    escrowInput: draft.mortgageEscrow,
+    currencyCode,
+  });
+  if (!breakdownCheck.valid) return breakdownCheck.error;
 
   const dueDayNum = draft.dueDay.trim() ? Number(draft.dueDay.trim()) : null;
   if (dueDayNum !== null && (!Number.isInteger(dueDayNum) || dueDayNum < 1 || dueDayNum > 31)) {
@@ -194,6 +205,8 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
   const [minimumPayment, setMinimumPayment] = useState('');
   const [minimumMode, setMinimumMode] = useState<'auto' | 'manual'>('auto');
   const [mortgageEscrow, setMortgageEscrow] = useState('');
+  const [defaultPrincipal, setDefaultPrincipal] = useState('');
+  const [defaultInterest, setDefaultInterest] = useState('');
   const [dueDay, setDueDay] = useState('');
   const [creditLimit, setCreditLimit] = useState('');
   const [annualFeeAmount, setAnnualFeeAmount] = useState('');
@@ -224,6 +237,8 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
       setMinimumPayment('');
       setMinimumMode('auto');
       setMortgageEscrow('');
+      setDefaultPrincipal('');
+      setDefaultInterest('');
       setDueDay('');
       setCreditLimit('');
       setAnnualFeeAmount('');
@@ -361,6 +376,8 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
       minimumPayment,
       minimumMode,
       mortgageEscrow,
+      defaultPrincipal,
+      defaultInterest,
       dueDay,
       creditLimit,
       annualFeeAmount,
@@ -698,6 +715,79 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               ) : null}
             </View>
 
+            {(accountType === 'Mortgage' || accountType === 'Auto loan') ? (
+              <View style={{ gap: 8 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Advanced payment breakdown"
+                  accessibilityState={{ expanded: showMoreDetails }}
+                  onPress={() => setShowMoreDetails(prev => !prev)}
+                  style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 }}
+                >
+                  <Text style={{ color: palette.brand, fontSize: 14, fontWeight: '600' }}>Advanced · Payment breakdown (Optional)</Text>
+                  <AppIcon name={showMoreDetails ? 'chevronDown' : 'chevronRight'} size={15} color={palette.brand} />
+                </Pressable>
+
+                {showMoreDetails ? (() => {
+                  const effMin = minimumMode === 'auto' ? autoEstimatedMin : (parseMoneyInput(minimumPayment, currencyCode) ?? 0);
+                  const effEscrow = accountType === 'Mortgage' && mortgageEscrow.trim() ? (parseMoneyInput(mortgageEscrow, currencyCode) ?? 0) : 0;
+                  const estSplit = parsedBalance !== null && parsedBalance > 0 && effMin > 0 && parsedApr !== null && parsedApr >= 0
+                    ? suggestLoanPaymentSplit({ balance: parsedBalance, aprPercent: parsedApr, paymentAmount: effMin, escrowAmount: effEscrow, currencyCode })
+                    : null;
+                  return (
+                    <View style={groupedCardStyle}>
+                      <View style={[rowStyle, rowBorderStyle]}>
+                        <Text style={[ui.small, { color: palette.muted, flex: 1 }]}>Default for future payments</Text>
+                        {estSplit ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Use estimated principal and interest"
+                            onPress={() => {
+                              setDefaultPrincipal(formatEditableMoney(estSplit.principal, currencyCode));
+                              setDefaultInterest(formatEditableMoney(estSplit.interest, currencyCode));
+                            }}
+                            style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
+                          >
+                            <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '700' }}>Use estimate</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                      <View style={[rowStyle, rowBorderStyle]}>
+                        <Text style={[ui.text, { color: palette.muted }]}>Principal</Text>
+                        <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
+                          <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
+                          <TextInput
+                            accessibilityLabel="Default principal"
+                            style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
+                            keyboardType="decimal-pad"
+                            value={defaultPrincipal}
+                            onChangeText={text => setDefaultPrincipal(prev => acceptMoneyEdit(prev, text, currencyCode))}
+                            placeholder={estSplit ? formatEditableMoney(estSplit.principal, currencyCode) : 'Optional'}
+                            placeholderTextColor={palette.muted}
+                          />
+                        </View>
+                      </View>
+                      <View style={rowStyle}>
+                        <Text style={[ui.text, { color: palette.muted }]}>Interest</Text>
+                        <View style={[ui.row, { flex: 1, justifyContent: 'flex-start', gap: 4 }]}>
+                          <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
+                          <TextInput
+                            accessibilityLabel="Default interest"
+                            style={[inlineInputStyle, { flex: 1, minWidth: 90, textAlign: 'left' }]}
+                            keyboardType="decimal-pad"
+                            value={defaultInterest}
+                            onChangeText={text => setDefaultInterest(prev => acceptMoneyEdit(prev, text, currencyCode))}
+                            placeholder={estSplit ? formatEditableMoney(estSplit.interest, currencyCode) : 'Optional'}
+                            placeholderTextColor={palette.muted}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })() : null}
+              </View>
+            ) : null}
+
             {isCreditCard ? (
               <View style={{ gap: 8 }}>
                 <Pressable
@@ -809,6 +899,8 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                                 }
                                 if (option.value !== 'Mortgage') {
                                   setMortgageEscrow('');
+      setDefaultPrincipal('');
+      setDefaultInterest('');
                                 }
                                 setShowTypePicker(false);
                               }}

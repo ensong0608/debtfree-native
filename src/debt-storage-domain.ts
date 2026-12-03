@@ -98,6 +98,19 @@ export function validateStoredAmounts(data: UserOnboardingData): void {
     }
   }
   for (const escrow of Object.values(data.mortgageEscrowByDebtId ?? {})) canonicalDebtAmount(escrow, currency);
+  if (data.loanPaymentBreakdownByDebtId !== undefined) {
+    if (!data.loanPaymentBreakdownByDebtId || typeof data.loanPaymentBreakdownByDebtId !== 'object' || Array.isArray(data.loanPaymentBreakdownByDebtId)) {
+      throw new TypeError('Invalid loan payment breakdown map');
+    }
+    for (const [id, entry] of Object.entries(data.loanPaymentBreakdownByDebtId)) {
+      if (!id.trim() || id !== id.trim() || !entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError('Invalid loan payment breakdown entry');
+      }
+      canonicalDebtAmount(entry.principal, currency);
+      canonicalDebtAmount(entry.interest, currency);
+      if (entry.escrow != null) canonicalDebtAmount(entry.escrow, currency);
+    }
+  }
   for (const extra of Object.values(data.mortgageExtraPaymentByDebtId ?? {})) canonicalDebtAmount(extra, currency);
   for (const [billId, label] of Object.entries(data.recurringBillCategoryLabelByBillId ?? {})) {
     if (!billId.trim() || typeof label !== 'string' || !label.trim() || label.trim() !== label || label.length > 40) {
