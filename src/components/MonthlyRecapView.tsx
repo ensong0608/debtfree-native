@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { StyleSheet } from 'react-native';
-import { Card, ui } from './FinancialScreen';
+import { Card, SwipeProtectedHorizontalArea, ui } from './FinancialScreen';
 import { AppIcon } from './AppIcon';
 import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
 import { formatCurrency } from '../onboarding-domain';
@@ -171,17 +171,21 @@ export function MonthlyRecapView({
           if (width > 0 && width !== chartWidth) setChartWidth(width);
         }}>
           {chartLayout.shouldScroll ? (
-            <ScrollView
-              ref={chartRef}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              onContentSizeChange={() => {
-                if (chartWidth > 0) chartRef.current?.scrollTo({ x: chartLayout.scrollOffsetX, animated: false });
-              }}
-              contentContainerStyle={{ gap: TREND_BAR_GAP, alignItems: 'stretch' }}
-            >
-              {trend.map(point => <TrendBar key={point.month} point={point} selected={point.month === month} maxExtraPaid={maxExtraPaid} isLight={isLight} palette={palette} positive={positive} onPress={() => setSelectedMonth(point.month)} />)}
-            </ScrollView>
+            <SwipeProtectedHorizontalArea>
+              <ScrollView
+                ref={chartRef}
+                horizontal
+                nestedScrollEnabled
+                directionalLockEnabled
+                showsHorizontalScrollIndicator={false}
+                onContentSizeChange={() => {
+                  if (chartWidth > 0) chartRef.current?.scrollTo({ x: chartLayout.scrollOffsetX, animated: false });
+                }}
+                contentContainerStyle={{ gap: TREND_BAR_GAP, alignItems: 'stretch' }}
+              >
+                {trend.map(point => <TrendBar key={point.month} point={point} selected={point.month === month} maxExtraPaid={maxExtraPaid} isLight={isLight} palette={palette} positive={positive} onPress={() => setSelectedMonth(point.month)} />)}
+              </ScrollView>
+            </SwipeProtectedHorizontalArea>
           ) : (
             <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: TREND_BAR_GAP }}>
               {trend.map(point => <TrendBar key={point.month} point={point} selected={point.month === month} maxExtraPaid={maxExtraPaid} isLight={isLight} palette={palette} positive={positive} onPress={() => setSelectedMonth(point.month)} flex />)}

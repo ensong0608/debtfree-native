@@ -482,10 +482,14 @@ test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast
   const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   const calSrc = readFileSync(new URL('../src/components/ObligationCalendar.tsx', import.meta.url), 'utf8');
 
-  // 1. Width-aware horizontal scrolling & selected-month sync
+  // 1. Width-aware horizontal scrolling, swipe ownership & selected-month sync
   assert.match(recapSrc, /resolveRecapTrendChartLayout/);
   assert.match(recapSrc, /requiredFitWidth > availableWidth/);
   assert.match(recapSrc, /scrollTo\(\{ x: chartLayout\.scrollOffsetX/);
+  assert.match(
+    recapSrc,
+    /\{chartLayout\.shouldScroll \? \(\r?\n\s+<SwipeProtectedHorizontalArea>\r?\n\s+<ScrollView[\s\S]*?horizontal[\s\S]*?nestedScrollEnabled[\s\S]*?directionalLockEnabled[\s\S]*?<\/ScrollView>\r?\n\s+<\/SwipeProtectedHorizontalArea>\r?\n\s+\) : \(/,
+  );
   // 2. Paired summary baseline alignment, wrapping metric labels, narrow stack fallback
   assert.match(recapSrc, /stackSummaryPairs/);
   assert.match(recapSrc, /justifyContent: 'space-between'/);
