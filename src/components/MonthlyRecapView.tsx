@@ -153,7 +153,7 @@ export function MonthlyRecapView({
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {(recap.hasActivity || recap.totalDebtPaid > 0) ? (
               <View style={{ alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}>
-                <Text style={{ color: palette.text, fontSize: 11, fontWeight: '700' }}>{`Strategy: ${recap.strategyLabel}`}</Text>
+                <Text style={{ color: palette.text, fontSize: 11, fontWeight: '700' }}>{`Strategy used: ${recap.strategyLabel}`}</Text>
               </View>
             ) : null}
             {recap.hasUnknownLoanSplit ? (

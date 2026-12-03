@@ -494,9 +494,10 @@ test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast
   assert.match(recapSrc, /stackSummaryPairs/);
   assert.match(recapSrc, /justifyContent: 'space-between'/);
   assert.doesNotMatch(recapSrc, /<Text numberOfLines=\{1\} style=\{\{ color: palette\.muted, fontSize: 11/);
-  // 3. 48 dp Snapshot month selector targets without enlarging visible chevrons
+  // 3. 48 dp Snapshot month selector targets with accessible AppIcon chevrons
   assert.match(recapSrc, /minWidth: 48, minHeight: 48/);
-  assert.match(recapSrc, /fontSize: 18, fontWeight: '700'/);
+  assert.match(recapSrc, /<AppIcon name="chevronLeft" size=\{16\}/);
+  assert.match(recapSrc, /<AppIcon name="chevronRight" size=\{16\}/);
   // 4. Home Strategy link contrast backing on white-ink Fresh hero gradients
   assert.match(homeSrc, /palette\.homeInk\.toUpperCase\(\) === '#FFFFFF'/);
   assert.match(homeSrc, /rgba\(9, 13, 20, 0\.44\)/);
