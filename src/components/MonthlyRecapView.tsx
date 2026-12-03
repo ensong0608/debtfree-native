@@ -123,7 +123,7 @@ export function MonthlyRecapView({
       transactionsDateFilter: { scope: 'month', value: month },
       transactionsTypeFilters: [],
       transactionsAccountGroups: [],
-      transactionsAccountIds: [accountId],
+      transactionsAccountIds: [`debt:${accountId}`],
       transactionsSearchQuery: '',
       transactionsSearchOpen: false,
     }));

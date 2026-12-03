@@ -227,7 +227,7 @@ test('MonthlyRecapView uses Paid down wording, slim 3-month picker, AccountMark 
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
   assert.match(src, /Paid down/);
   assert.match(src, /Card minimums covered/);
-  assert.match(src, /transactionsAccountIds: \[accountId\]/);
+  assert.match(src, /transactionsAccountIds: \[`debt:\$\{accountId\}`\]/);
   assert.match(src, /snapshotSelectedMonth: month/);
   assert.match(src, /<SwipeProtectedHorizontalArea>/);
   assert.match(src, /<AppIcon name="chevronLeft"/);
