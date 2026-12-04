@@ -14,6 +14,7 @@ import {
   validateLedgerTransaction,
 } from '../src/finance/ledger.ts';
 import {
+  calculateCategoryBreakdown,
   calculateMonthlyCategoryRollovers,
   calculateSafeExtraToday,
   calculateSafeToSpendSummary,
@@ -362,4 +363,73 @@ test('Storage encoding and NativeBackup preserve cashAccounts, savingsGoals, rol
   const plan = createRestorePlan(parsed.backup, emptyCurrent, owner);
   assert.ok(plan.operations.some(op => op.domain === 'cashAccounts' && op.action === 'create'));
   assert.ok(plan.operations.some(op => op.domain === 'savingsGoals' && op.action === 'create'));
+});
+
+test('Separate spending limits round-trip with explicit categories and preserve legacy actuals', () => {
+  const owner = { userId: 'user-1', householdId: 'hh-1', membershipVersion: '1', role: 'owner' };
+  const recurringBills = [
+    { ...billItem({ id: 'groceries-bill', category: 'other_bill', amount: makeMoney('USD', 11000) }), autoPost: false },
+    { ...billItem({ id: 'shopping-bill', category: 'other_bill', amount: makeMoney('USD', 6000) }), autoPost: false },
+  ];
+  const transactions = [
+    { ...txItem({ id: 'grocery-expense', category: 'debit_bill', amount: makeMoney('USD', 11000) }), memo: '[bill:groceries-bill]' },
+    { ...txItem({ id: 'shopping-expense', category: 'debit_bill', amount: makeMoney('USD', 6000) }), memo: '[bill:shopping-bill]' },
+    txItem({ id: 'legacy-cash', payee: 'Groceries', amount: makeMoney('USD', 2500) }),
+    txItem({ id: 'legacy-credit', payee: 'Shopping', accountId: 'card-1', category: 'purchase', amount: makeMoney('USD', 5000) }),
+  ];
+  const data = {
+    ...sampleOnboardingData([{
+      id: 'card-1', name: 'Card', category: 'Credit card', balance: 50, apr: 18, minimumPayment: 25,
+      dueDay: 15, createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
+    }]),
+    variableCategoryCaps: { purchases: 350, 'custom:groceries': 500, 'custom:shopping': 200 },
+    variableCategoryRollovers: {
+      purchases: true,
+      'custom:groceries': { enabled: true, startMonth: '2026-10' },
+      'custom:shopping': { enabled: true, startMonth: '2026-10' },
+    },
+    recurringBillCategoryLabelByBillId: { 'groceries-bill': 'Groceries', 'shopping-bill': 'Shopping' },
+  };
+  const backup = createNativeBackup({
+    userId: 'user-1', householdId: 'hh-1', currency: 'USD', exportedAt: '2026-10-15T12:00:00.000Z',
+    onboardingData: data, transactions, recurringBills, reconciliationAnchors: [],
+  }, owner);
+  const restored = parseNativeBackup(JSON.stringify(backup), owner).backup;
+  assert.deepEqual(restored.onboardingData.variableCategoryCaps, data.variableCategoryCaps);
+  assert.deepEqual(restored.onboardingData.variableCategoryRollovers, data.variableCategoryRollovers);
+  assert.deepEqual(restored.transactions, backup.transactions);
+
+  const customCategoryLabelsByBillId = restored.onboardingData.recurringBillCategoryLabelByBillId;
+  const expenseInputs = { currencyCode: 'USD', recurringBills: restored.recurringBills, customCategoryLabelsByBillId };
+  const expenses = summarizeMonthlyExpenses({
+    ...expenseInputs, month: '2026-10', transactions: [...restored.transactions, restored.transactions[0]],
+  });
+  const actuals = Object.fromEntries(expenses.categories.map(item => [item.categoryKey, item.amount]));
+  assert.deepEqual(actuals, { 'custom:groceries': 110, 'custom:shopping': 60, other_spending: 25, charges: 50 });
+  assert.equal(expenses.cashOutflow, 195);
+  assert.equal(expenses.unpaidCharges, 50);
+  const standaloneRow = encodeTransactionRow(transactions[2], owner.userId, owner.householdId);
+  for (const category of ['groceries', 'shopping']) {
+    assert.throws(() => decodeTransactionRow({ ...standaloneRow, category }, 'USD'), /Invalid transaction category/);
+  }
+
+  const categoryCommitments = calculateCategoryBreakdown({
+    ...expenseInputs, monthlyIncome: 1500, monthlyDebtPlanPayment: 0,
+  });
+  const plan = calculateSafeToSpendSummary({
+    currencyCode: 'USD', monthlyIncome: 1500, billsAndDebtCommitments: 170,
+    categoryCommitmentsByKey: Object.fromEntries(categoryCommitments.map(item => [item.categoryKey, item.amount])),
+    variableCategoryCaps: restored.onboardingData.variableCategoryCaps, actualSpendingByKey: actuals,
+  });
+  assert.equal(plan.incrementalCaps, 880);
+  assert.equal(plan.safeToSpend, 450);
+
+  const nextMonth = calculateMonthlyCategoryRollovers({
+    ...expenseInputs, targetMonth: '2026-11', transactions: restored.transactions,
+    variableCategoryCaps: restored.onboardingData.variableCategoryCaps,
+    variableCategoryRollovers: restored.onboardingData.variableCategoryRollovers,
+  });
+  assert.equal(nextMonth['custom:groceries'].carryover, 390);
+  assert.equal(nextMonth['custom:shopping'].carryover, 140);
+  assert.equal(nextMonth.purchases.baseCap, 350);
 });

@@ -990,6 +990,32 @@ export function resolveCategoryRolloverSetting(
   };
 }
 
+/** Update one limit and its rollover without changing any other category. */
+export function updateMonthlySpendingLimit(params: {
+  categoryKey: string;
+  amount: number;
+  rolloverEnabled: boolean;
+  month: string;
+  variableCategoryCaps?: Readonly<Record<string, number>>;
+  variableCategoryRollovers?: Readonly<Record<string, VariableCategoryRolloverInput>>;
+}): {
+  variableCategoryCaps: Record<string, number>;
+  variableCategoryRollovers: Record<string, VariableCategoryRolloverInput>;
+} {
+  const { categoryKey, amount, rolloverEnabled, month } = params;
+  const variableCategoryCaps = { ...params.variableCategoryCaps };
+  const variableCategoryRollovers = { ...params.variableCategoryRollovers };
+  if (amount === 0) delete variableCategoryCaps[categoryKey];
+  else variableCategoryCaps[categoryKey] = amount;
+  if (amount === 0 || !rolloverEnabled) {
+    delete variableCategoryRollovers[categoryKey];
+  } else {
+    const { startMonth } = resolveCategoryRolloverSetting(variableCategoryRollovers[categoryKey]);
+    variableCategoryRollovers[categoryKey] = { enabled: true, startMonth: startMonth ?? month };
+  }
+  return { variableCategoryCaps, variableCategoryRollovers };
+}
+
 /**
  * Deterministic month-to-month carryover for opted-in variable spending caps.
  * Unused positive cap balance rolls forward from startMonth; overspends floor carryover at 0.

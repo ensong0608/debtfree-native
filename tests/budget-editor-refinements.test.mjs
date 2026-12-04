@@ -62,7 +62,7 @@ test('Budget + goes straight to the ordered Add Budget categories and existing e
   const labels = [...categories.matchAll(/label: '([^']+)'/g)].map(match => match[1]);
   assert.deepEqual(labels, [
     'Home', 'Auto', 'Utilities', 'Subscription', 'Groceries', 'Insurance', 'Loan', 'Shopping', 'Emergency Fund', 'Other',
-    'Income', 'Savings Goal', 'Credit Card', 'Checking', 'Savings / HYSA', 'Cash', 'Investment / Asset',
+    'Income', 'Credit Card', 'Checking', 'Savings / HYSA', 'Cash', 'Investment / Asset',
   ]);
   assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'[^\n]+setBudgetAddPage\('categories'\)/);
   assert.match(budget, /visible=\{budgetAddPage !== null\}\s*onClose=\{closeBudgetAddPage\}\s*contentSized/);
@@ -76,10 +76,9 @@ test('Budget + goes straight to the ordered Add Budget categories and existing e
     ['Utilities', "kind: 'bill', category: 'utilities'"],
     ['Subscription', "kind: 'bill', category: 'subscription'"],
     ['Insurance', "kind: 'bill', category: 'insurance'"],
-    ['Groceries', "kind: 'limit', key: 'purchases', amountExample: 'e.g. 500.00'"],
-    ['Shopping', "kind: 'limit', key: 'purchases', amountExample: 'e.g. 200.00'"],
+    ['Groceries', "kind: 'limit', key: 'custom:groceries'"],
+    ['Shopping', "kind: 'limit', key: 'custom:shopping'"],
     ['Emergency Fund', "kind: 'goal', category: 'emergency_fund'"],
-    ['Savings Goal', "kind: 'goal', category: 'custom'"],
     ['Loan', "kind: 'page', page: 'loan'"],
     ['Other', "kind: 'page', page: 'other'"],
   ]) {
@@ -102,6 +101,7 @@ test('Budget + goes straight to the ordered Add Budget categories and existing e
   assert.match(other, /kind: 'bill', category: 'other_bill'/);
   assert.match(other, /kind: 'bill', category: 'housing'/);
   assert.match(other, /kind: 'limit', key: 'other_bill'/);
+  assert.match(other, /label: 'Savings Goal'[^\n]+kind: 'goal', category: 'custom'/);
   assert.match(budget, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setBudgetAddPage\(null\);\s*setNewAccountType\(accountType\);/);
   assert.match(budget, /initialAccountType=\{newAccountType\}/);
   assert.match(account, /initialAccountType \?\? resolveInitialUnifiedAccountType/);
@@ -125,7 +125,10 @@ test('recurring bill cadence is guarded and spending, savings, and loans have no
     assert.doesNotMatch(editor, />Frequency<|SUPPORTED_BILL_FREQUENCIES/);
   }
   assert.match(bill, /placeholder=\{newBillCopy\?\.nameExample/);
-  assert.match(cap, /placeholder=\{capAmountExample\}/);
+  assert.match(cap, /`\$\{selectedLimitCategory.label\} monthly limit`/);
+  assert.match(cap, /placeholder=\{selectedLimitCategory\?\.amountExample \?\? '0.00'\}/);
+  assert.match(budget, /key: 'custom:groceries', label: 'Groceries', amountExample: 'e\.g\. 500\.00'/);
+  assert.match(budget, /key: 'custom:shopping', label: 'Shopping', amountExample: 'e\.g\. 200\.00'/);
   for (const example of ['Electric bill', 'Streaming subscription', 'Car insurance']) {
     assert.ok(budget.includes(`nameExample: 'e.g. ${example}'`));
   }

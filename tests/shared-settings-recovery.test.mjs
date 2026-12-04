@@ -4,6 +4,7 @@ import { registerHooks, createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDefaultOnboardingData } from '../src/onboarding-domain.ts';
+import { updateMonthlySpendingLimit } from '../src/finance/budget.ts';
 import { settingsFailureSnapshot } from '../src/settings-contract.ts';
 
 // Exercise the real persistence implementation with only native/network adapters
@@ -61,7 +62,7 @@ beforeEach(() => {
       if (name === 'debtfree_save_household_settings') {
         assert.equal(args.p_expected_revision, fixture.revision);
         fixture.revision++;
-        fixture.settings = structuredClone(args.p_settings);
+        fixture.settings = { ...structuredClone(args.p_settings), householdId: args.p_household_id };
         if (fixture.loseSharedResponse) return { data: null, error: { message: 'response lost' } };
         return { data: { status: 'saved', householdId: 'shared', membershipVersion: fixture.context.membershipVersion, revision: fixture.revision, settings: fixture.settings }, error: null };
       }
@@ -83,6 +84,33 @@ test('member strategy patch writes shared settings only and never touches the pe
   assert.equal(saved.settingsRevision, 4);
   assert.deepEqual(fixture.writes.map(write => write.name), ['debtfree_save_household_settings']);
   assert.equal(fixture.profile.householdId, 'personal-original');
+});
+
+test('Groceries and Shopping save and reload independently alongside an existing Everyday spending limit', async () => {
+  fixture.settings.variableCategoryCaps = { purchases: 350 };
+  fixture.settings.variableCategoryRollovers = { purchases: true };
+  const reload = () => loadUserOnboardingData(session, { householdId: 'shared' });
+  const saveLimit = (current, categoryKey, amount, rolloverEnabled = false) => saveUserOnboardingSettingsPatch(
+    current,
+    updateMonthlySpendingLimit({ ...current, categoryKey, amount, rolloverEnabled, month: '2026-12' }),
+    session,
+  );
+
+  const groceries = await saveLimit(await reload(), 'custom:groceries', 500, true);
+  await saveLimit(groceries, 'custom:shopping', 200);
+  const reopened = await reload();
+  assert.deepEqual(reopened.variableCategoryCaps, { purchases: 350, 'custom:groceries': 500, 'custom:shopping': 200 });
+  assert.deepEqual(reopened.variableCategoryRollovers, { purchases: true, 'custom:groceries': { enabled: true, startMonth: '2026-12' } });
+
+  await saveLimit(reopened, 'custom:shopping', 275);
+  const edited = await reload();
+  assert.deepEqual(edited.variableCategoryCaps, { purchases: 350, 'custom:groceries': 500, 'custom:shopping': 275 });
+  await saveLimit(edited, 'custom:groceries', 0);
+  const removed = await reload();
+  assert.deepEqual(removed.variableCategoryCaps, { purchases: 350, 'custom:shopping': 275 });
+  assert.deepEqual(removed.variableCategoryRollovers, { purchases: true });
+  assert.equal(fixture.writes.length, 4);
+  assert.ok(fixture.writes.every(write => write.name === 'debtfree_save_household_settings'));
 });
 
 test('lost shared response is reconciled without duplicate writes', async () => {

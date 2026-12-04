@@ -59,6 +59,7 @@ import {
   resolveSafeToSpendDisplay,
   selectBudgetItemsForMonth,
   summarizeAnnualCardFeesMonthly,
+  updateMonthlySpendingLimit,
 } from '../finance/budget';
 import { formatDayOrdinal, formatDueDateSummary, formatDueDayOfMonth } from '../finance/ordinals';
 import { FormField } from '../components/FormField';
@@ -146,14 +147,16 @@ type BudgetAddPage = 'categories' | 'loan' | 'other';
 type BudgetAddAction =
   | { kind: 'account'; accountType: UnifiedAccountType }
   | { kind: 'bill'; category: RecurringBillCategory }
-  | { kind: 'limit'; key: string; amountExample?: string }
+  | { kind: 'limit'; key: string }
   | { kind: 'goal'; category: SavingsGoalCategory }
   | { kind: 'page'; page: BudgetAddPage }
   | { kind: 'income' };
 type BudgetAddRow = { label: string; icon: AppIconName; action: BudgetAddAction; available?: boolean };
 
-const SPENDING_LIMIT_CATEGORIES: readonly Readonly<{ key: string; label: string }>[] = [
+const SPENDING_LIMIT_CATEGORIES: readonly Readonly<{ key: string; label: string; amountExample?: string }>[] = [
   { key: 'purchases', label: 'Everyday spending' },
+  { key: 'custom:groceries', label: 'Groceries', amountExample: 'e.g. 500.00' },
+  { key: 'custom:shopping', label: 'Shopping', amountExample: 'e.g. 200.00' },
   { key: 'utilities', label: 'Utilities' },
   { key: 'subscription', label: 'Subscriptions' },
   { key: 'insurance', label: 'Insurance' },
@@ -319,7 +322,6 @@ function BudgetScreenInner({
 
   const [capKey, setCapKey] = useState<string | null>(null);
   const [capAmount, setCapAmount] = useState('');
-  const [capAmountExample, setCapAmountExample] = useState('0.00');
   const [capRollover, setCapRollover] = useState(false);
   const [capError, setCapError] = useState('');
   const [capBusy, setCapBusy] = useState(false);
@@ -1500,18 +1502,50 @@ function BudgetScreenInner({
     setShowAddBillModal(true);
   };
 
-  const openLimitEditor = (key: string, amountExample = '0.00') => {
+  const selectedLimitCategory = SPENDING_LIMIT_CATEGORIES.find(option => option.key === capKey);
+
+  const openLimitEditor = (key: string) => {
     const existing = data.variableCategoryCaps?.[key] ?? 0;
     setCapKey(key);
     setCapAmount(existing > 0 ? String(existing) : '');
-    setCapAmountExample(amountExample);
     setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[key]).enabled);
     setCapError('');
   };
 
-  const openBudgetSpendingLimit = (key: string, amountExample?: string) => {
+  const saveSpendingLimit = async () => {
+    if (!capKey || capBusy || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return;
+    const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0;
+    if (amount == null || !Number.isFinite(amount) || amount < 0) {
+      setCapError('Enter a valid amount.');
+      return;
+    }
+    setCapBusy(true);
+    try {
+      const settings = updateMonthlySpendingLimit({
+        categoryKey: capKey,
+        amount,
+        rolloverEnabled: capRollover,
+        month: spendingMonth,
+        variableCategoryCaps: data.variableCategoryCaps,
+        variableCategoryRollovers: data.variableCategoryRollovers,
+      });
+      if (onSaveVariableCategoryCapSettings) {
+        await onSaveVariableCategoryCapSettings(settings);
+      } else {
+        if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(settings.variableCategoryCaps);
+        if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(settings.variableCategoryRollovers);
+      }
+      setCapKey(null);
+    } catch (error) {
+      setCapError(error instanceof Error ? error.message : 'Unable to save spending limit.');
+    } finally {
+      setCapBusy(false);
+    }
+  };
+
+  const openBudgetSpendingLimit = (key: string) => {
     setBudgetAddPage(null);
-    openLimitEditor(key, amountExample);
+    openLimitEditor(key);
   };
 
   const openBudgetAccount = (accountType: UnifiedAccountType) => {
@@ -1533,7 +1567,7 @@ function BudgetScreenInner({
     switch (action.kind) {
       case 'account': return openBudgetAccount(action.accountType);
       case 'bill': return openNewBillModal(action.category);
-      case 'limit': return openBudgetSpendingLimit(action.key, action.amountExample);
+      case 'limit': return openBudgetSpendingLimit(action.key);
       case 'goal': return openBudgetGoal(action.category);
       case 'page': return setBudgetAddPage(action.page);
       case 'income':
@@ -1550,14 +1584,13 @@ function BudgetScreenInner({
     { label: 'Auto', icon: 'auto', action: { kind: 'account', accountType: 'Auto loan' }, available: canAddDebtAccount },
     { label: 'Utilities', icon: 'bolt', action: { kind: 'bill', category: 'utilities' } },
     { label: 'Subscription', icon: 'calendar', action: { kind: 'bill', category: 'subscription' } },
-    { label: 'Groceries', icon: 'budget', action: { kind: 'limit', key: 'purchases', amountExample: 'e.g. 500.00' }, available: canSetSpendingLimit },
+    { label: 'Groceries', icon: 'budget', action: { kind: 'limit', key: 'custom:groceries' }, available: canSetSpendingLimit },
     { label: 'Insurance', icon: 'shield', action: { kind: 'bill', category: 'insurance' } },
     { label: 'Loan', icon: 'debt', action: { kind: 'page', page: 'loan' }, available: canAddDebtAccount },
-    { label: 'Shopping', icon: 'box', action: { kind: 'limit', key: 'purchases', amountExample: 'e.g. 200.00' }, available: canSetSpendingLimit },
+    { label: 'Shopping', icon: 'box', action: { kind: 'limit', key: 'custom:shopping' }, available: canSetSpendingLimit },
     { label: 'Emergency Fund', icon: 'flag', action: { kind: 'goal', category: 'emergency_fund' }, available: Boolean(canAddBudgetGoal) },
     { label: 'Other', icon: 'grid', action: { kind: 'page', page: 'other' } },
     { label: 'Income', icon: 'cash', action: { kind: 'income' } },
-    { label: 'Savings Goal', icon: 'flag', action: { kind: 'goal', category: 'custom' }, available: Boolean(canAddBudgetGoal) },
     { label: 'Credit Card', icon: 'creditCard', action: { kind: 'account', accountType: 'Credit card' }, available: canAddDebtAccount },
     { label: 'Checking', icon: 'cash', action: { kind: 'account', accountType: 'checking' }, available: canAddCashAccount },
     { label: 'Savings / HYSA', icon: 'shield', action: { kind: 'account', accountType: 'savings' }, available: canAddCashAccount },
@@ -1576,6 +1609,7 @@ function BudgetScreenInner({
     { label: 'Custom bill', icon: 'calendar', action: { kind: 'bill', category: 'other_bill' } },
     { label: 'Home bill', icon: 'homeLoan', action: { kind: 'bill', category: 'housing' } },
     { label: 'Monthly spending limit', icon: 'budget', action: { kind: 'limit', key: 'other_bill' }, available: canSetSpendingLimit },
+    { label: 'Savings Goal', icon: 'flag', action: { kind: 'goal', category: 'custom' }, available: Boolean(canAddBudgetGoal) },
   ];
   const budgetAddRows = (budgetAddPage === 'loan' ? loanBudgetCategories
     : budgetAddPage === 'other' ? otherBudgetCategories : addBudgetCategories)
@@ -2769,7 +2803,11 @@ function BudgetScreenInner({
 
       <SheetModal visible={capKey !== null} onClose={() => setCapKey(null)} contentSized>
         <View style={{ gap: 12 }}>
-          <SheetFormHeader title="Monthly spending limit" closeLabel="Close spending limit" onClose={() => setCapKey(null)} />
+          <SheetFormHeader
+            title={selectedLimitCategory?.amountExample ? `${selectedLimitCategory.label} monthly limit` : 'Monthly spending limit'}
+            closeLabel="Close spending limit"
+            onClose={() => setCapKey(null)}
+          />
           <View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>
             {SPENDING_LIMIT_CATEGORIES.map(option => {
               const selected = capKey === option.key;
@@ -2800,7 +2838,7 @@ function BudgetScreenInner({
             keyboardType="decimal-pad"
             value={capAmount}
             onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))}
-            placeholder={capAmountExample}
+            placeholder={selectedLimitCategory?.amountExample ?? '0.00'}
             error={capError || null}
           />
           {(onSaveVariableCategoryRollovers || onSaveVariableCategoryCapSettings) ? (
@@ -2818,7 +2856,7 @@ function BudgetScreenInner({
               />
             </View>
           ) : null}
-          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; const rollovers = { ...(data.variableCategoryRollovers ?? {}) }; if (amount === 0 || !capRollover) { delete rollovers[capKey]; } else { rollovers[capKey] = { enabled: true, startMonth: resolveCategoryRolloverSetting(rollovers[capKey]).startMonth ?? spendingMonth }; } if (onSaveVariableCategoryCapSettings) { await onSaveVariableCategoryCapSettings({ variableCategoryCaps: caps, variableCategoryRollovers: rollovers }); } else { if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(caps); if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(rollovers); } setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save spending limit.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: capBusy ? 0.45 : 1 }]}>
+          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => void saveSpendingLimit()} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: capBusy ? 0.45 : 1 }]}>
             <Text style={[ui.buttonText, { color: ctaFg }]}>{capBusy ? 'Saving…' : 'Save'}</Text>
           </Pressable>
         </View>
