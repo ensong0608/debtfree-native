@@ -45,7 +45,7 @@ const GOAL_CATEGORY_OPTIONS: readonly DropdownOption<SavingsGoalCategory>[] = SA
 
 export type SavingsGoalsSectionProps = {
   modalsOnly?: boolean;
-  openAddGoalTrigger?: number;
+  openAddGoalRequest?: { category: SavingsGoalCategory };
   savingsGoals: SavingsGoal[];
   cashAccounts: CashAccount[];
   currencyCode: string;
@@ -59,7 +59,7 @@ export type SavingsGoalsSectionProps = {
 
 export const SavingsGoalsSection = memo(function SavingsGoalsSection({
   modalsOnly = false,
-  openAddGoalTrigger = 0,
+  openAddGoalRequest,
   savingsGoals,
   cashAccounts,
   currencyCode,
@@ -123,10 +123,10 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
   const [confirmDeleteGoal, setConfirmDeleteGoal] = useState<SavingsGoal | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
 
-  const openAddGoal = () => {
+  const openAddGoal = (category: SavingsGoalCategory) => {
     setEditingGoal(null);
     setDraftName('');
-    setDraftCategory('emergency_fund');
+    setDraftCategory(category);
     setDraftTargetAmount('');
     setDraftSavedAmount('0');
     setDraftMonthlyTarget('');
@@ -137,7 +137,9 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
     setEditorVisible(true);
   };
 
-  useEffect(() => { if (openAddGoalTrigger > 0) openAddGoal(); }, [openAddGoalTrigger]);
+  useEffect(() => {
+    if (openAddGoalRequest) openAddGoal(openAddGoalRequest.category);
+  }, [openAddGoalRequest]);
 
   const openEditGoal = (goal: SavingsGoal) => {
     setEditingGoal(goal);
@@ -398,7 +400,9 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             accessibilityLabel="Savings goal name"
             value={draftName}
             onChangeText={setDraftName}
-            placeholder="Emergency Fund, Japan Trip, Car Maintenance..."
+            placeholder={openAddGoalRequest && !editingGoal && draftCategory === 'emergency_fund'
+              ? 'e.g. Emergency fund'
+              : 'Emergency Fund, Japan Trip, Car Maintenance...'}
             maxLength={120}
           />
           <Text style={ui.small}>Category *</Text>

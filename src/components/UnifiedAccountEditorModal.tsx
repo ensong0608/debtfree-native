@@ -79,6 +79,22 @@ const CASH_TYPE_OPTIONS: readonly AccountTypeOption[] = [
 
 const ALL_TYPE_OPTIONS: readonly AccountTypeOption[] = [...DEBT_TYPE_OPTIONS, ...CASH_TYPE_OPTIONS];
 
+const BUDGET_ACCOUNT_NAME_EXAMPLES: Record<UnifiedAccountType, string> = {
+  'Credit card': 'e.g. Travel rewards card',
+  'Auto loan': 'e.g. Car loan',
+  Mortgage: 'e.g. Primary home mortgage',
+  'Student loan': 'e.g. Federal student loan',
+  'Personal loan': 'e.g. Credit union loan',
+  'Home equity loan': 'e.g. Home renovation loan',
+  'Small business loan': 'e.g. Equipment loan',
+  'Credit builder loan': 'e.g. Credit builder loan',
+  'Other loan': 'e.g. Installment loan',
+  checking: 'e.g. Main checking',
+  savings: 'e.g. High-yield savings',
+  cash: 'e.g. Cash on hand',
+  investment_asset: 'e.g. Brokerage account',
+};
+
 function InlineAccountField(props: FormFieldProps) {
   return (
     <FormField
@@ -192,6 +208,7 @@ function validateDebtDraft(draft: DebtDetailsDraft, currencyCode: string): strin
 export type UnifiedAccountEditorModalProps = {
   visible: boolean;
   initialFilter: AccountsCategoryFilter;
+  initialAccountType?: UnifiedAccountType;
   activeDebtCount: number;
   trackingMode?: TrackingMode;
   currencyCode: string;
@@ -208,6 +225,7 @@ export type UnifiedAccountEditorModalProps = {
 export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal({
   visible,
   initialFilter,
+  initialAccountType,
   activeDebtCount,
   trackingMode = 'all',
   currencyCode,
@@ -224,7 +242,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
   const { isLight, palette, ctaBg, ctaFg } = useNativeAppearance();
 
   const [accountType, setAccountType] = useState<UnifiedAccountType>(() =>
-    resolveInitialUnifiedAccountType(initialFilter, activeDebtCount, trackingMode),
+    initialAccountType ?? resolveInitialUnifiedAccountType(initialFilter, activeDebtCount, trackingMode),
   );
   const [name, setName] = useState('');
   const [balance, setBalance] = useState('');
@@ -260,7 +278,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
 
   useEffect(() => {
     if (visible && !prevVisibleRef.current) {
-      setAccountType(resolveInitialUnifiedAccountType(initialFilter, activeDebtCount, trackingMode));
+      setAccountType(initialAccountType ?? resolveInitialUnifiedAccountType(initialFilter, activeDebtCount, trackingMode));
       setName('');
       setBalance('');
       setOriginalBalance('');
@@ -286,13 +304,16 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
       actionBusyRef.current = false;
     }
     prevVisibleRef.current = visible;
-  }, [visible, initialFilter, activeDebtCount, trackingMode]);
+  }, [visible, initialFilter, initialAccountType, activeDebtCount, trackingMode]);
 
   if (!visible) return null;
 
   const isCash = isCashAccountType(accountType);
   const AccountNameField = isCash ? FormField : InlineAccountField;
   const selectedTypeMeta = ALL_TYPE_OPTIONS.find(opt => opt.value === accountType) ?? ALL_TYPE_OPTIONS[0];
+  const namePlaceholder = initialAccountType
+    ? BUDGET_ACCOUNT_NAME_EXAMPLES[accountType]
+    : isCash ? 'e.g., Main Checking' : 'e.g., Sapphire Card';
   const parsedBalance = parseMoneyInput(balance, currencyCode, true);
   const parsedApr = parsePercentInput(apr);
   const autoEstimatedMin = parsedBalance !== null && parsedBalance > 0
@@ -474,7 +495,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
       <View style={{ gap: 14 }}>
         <SheetFormHeader
           centered
-          title="Add Account"
+          title={initialAccountType ? `Add ${selectedTypeMeta.label}` : 'Add Account'}
           subtitle={currencyCode}
           closeLabel="Close add account"
           onClose={onClose}
@@ -510,7 +531,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 setName(value);
                 if (localError) setLocalError('');
               }}
-              placeholder={isCash ? 'e.g., Main Checking' : 'e.g., Sapphire Card'}
+              placeholder={namePlaceholder}
               maxLength={120}
             />
           </View>

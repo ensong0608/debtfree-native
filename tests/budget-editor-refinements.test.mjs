@@ -47,6 +47,78 @@ test('ending a recurring item uses one sheet and preserves outcome routing', () 
   assert.match(source, /accessibilityLabel="Done"\s*onPress=\{closeEndBillResult\}/);
 });
 
+test('Budget + goes straight to the ordered Add Budget categories and existing editors', () => {
+  const budget = readSrc('src/screens/BudgetScreen.tsx');
+  const account = readSrc('src/components/UnifiedAccountEditorModal.tsx');
+  const goal = readSrc('src/components/SavingsGoalsSection.tsx');
+  const categoryStart = budget.indexOf('const addBudgetCategories:');
+  const loanStart = budget.indexOf('const loanBudgetCategories:', categoryStart);
+  const otherStart = budget.indexOf('const otherBudgetCategories:', loanStart);
+  const rowsEnd = budget.indexOf('const budgetAddRows', otherStart);
+  assert.ok(categoryStart >= 0 && loanStart > categoryStart && otherStart > loanStart && rowsEnd > otherStart);
+  const categories = budget.slice(categoryStart, loanStart);
+  const loans = budget.slice(loanStart, otherStart);
+  const other = budget.slice(otherStart, rowsEnd);
+  const labels = [...categories.matchAll(/label: '([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(labels, [
+    'Home', 'Auto', 'Utilities', 'Subscription', 'Groceries', 'Insurance', 'Loan', 'Shopping', 'Emergency Fund', 'Other',
+    'Income', 'Savings Goal', 'Credit Card', 'Checking', 'Savings / HYSA', 'Cash', 'Investment / Asset',
+  ]);
+  assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'[^\n]+setBudgetAddPage\('categories'\)/);
+  assert.match(budget, /visible=\{budgetAddPage !== null\}\s*onClose=\{closeBudgetAddPage\}\s*contentSized/);
+  assert.match(budget, /title="Add Budget"/);
+  assert.match(budget, /accessibilityLabel="Back to Add Budget"\s*onPress=\{closeBudgetAddPage\}/);
+  assert.doesNotMatch(budget, /title="Add to Budget"|accessibilityLabel="Add Account"|accessibilityLabel="Add recurring bill"/);
+
+  for (const [label, action] of [
+    ['Home', "kind: 'account', accountType: 'Mortgage'"],
+    ['Auto', "kind: 'account', accountType: 'Auto loan'"],
+    ['Utilities', "kind: 'bill', category: 'utilities'"],
+    ['Subscription', "kind: 'bill', category: 'subscription'"],
+    ['Insurance', "kind: 'bill', category: 'insurance'"],
+    ['Groceries', "kind: 'limit', key: 'purchases', amountExample: 'e.g. 500.00'"],
+    ['Shopping', "kind: 'limit', key: 'purchases', amountExample: 'e.g. 200.00'"],
+    ['Emergency Fund', "kind: 'goal', category: 'emergency_fund'"],
+    ['Savings Goal', "kind: 'goal', category: 'custom'"],
+    ['Loan', "kind: 'page', page: 'loan'"],
+    ['Other', "kind: 'page', page: 'other'"],
+  ]) {
+    const row = categories.split('\n').find(line => line.includes(`label: '${label}'`));
+    assert.ok(row?.includes(`action: { ${action} }`), `${label} route`);
+  }
+  assert.deepEqual([...loans.matchAll(/accountType: '([^']+)'/g)].map(match => match[1]), ['Personal loan', 'Student loan', 'Other loan']);
+  assert.match(other, /kind: 'bill', category: 'other_bill'/);
+  assert.match(other, /kind: 'bill', category: 'housing'/);
+  assert.match(other, /kind: 'limit', key: 'other_bill'/);
+  assert.match(budget, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setBudgetAddPage\(null\);\s*setNewAccountType\(accountType\);/);
+  assert.match(budget, /initialAccountType=\{newAccountType\}/);
+  assert.match(account, /initialAccountType \?\? resolveInitialUnifiedAccountType/);
+  assert.match(budget, /setNewBillName\(''\);[\s\S]*?setNewBillCategory\(category\)/);
+  assert.match(budget, /openAddGoalRequest=\{goalAddRequest\}/);
+  assert.match(goal, /setDraftName\(''\);\s*setDraftCategory\(category\);/);
+});
+
+test('recurring bill cadence is guarded and spending, savings, and loans have no cadence selector', () => {
+  const budget = readSrc('src/screens/BudgetScreen.tsx');
+  const billStart = budget.indexOf('title={editingBill ?');
+  const billEnd = budget.indexOf('</SheetModal>', billStart);
+  const capStart = budget.indexOf('visible={capKey !== null}');
+  const capEnd = budget.indexOf('</SheetModal>', capStart);
+  assert.ok(billStart >= 0 && billEnd > billStart && capStart >= 0 && capEnd > capStart);
+  const bill = budget.slice(billStart, billEnd);
+  const cap = budget.slice(capStart, capEnd);
+  assert.match(bill, /\{onSaveIrregularBillSchedules \? \([\s\S]*?>Frequency<[^]*?SUPPORTED_BILL_FREQUENCIES\.map/);
+  assert.match(bill, /!isSupportedBillFrequency\(billFrequency\)/);
+  for (const editor of [cap, readSrc('src/components/SavingsGoalsSection.tsx'), readSrc('src/components/UnifiedAccountEditorModal.tsx')]) {
+    assert.doesNotMatch(editor, />Frequency<|SUPPORTED_BILL_FREQUENCIES/);
+  }
+  assert.match(bill, /placeholder=\{newBillCopy\?\.nameExample/);
+  assert.match(cap, /placeholder=\{capAmountExample\}/);
+  for (const example of ['Electric bill', 'Streaming subscription', 'Car insurance']) {
+    assert.ok(budget.includes(`nameExample: 'e.g. ${example}'`));
+  }
+});
+
 test('ordinals format all key day-of-month edge cases and monthly summaries', () => {
   const expected = {
     1: '1st',
@@ -255,16 +327,7 @@ test('UI contracts: Home/Auto read-only sheets, Due date labels, Budget spending
   assert.match(pickerSrc, /formatDayOrdinal/);
   assert.match(budgetSrc, /Due date \*/);
 
-  // 3. Explicit Add paths on Budget only & Spending limits housed in Budget
-  assert.match(budgetSrc, /Add recurring bill/);
-  const budgetAddStart = budgetSrc.indexOf('title="Add to Budget"');
-  const budgetAddSheet = budgetSrc.slice(budgetAddStart, budgetSrc.indexOf('</SheetModal>', budgetAddStart));
-  assert.equal([...budgetAddSheet.matchAll(/accessibilityLabel="Add (?:[^"\n]+ )?account"/gi)].length, 1);
-  assert.match(budgetAddSheet, /\{onSaveNewDebt \? \([\s\S]*?accessibilityLabel="Add Account"/);
-  assert.match(budgetAddSheet, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setShowBudgetAddSheet\(false\);\s*setShowNewAccount\(true\);/);
-  const budgetAccountEditor = budgetSrc.match(/\{showNewAccount \? \(\s*<UnifiedAccountEditorModal[\s\S]*?\/>/)?.[0] ?? '';
-  assert.match(budgetAccountEditor, /initialFilter="All"/);
-  assert.match(budgetAccountEditor, /onClose=\{\(\) => setShowNewAccount\(false\)\}/);
+  // 3. Spending limits and the payoff plan stay in Budget.
   assert.match(budgetSrc, /id: 'spending-limits'/);
   assert.match(budgetSrc, /Edit payoff plan →/);
   assert.match(budgetSrc, /Not included in plan/);
