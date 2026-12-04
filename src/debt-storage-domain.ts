@@ -60,7 +60,7 @@ export function validateExtendedSettings(data: UserOnboardingData): void {
   }
   if (data.irregularBillScheduleByBillId !== undefined) for (const [id, raw] of entries(data.irregularBillScheduleByBillId)) {
     validId(id); const schedule = record(raw);
-    if (!['monthly', 'quarterly', 'semiannual', 'annual'].includes(schedule.frequency)) throw new TypeError('Invalid bill frequency');
+    if (typeof schedule.frequency !== 'string' || !/^[a-z0-9_-]{2,32}$/i.test(schedule.frequency.trim())) throw new TypeError('Invalid bill frequency');
     if (schedule.nextDueDate !== undefined) parseDateOnly(schedule.nextDueDate);
   }
 }

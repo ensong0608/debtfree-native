@@ -2,10 +2,11 @@ import * as SecureStore from 'expo-secure-store';
 import { createDefaultOnboardingData, type UserOnboardingData } from '../onboarding-domain';
 import type { RecurringBill } from '../finance/recurring-bills';
 import { makeMoney } from '../finance/money';
+import { parseDateOnly } from '../finance/calendar';
 import { seedLocalAcceptanceFinanceRecords } from '../finance-storage';
 
 export const LOCAL_ACCEPTANCE_OWNER_ID = 'local-acceptance-owner-v1';
-const LOCAL_ACCEPTANCE_KEY = 'debtfree-local-acceptance-v2.owner';
+const LOCAL_ACCEPTANCE_KEY = 'debtfree-local-acceptance-v3.owner';
 
 export function isLocalAcceptanceEnabled(): boolean {
   return __DEV__ && process.env.EXPO_PUBLIC_ENABLE_LOCAL_ACCEPTANCE === 'true';
@@ -33,7 +34,7 @@ function makeSyntheticFixture(): UserOnboardingData {
     primaryMonthlyIncome: 4800,
     additionalIncomes: [],
     debts: [
-      { id: 'fixture-card-01', name: 'Synthetic card', category: 'Credit card', balance: 1600, originalBalance: 2000, apr: 19.9, minimumPayment: 55, dueDay: 12, creditLimit: 5000, annualFeeAmount: 95, createdAt: now, updatedAt: now },
+      { id: 'fixture-card-01', name: 'Synthetic card', category: 'Credit card', balance: 1600, originalBalance: 2000, apr: 19.9, minimumPayment: 55, dueDay: 12, creditLimit: 5000, annualFeeAmount: 95, annualFeeNextDueDate: parseDateOnly('2027-01-15'), createdAt: now, updatedAt: now },
       { id: 'fixture-personal-01', name: 'Synthetic personal loan', category: 'Personal loan', balance: 3200, originalBalance: 4000, apr: 11.5, minimumPayment: 125, dueDay: 5, creditLimit: null, createdAt: now, updatedAt: now },
       { id: 'fixture-home-01', name: 'Synthetic mortgage', category: 'Mortgage', balance: 240000, originalBalance: 260000, apr: 6.25, minimumPayment: 1850, dueDay: 1, creditLimit: null, createdAt: now, updatedAt: now },
       { id: 'fixture-auto-01', name: 'Synthetic auto loan', category: 'Auto loan', balance: 12400, originalBalance: 15000, apr: 5.4, minimumPayment: 385, dueDay: 18, creditLimit: null, createdAt: now, updatedAt: now },
@@ -43,7 +44,7 @@ function makeSyntheticFixture(): UserOnboardingData {
     loanBillPairingByDebtId: {},
     irregularBillScheduleByBillId: {
       'fixture-legacy-bill-01': { frequency: 'biweekly' },
-      'fixture-yearly-bill-01': { frequency: 'annual', nextDueDate: '2026-06-15' },
+      'fixture-yearly-bill-01': { frequency: 'annual', nextDueDate: parseDateOnly('2026-06-15') },
     },
   };
 }

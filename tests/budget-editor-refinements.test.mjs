@@ -21,6 +21,8 @@ import {
   SUPPORTED_BILL_FREQUENCIES,
 } from '../src/finance/budget.ts';
 import { buildForecastPaydayWindows } from '../src/finance/forecast.ts';
+import { validateStoredAmounts } from '../src/debt-storage-domain.ts';
+import { createDefaultOnboardingData } from '../src/onboarding-domain.ts';
 import { makeMoney, moneyFromMajor, moneyToMajor } from '../src/finance/money.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -175,10 +177,13 @@ test('Recurring bill cadences expose exact 4 options, compute reserves cleanly, 
   assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(90, 'USD'), 'quarterly')), 30);
   assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(50, 'USD'), 'monthly')), 50);
 
-  // Unsupported saved cadence is preserved without throwing.
+  // Unsupported saved cadence is preserved without throwing (including through storage validation).
   assert.equal(isSupportedBillFrequency('biweekly'), false);
   assert.equal(formatBillFrequencyLabel('biweekly'), 'Biweekly');
   assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), 'biweekly')), 45);
+  const savedProfile = createDefaultOnboardingData('test-user');
+  savedProfile.irregularBillScheduleByBillId = { 'bill-legacy': { frequency: 'biweekly' } };
+  assert.doesNotThrow(() => validateStoredAmounts(savedProfile));
 
   // Forecast shows the actual $120 yearly due on June 15, NOT repeated $10 monthly outflows.
   const yearlyBill = {
