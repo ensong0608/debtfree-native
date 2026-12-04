@@ -263,6 +263,9 @@ const DEBT_CATEGORY_META: Readonly<Record<DebtCategory, { icon: AppIconName; col
   'Personal loan': { icon: 'user', color: '#A78BFA', subtitle: 'Installment loan' },
   'Student loan': { icon: 'layers', color: '#76DCB9', subtitle: 'Education loan' },
   'Medical debt': { icon: 'shield', color: '#F08B78', subtitle: 'Healthcare balance' },
+  'Home equity loan': { icon: 'homeLoan', color: '#38BDF8', subtitle: 'Fixed-term home equity loan' },
+  'Small business loan': { icon: 'box', color: '#FBBF24', subtitle: 'Business installment loan' },
+  'Credit builder loan': { icon: 'layers', color: '#34D399', subtitle: 'Credit-building installment loan' },
   'Other loan': { icon: 'box', color: '#94A3B8', subtitle: 'Other loan balance' },
 };
 

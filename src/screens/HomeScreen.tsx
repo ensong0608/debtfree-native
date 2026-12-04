@@ -147,6 +147,9 @@ export const DEBT_CATEGORY_DROPDOWN_OPTIONS: readonly DropdownOption<DebtCategor
   { value: 'Auto loan', label: 'Auto loan', subtitle: 'Vehicle financing', icon: 'auto' },
   { value: 'Student loan', label: 'Student loan', subtitle: 'Higher education loan', icon: 'debt' },
   { value: 'Personal loan', label: 'Personal loan', subtitle: 'Unsecured installment loan', icon: 'debt' },
+  { value: 'Home equity loan', label: 'Home equity loan', subtitle: 'Fixed-term home equity loan', icon: 'homeLoan' },
+  { value: 'Small business loan', label: 'Small business loan', subtitle: 'Business installment loan', icon: 'debt' },
+  { value: 'Credit builder loan', label: 'Credit builder loan', subtitle: 'Credit-building installment loan', icon: 'debt' },
   { value: 'Medical debt', label: 'Medical debt', subtitle: 'Healthcare balance', icon: 'debt' },
   { value: 'Other loan', label: 'Other loan', subtitle: 'General debt obligation', icon: 'debt' },
 ];

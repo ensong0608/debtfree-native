@@ -106,9 +106,22 @@ export type DebtCategory =
   | 'Personal loan'
   | 'Student loan'
   | 'Medical debt'
+  | 'Home equity loan'
+  | 'Small business loan'
+  | 'Credit builder loan'
   | 'Other loan';
 
-export const ACTIVE_DEBT_CATEGORIES: DebtCategory[] = ['Credit card', 'Personal loan', 'Auto loan', 'Student loan', 'Medical debt', 'Other loan'];
+export const ACTIVE_DEBT_CATEGORIES: DebtCategory[] = [
+  'Credit card',
+  'Personal loan',
+  'Auto loan',
+  'Student loan',
+  'Medical debt',
+  'Home equity loan',
+  'Small business loan',
+  'Credit builder loan',
+  'Other loan',
+];
 export const DEBT_CATEGORIES = ACTIVE_DEBT_CATEGORIES;
 
 export type DebtItem = {

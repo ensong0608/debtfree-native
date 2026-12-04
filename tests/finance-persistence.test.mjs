@@ -27,7 +27,11 @@ test('authoritative database category wins over stale metadata and preserves val
   assert.equal(resolveDatabaseDebtCategory('Credit card', 'Auto loan'), 'Credit card');
   assert.equal(resolveDatabaseDebtCategory('Auto loan', 'Credit card'), 'Auto loan');
   assert.equal(resolveDatabaseDebtCategory('Mortgage', 'Credit card'), 'Mortgage');
+  assert.equal(resolveDatabaseDebtCategory('Home equity loan', 'Mortgage'), 'Home equity loan');
+  assert.equal(resolveDatabaseDebtCategory('Small business loan', 'Personal loan'), 'Small business loan');
+  assert.equal(resolveDatabaseDebtCategory('Credit builder loan', 'Other loan'), 'Credit builder loan');
   assert.equal(resolveDatabaseDebtCategory(null, 'Medical debt'), 'Medical debt');
+  assert.throws(() => resolveDatabaseDebtCategory('HELOC', 'Home equity loan'));
   assert.throws(() => resolveDatabaseDebtCategory('outdated-category', 'Auto loan'));
   assert.throws(() => resolveDatabaseDebtCategory(null));
 });

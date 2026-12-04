@@ -41,6 +41,9 @@ export type UnifiedAccountType =
   | 'Auto loan'
   | 'Mortgage'
   | 'Student loan'
+  | 'Home equity loan'
+  | 'Small business loan'
+  | 'Credit builder loan'
   | 'Other loan'
   | CashAccountType;
 
@@ -51,7 +54,7 @@ type AccountTypeOption = {
   group: 'debt' | 'cash';
 } & (
   | { value: UnifiedAccountType; unavailable?: false }
-  | { value: 'Home Equity Loan' | 'HELOC' | 'Small Business Loan' | 'Credit Builder Loan'; unavailable: true }
+  | { value: 'HELOC'; unavailable: true }
 );
 
 const DEBT_TYPE_OPTIONS: readonly AccountTypeOption[] = [
@@ -60,10 +63,10 @@ const DEBT_TYPE_OPTIONS: readonly AccountTypeOption[] = [
   { value: 'Mortgage', label: 'Mortgage Loan', subtitle: 'Home loan with escrow tracking', icon: 'homeLoan', group: 'debt' },
   { value: 'Student loan', label: 'Student Loan', subtitle: 'Education financing', icon: 'debt', group: 'debt' },
   { value: 'Personal loan', label: 'Personal Loan', subtitle: 'Unsecured installment loan', icon: 'debt', group: 'debt' },
-  { value: 'Home Equity Loan', label: 'Home Equity Loan', subtitle: 'Unavailable', icon: 'homeLoan', group: 'debt', unavailable: true },
+  { value: 'Home equity loan', label: 'Home Equity Loan', subtitle: 'Fixed-term home equity loan', icon: 'homeLoan', group: 'debt' },
   { value: 'HELOC', label: 'HELOC', subtitle: 'Unavailable', icon: 'homeLoan', group: 'debt', unavailable: true },
-  { value: 'Small Business Loan', label: 'Small Business Loan', subtitle: 'Unavailable', icon: 'debt', group: 'debt', unavailable: true },
-  { value: 'Credit Builder Loan', label: 'Credit Builder Loan', subtitle: 'Unavailable', icon: 'debt', group: 'debt', unavailable: true },
+  { value: 'Small business loan', label: 'Small Business Loan', subtitle: 'Business installment loan', icon: 'debt', group: 'debt' },
+  { value: 'Credit builder loan', label: 'Credit Builder Loan', subtitle: 'Credit-building installment loan', icon: 'debt', group: 'debt' },
   { value: 'Other loan', label: 'Other Loan', subtitle: 'Unlisted installment loan', icon: 'debt', group: 'debt' },
 ];
 

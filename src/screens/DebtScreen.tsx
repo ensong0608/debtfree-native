@@ -154,7 +154,14 @@ function AccountBalanceTrack({ percent }: { percent: number }) {
   );
 }
 
-const isPersonalLoan = (item: DebtItem) => item.category === 'Personal loan' || item.category === 'Student loan' || item.category === 'Medical debt' || item.category === 'Other loan';
+const isPersonalLoan = (item: DebtItem) =>
+  item.category === 'Personal loan' ||
+  item.category === 'Student loan' ||
+  item.category === 'Medical debt' ||
+  item.category === 'Home equity loan' ||
+  item.category === 'Small business loan' ||
+  item.category === 'Credit builder loan' ||
+  item.category === 'Other loan';
 function HeroOrbit() {
   return <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: -60, top: -50, width: 210, height: 210 }}>{[0, 18, 36].map(inset => <View key={inset} style={{ position: 'absolute', inset, borderRadius: 110, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }} />)}</View>;
 }
@@ -163,13 +170,25 @@ const sortOptions: readonly DropdownOption<number>[] = [
   { value: 2, label: 'APR', icon: 'sort' }, { value: 3, label: 'Payoff', icon: 'calendar' },
 ];
 const detailSections = ['Overview', 'Transactions', 'Detail'] as const;
-const monthlyPaymentCategories: readonly DebtCategory[] = ['Mortgage', 'Auto loan', 'Student loan', 'Personal loan', 'Other loan'];
+const monthlyPaymentCategories: readonly DebtCategory[] = [
+  'Mortgage',
+  'Auto loan',
+  'Student loan',
+  'Personal loan',
+  'Home equity loan',
+  'Small business loan',
+  'Credit builder loan',
+  'Other loan',
+];
 const detailCategoryOptions: readonly DropdownOption<DebtCategory>[] = [
   { value: 'Mortgage', label: 'Mortgage', subtitle: 'Home loan with separate escrow tracking', icon: 'homeLoan' },
   { value: 'Credit card', label: 'Credit card', subtitle: 'Revolving line of credit', icon: 'creditCard' },
   { value: 'Auto loan', label: 'Auto loan', subtitle: 'Vehicle financing', icon: 'auto' },
   { value: 'Student loan', label: 'Student loan', subtitle: 'Higher education loan', icon: 'debt' },
   { value: 'Personal loan', label: 'Personal loan', subtitle: 'Unsecured installment loan', icon: 'debt' },
+  { value: 'Home equity loan', label: 'Home equity loan', subtitle: 'Fixed-term home equity loan', icon: 'homeLoan' },
+  { value: 'Small business loan', label: 'Small business loan', subtitle: 'Business installment loan', icon: 'debt' },
+  { value: 'Credit builder loan', label: 'Credit builder loan', subtitle: 'Credit-building installment loan', icon: 'debt' },
   { value: 'Medical debt', label: 'Medical debt', subtitle: 'Healthcare balance', icon: 'debt' },
   { value: 'Other loan', label: 'Other loan', subtitle: 'General debt obligation', icon: 'debt' },
 ];

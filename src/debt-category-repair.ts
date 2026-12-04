@@ -3,9 +3,28 @@ import type { HouseholdContext, HouseholdMembershipSummary } from './household-c
 import type { SessionVerification } from './identity-verification';
 
 export type RepairDiagnostic = { id: string; name: string; issue: string; version: number | string | undefined; category: string | null };
-export type RepairCategory = 'Credit card' | 'Personal loan' | 'Auto loan' | 'Student loan' | 'Medical debt' | 'Other loan' | 'Mortgage';
+export type RepairCategory =
+  | 'Credit card'
+  | 'Personal loan'
+  | 'Auto loan'
+  | 'Student loan'
+  | 'Medical debt'
+  | 'Home equity loan'
+  | 'Small business loan'
+  | 'Credit builder loan'
+  | 'Other loan'
+  | 'Mortgage';
 export const REPAIR_CATEGORIES: readonly RepairCategory[] = [
-  'Credit card', 'Personal loan', 'Auto loan', 'Student loan', 'Medical debt', 'Other loan', 'Mortgage',
+  'Credit card',
+  'Personal loan',
+  'Auto loan',
+  'Student loan',
+  'Medical debt',
+  'Home equity loan',
+  'Small business loan',
+  'Credit builder loan',
+  'Other loan',
+  'Mortgage',
 ];
 
 type DebtRow = { id: string; household_id: string | null; category: string | null; version: number | string; annual_fee_amount: number | string | null };
