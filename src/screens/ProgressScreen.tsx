@@ -42,6 +42,7 @@ import { type RecurringBill } from '../finance/recurring-bills';
 import {
   auditLegacyLoanPairings,
   hasUnresolvedLegacyLoanLinks,
+  linkedBillByDebtId,
   linkedDebtByBillId,
   type LoanBillPairingMap,
 } from '../finance/loan-bill-pairing';
@@ -234,6 +235,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   householdName,
   onOpenBudget,
   onOpenAccountTransactions,
+  onOpenMonthTransactions,
   cardLayoutOwnerKey,
   hapticsEnabled = true,
 }: {
@@ -264,6 +266,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   householdName?: string;
   onOpenBudget?: () => void;
   onOpenAccountTransactions?: (accountId: string, month: string) => void;
+  onOpenMonthTransactions?: (month: string) => void;
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
 }) {
@@ -1537,7 +1540,16 @@ export const ProgressScreen = memo(function ProgressScreen({
                     currencyCode={currencyCode}
                     currencySymbol={currencySymbol}
                     currentMonth={currentMonth}
+                    today={today}
+                    recurringBills={recurringBills}
+                    loanBillPairingByDebtId={linkedBillByDebtId(loanBillPairingByDebtId)}
+                    historicalBillIdsByDebtId={historicalBillIdsByDebtId}
+                    archivedPaidOffDebtIds={archivedPaidOffDebtIds}
+                    plannedMonthlyPayment={plannedMonthlyPayment}
+                    plannedMonthlyIncome={incomeConfigured && monthlyIncome > 0 ? monthlyIncome : null}
+                    milestones={milestones}
                     onOpenAccountTransactions={onOpenAccountTransactions}
+                    onOpenMonthTransactions={onOpenMonthTransactions}
                   />
                 )}
               </View>

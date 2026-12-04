@@ -468,8 +468,9 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.match(txSrc, /Payee & note \(Optional\)/);
   assert.match(recapSrc, /Extra paid/);
   assert.match(recapSrc, /Paid down/);
-  assert.match(recapSrc, /Card minimums covered/);
-  assert.match(recapSrc, /Balance change/);
+  assert.match(recapSrc, /\{healthStrip\.label\}/);
+  assert.match(recapSrc, /Ending debt balance[\s\S]*?\{positive\(endingDebtBalance\)\}/);
+  assert.match(recapSrc, /account\.netReduction > 0\s*\? `-\$\{money\(account\.netReduction\)\}`\s*:\s*account\.netReduction < 0\s*\? `\+\$\{money\(account\.netReduction\)\}`[\s\S]*?\{deltaText\}/);
   assert.doesNotMatch(recapSrc, /Loan split missing|Mortgage escrow/);
   assert.doesNotMatch(debtSrc, /MonthlyRecapView/);
   assert.doesNotMatch(debtSrc, /Compare 0% transfer \/ consolidation/);
@@ -482,29 +483,25 @@ test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast
   const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   const calSrc = readFileSync(new URL('../src/components/ObligationCalendar.tsx', import.meta.url), 'utf8');
 
-  // 1. Width-aware horizontal scrolling, swipe ownership & selected-month sync
-  assert.match(recapSrc, /resolveRecapTrendChartLayout/);
-  assert.match(recapSrc, /requiredFitWidth > availableWidth/);
-  assert.match(recapSrc, /scrollTo\(\{ x: chartLayout\.scrollOffsetX/);
+  // 1. Six-month trend window, selected bar state, and month selection
+  assert.match(recapSrc, /trend\.slice\(Math\.max\(0, endIdx - 6\), endIdx\)/);
   assert.match(
     recapSrc,
-    /\{chartLayout\.shouldScroll \? \(\r?\n\s+<SwipeProtectedHorizontalArea>\r?\n\s+<ScrollView[\s\S]*?horizontal[\s\S]*?nestedScrollEnabled[\s\S]*?directionalLockEnabled[\s\S]*?<\/ScrollView>\r?\n\s+<\/SwipeProtectedHorizontalArea>\r?\n\s+\) : \(/,
+    /visibleTrend\.map\(point => \{\s*const isSelected = point\.month === month;[\s\S]*?accessibilityState=\{\{ selected: isSelected \}\}[\s\S]*?onPress=\{\(\) => setSelectedMonth\(point\.month\)\}/,
   );
-  // 2. Paired summary baseline alignment, wrapping metric labels, narrow stack fallback
-  assert.match(recapSrc, /stackSummaryPairs/);
-  assert.match(recapSrc, /justifyContent: 'space-between'/);
-  assert.doesNotMatch(recapSrc, /<Text numberOfLines=\{1\} style=\{\{ color: palette\.muted, fontSize: 11/);
-  // 3. 48 dp Snapshot month selector targets with accessible AppIcon chevrons
-  assert.match(recapSrc, /minWidth: 48, minHeight: 48/);
-  assert.match(recapSrc, /<AppIcon name="chevronLeft" size=\{16\}/);
-  assert.match(recapSrc, /<AppIcon name="chevronRight" size=\{16\}/);
+  // 2. The summary fits the hero amount and labels its income source
+  assert.match(recapSrc, /alignItems: 'baseline'[\s\S]*?adjustsFontSizeToFit\s+minimumFontScale=\{0\.72\}[\s\S]*?\{heroAmountParts\.number\}/);
+  assert.match(recapSrc, /hasRecordedIncome \? 'Income received' : 'Planned income'/);
+  // 3. Accessible month arrows have 44 dp targets and disable at month boundaries
+  assert.match(recapSrc, /accessibilityLabel=\{`Previous month,[\s\S]*?disabled=\{!hasPrevMonth\}[\s\S]*?minWidth: 44, minHeight: 44[^>]*>\s*<AppIcon name="chevronLeft"/);
+  assert.match(recapSrc, /accessibilityLabel=\{`Next month,[\s\S]*?disabled=\{!hasNextMonth\}[\s\S]*?minWidth: 44, minHeight: 44[^>]*>\s*<AppIcon name="chevronRight"/);
   // 4. Home Strategy link contrast backing on white-ink Fresh hero gradients
   assert.match(homeSrc, /palette\.homeInk\.toUpperCase\(\) === '#FFFFFF'/);
   assert.match(homeSrc, /rgba\(9, 13, 20, 0\.44\)/);
-  // 5. Peer content rails (Scheduled list heading 16 dp + Snapshot Account breakdown 16 dp)
+  // 5. Scheduled and Snapshot account content rails
   assert.match(txSrc, /justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16/);
   assert.match(calSrc, /paddingLeft: 1, marginBottom: 2/);
-  assert.match(recapSrc, /<Card style=\{\{ paddingHorizontal: 16, paddingVertical: 8, gap: 8 \}\}>/);
+  assert.match(recapSrc, /<Card style=\{\{ borderRadius: 18, borderColor: palette\.cardBorder, padding: 14 \}\}>[\s\S]*?Ending debt balance[\s\S]*?accountRows\.map/);
   // 6. Multiline readable Edit Transaction Note preserving editMemo
   assert.match(txSrc, /multiline\r?\n\s+textAlignVertical="top"\r?\n\s+value=\{editMemo\}/);
   // 7. Bulk Add visible accessible Close header matching sheet pattern
