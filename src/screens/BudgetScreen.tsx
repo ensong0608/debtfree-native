@@ -310,7 +310,7 @@ function BudgetScreenInner({
   const [goalAddTrigger, setGoalAddTrigger] = useState(0);
   const [budgetLoanSheet, setBudgetLoanSheet] = useState<DebtItem | null>(null);
   const [showBudgetAddSheet, setShowBudgetAddSheet] = useState(false);
-  const [newAccountFilter, setNewAccountFilter] = useState<'Home' | 'Auto' | null>(null);
+  const [showNewAccount, setShowNewAccount] = useState(false);
 
   // New Recurring Bill Form State
   const [newBillName, setNewBillName] = useState('');
@@ -1484,7 +1484,7 @@ function BudgetScreenInner({
       selected={budgetSection}
       onSelect={value => setBudgetSection(value === 'Expense' || value === 'Forecast' ? value : 'Budget')}
       onSettings={onSettings}
-      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !showBudgetAddSheet && !budgetLoanSheet && !newAccountFilter ? () => setShowBudgetAddSheet(true) : undefined}
+      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !showBudgetAddSheet && !budgetLoanSheet && !showNewAccount ? () => setShowBudgetAddSheet(true) : undefined}
       addLabel="Add to budget"
       renderSegment={segment => (segment === 'Forecast' ? (
         <ForecastTimeline
@@ -2599,40 +2599,22 @@ function BudgetScreenInner({
                     <AppIcon name="chevronRight" size={16} color={palette.muted} />
                   </Pressable>
                   {onSaveNewDebt ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Add Home account"
-                        onPress={() => {
-                          if (onStartNewAccount?.() === false) return;
-                          setShowBudgetAddSheet(false);
-                          setNewAccountFilter('Home');
-                        }}
-                        style={[rowStyle, rowBorderStyle]}
-                      >
-                        <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                          <AppIcon name="homeLoan" size={18} color={palette.brand} />
-                          <Text style={[ui.text, { fontWeight: '600' }]}>Add Home account</Text>
-                        </View>
-                        <AppIcon name="chevronRight" size={16} color={palette.muted} />
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Add Auto account"
-                        onPress={() => {
-                          if (onStartNewAccount?.() === false) return;
-                          setShowBudgetAddSheet(false);
-                          setNewAccountFilter('Auto');
-                        }}
-                        style={[rowStyle, rowBorderStyle]}
-                      >
-                        <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                          <AppIcon name="auto" size={18} color={palette.brand} />
-                          <Text style={[ui.text, { fontWeight: '600' }]}>Add Auto account</Text>
-                        </View>
-                        <AppIcon name="chevronRight" size={16} color={palette.muted} />
-                      </Pressable>
-                    </>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Add Account"
+                      onPress={() => {
+                        if (onStartNewAccount?.() === false) return;
+                        setShowBudgetAddSheet(false);
+                        setShowNewAccount(true);
+                      }}
+                      style={[rowStyle, rowBorderStyle]}
+                    >
+                      <View style={[ui.row, { gap: 10, flex: 1 }]}>
+                        <AppIcon name="plus" size={18} color={palette.brand} />
+                        <Text style={[ui.text, { fontWeight: '600' }]}>Add Account</Text>
+                      </View>
+                      <AppIcon name="chevronRight" size={16} color={palette.muted} />
+                    </Pressable>
                   ) : null}
                   <Pressable
                     accessibilityRole="button"
@@ -2673,10 +2655,10 @@ function BudgetScreenInner({
         );
       })()}
 
-      {newAccountFilter ? (
+      {showNewAccount ? (
         <UnifiedAccountEditorModal
           visible
-          initialFilter={newAccountFilter}
+          initialFilter="All"
           activeDebtCount={data.debts.length}
           trackingMode={trackingMode}
           currencyCode={currencyCode}
@@ -2684,7 +2666,7 @@ function BudgetScreenInner({
           householdTimeZone={householdTimeZone}
           canEdit={canEdit}
           externalError={saveError}
-          onClose={() => setNewAccountFilter(null)}
+          onClose={() => setShowNewAccount(false)}
           onSaveNewDebt={onSaveNewDebt}
           onUpsertCashAccount={onUpsertCashAccount}
         />

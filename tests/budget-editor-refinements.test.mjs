@@ -238,8 +238,14 @@ test('UI contracts: Home/Auto read-only sheets, Due date labels, Budget spending
 
   // 3. Explicit Add paths on Budget only & Spending limits housed in Budget
   assert.match(budgetSrc, /Add recurring bill/);
-  assert.match(budgetSrc, /Add Home account/);
-  assert.match(budgetSrc, /Add Auto account/);
+  const budgetAddStart = budgetSrc.indexOf('title="Add to Budget"');
+  const budgetAddSheet = budgetSrc.slice(budgetAddStart, budgetSrc.indexOf('</SheetModal>', budgetAddStart));
+  assert.equal([...budgetAddSheet.matchAll(/accessibilityLabel="Add (?:[^"\n]+ )?account"/gi)].length, 1);
+  assert.match(budgetAddSheet, /\{onSaveNewDebt \? \([\s\S]*?accessibilityLabel="Add Account"/);
+  assert.match(budgetAddSheet, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setShowBudgetAddSheet\(false\);\s*setShowNewAccount\(true\);/);
+  const budgetAccountEditor = budgetSrc.match(/\{showNewAccount \? \(\s*<UnifiedAccountEditorModal[\s\S]*?\/>/)?.[0] ?? '';
+  assert.match(budgetAccountEditor, /initialFilter="All"/);
+  assert.match(budgetAccountEditor, /onClose=\{\(\) => setShowNewAccount\(false\)\}/);
   assert.match(budgetSrc, /id: 'spending-limits'/);
   assert.match(budgetSrc, /Edit payoff plan →/);
   assert.match(budgetSrc, /Not included in plan/);
