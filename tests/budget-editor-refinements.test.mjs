@@ -86,7 +86,19 @@ test('Budget + goes straight to the ordered Add Budget categories and existing e
     const row = categories.split('\n').find(line => line.includes(`label: '${label}'`));
     assert.ok(row?.includes(`action: { ${action} }`), `${label} route`);
   }
-  assert.deepEqual([...loans.matchAll(/accountType: '([^']+)'/g)].map(match => match[1]), ['Personal loan', 'Student loan', 'Other loan']);
+  const loanOptions = [...loans.matchAll(/label: '([^']+)'[^\n]+accountType: '([^']+)'/g)]
+    .map(([, label, accountType]) => [label, accountType]);
+  assert.deepEqual(loanOptions, [
+    ['Personal Loan', 'Personal loan'],
+    ['Student Loan', 'Student loan'],
+    ['Home Equity Loan', 'Home equity loan'],
+    ['Small Business Loan', 'Small business loan'],
+    ['Credit Builder Loan', 'Credit builder loan'],
+    ['Other Loan', 'Other loan'],
+  ]);
+  assert.match(categories, /label: 'Loan'[^\n]+available: canAddDebtAccount/);
+  assert.doesNotMatch(loans, /HELOC|Mortgage|Auto [Ll]oan/);
+  assert.match(account, /value: 'HELOC', label: 'HELOC'[^\n]+unavailable: true/);
   assert.match(other, /kind: 'bill', category: 'other_bill'/);
   assert.match(other, /kind: 'bill', category: 'housing'/);
   assert.match(other, /kind: 'limit', key: 'other_bill'/);

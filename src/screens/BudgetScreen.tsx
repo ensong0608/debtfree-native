@@ -1567,6 +1567,9 @@ function BudgetScreenInner({
   const loanBudgetCategories: BudgetAddRow[] = [
     { label: 'Personal Loan', icon: 'debt', action: { kind: 'account', accountType: 'Personal loan' } },
     { label: 'Student Loan', icon: 'debt', action: { kind: 'account', accountType: 'Student loan' } },
+    { label: 'Home Equity Loan', icon: 'homeLoan', action: { kind: 'account', accountType: 'Home equity loan' } },
+    { label: 'Small Business Loan', icon: 'debt', action: { kind: 'account', accountType: 'Small business loan' } },
+    { label: 'Credit Builder Loan', icon: 'debt', action: { kind: 'account', accountType: 'Credit builder loan' } },
     { label: 'Other Loan', icon: 'debt', action: { kind: 'account', accountType: 'Other loan' } },
   ];
   const otherBudgetCategories: BudgetAddRow[] = [
