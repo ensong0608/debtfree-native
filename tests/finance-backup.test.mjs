@@ -46,6 +46,24 @@ test('optional gross income and annual card-fee fields roundtrip; incomplete fee
  assert.equal(parsed.onboardingData.additionalIncomes[0].grossAmount,750);
  assert.equal(parsed.onboardingData.debts[0].annualFeeAmount,95);
  assert.equal(parsed.onboardingData.debts[0].annualFeeNextDueDate,'2026-12-15');
- const incomplete=clone(b); incomplete.onboardingData.debts[0].annualFeeNextDueDate=null;
- assert.throws(()=>parseNativeBackup(JSON.stringify(incomplete),owner),/set together/);
+  const incomplete=clone(b); incomplete.onboardingData.debts[0].annualFeeNextDueDate=null;
+  assert.throws(()=>parseNativeBackup(JSON.stringify(incomplete),owner),/set together/);
+});
+test('additional installment loan categories roundtrip distinctly in backups while rejecting HELOC',()=>{
+  const b=fixture();
+  b.onboardingData.debts.push(
+    {id:'hel',name:'Home Equity',category:'Home equity loan',balance:25000,originalBalance:30000,apr:7.5,minimumPayment:350,dueDay:10,creditLimit:null,createdAt:date,updatedAt:date},
+    {id:'sbl',name:'Shop Loan',category:'Small business loan',balance:12000,originalBalance:15000,apr:9.25,minimumPayment:420,dueDay:12,creditLimit:null,createdAt:date,updatedAt:date},
+    {id:'cbl',name:'Credit Builder',category:'Credit builder loan',balance:800,originalBalance:1000,apr:6.0,minimumPayment:45,dueDay:18,creditLimit:null,createdAt:date,updatedAt:date},
+  );
+  const {schema,version,...input}=b;
+  const exported=createNativeBackup(input,owner);
+  const parsed=parseNativeBackup(JSON.stringify(exported),owner).backup;
+  assert.deepEqual(
+    parsed.onboardingData.debts.slice(-3).map(d=>d.category),
+    ['Home equity loan','Small business loan','Credit builder loan'],
+  );
+  const withHeloc=clone(exported);
+  withHeloc.onboardingData.debts[0].category='HELOC';
+  assert.throws(()=>parseNativeBackup(JSON.stringify(withHeloc),owner),/debt category/);
 });

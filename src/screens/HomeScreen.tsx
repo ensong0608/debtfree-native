@@ -147,6 +147,9 @@ export const DEBT_CATEGORY_DROPDOWN_OPTIONS: readonly DropdownOption<DebtCategor
   { value: 'Auto loan', label: 'Auto loan', subtitle: 'Vehicle financing', icon: 'auto' },
   { value: 'Student loan', label: 'Student loan', subtitle: 'Higher education loan', icon: 'debt' },
   { value: 'Personal loan', label: 'Personal loan', subtitle: 'Unsecured installment loan', icon: 'debt' },
+  { value: 'Home equity loan', label: 'Home equity loan', subtitle: 'Fixed-term home equity loan', icon: 'homeLoan' },
+  { value: 'Small business loan', label: 'Small business loan', subtitle: 'Business installment loan', icon: 'debt' },
+  { value: 'Credit builder loan', label: 'Credit builder loan', subtitle: 'Credit-building installment loan', icon: 'debt' },
   { value: 'Medical debt', label: 'Medical debt', subtitle: 'Healthcare balance', icon: 'debt' },
   { value: 'Other loan', label: 'Other loan', subtitle: 'General debt obligation', icon: 'debt' },
 ];
@@ -1082,13 +1085,19 @@ export function HomeScreen({
     setShowSettings(false);
   }, []);
 
+  const startNewAccountDraft = useCallback(() => {
+    if (savingRef.current) return false;
+    clearErrors();
+    draftDebtIdRef.current = null;
+    draftDebtPaidTodayRef.current = {};
+    return true;
+  }, [clearErrors]);
+
   const openNewDebtEditor = useCallback((
     category: DebtCategory = 'Credit card',
     prefill?: { name?: string; minimumPayment?: string; dueDay?: string },
   ) => {
-    clearErrors();
-    draftDebtIdRef.current = null;
-    draftDebtPaidTodayRef.current = {};
+    if (!startNewAccountDraft()) return;
     debtEditorKeyRef.current += 1;
     setDebtEditorSession({
       key: debtEditorKeyRef.current,
@@ -1111,7 +1120,7 @@ export function HomeScreen({
       },
       initialShowMoreDetails: false,
     });
-  }, [clearErrors]);
+  }, [startNewAccountDraft]);
 
   const openEditDebtEditor = useCallback((item: DebtItem) => {
     clearErrors();
@@ -1173,11 +1182,12 @@ export function HomeScreen({
     }
     const balanceNum = parseMoneyInput(draft.balance, currencyCode, true);
     const aprNum = parsePercentInput(draft.apr);
+    const studentRepaymentUnset = draft.category === 'Student loan' && !draft.dueDay.trim();
     const minNum = balanceNum === null || aprNum === null
       ? null
       : draft.minimumMode === 'auto'
         ? estimateMinimumPayment(balanceNum, aprNum, currencyCode)
-        : parseMoneyInput(draft.minimumPayment, currencyCode);
+        : parseMoneyInput(studentRepaymentUnset && !draft.minimumPayment.trim() ? '0' : draft.minimumPayment, currencyCode);
     const escrowNum = draft.category === 'Mortgage' && draft.mortgageEscrow.trim()
       ? parseMoneyInput(draft.mortgageEscrow, currencyCode)
       : null;
@@ -1191,7 +1201,7 @@ export function HomeScreen({
     if (aprNum === null || aprNum < 0 || aprNum > 100) {
       throw new Error('Please enter a valid APR percentage between 0% and 100%.');
     }
-    if (minNum === null || minNum < 0 || (balanceNum > 0 && minNum <= 0)) {
+    if (minNum === null || minNum < 0 || (!studentRepaymentUnset && balanceNum > 0 && minNum <= 0)) {
       throw new Error(balanceNum > 0
         ? 'Please enter a minimum monthly payment greater than zero for a positive balance.'
         : 'Please enter a valid minimum monthly payment.');
@@ -1829,6 +1839,7 @@ export function HomeScreen({
       onUpsertCashAccount={onUpsertCashAccount}
       onDeleteCashAccount={onDeleteCashAccount}
       onReconcileCashAccount={onReconcileCashAccount}
+      onStartNewAccount={startNewAccountDraft}
       onSaveNewDebt={handleSaveNewDebt}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
@@ -1886,6 +1897,7 @@ export function HomeScreen({
     onUpsertCashAccount,
     onDeleteCashAccount,
     onReconcileCashAccount,
+    startNewAccountDraft,
     handleSaveNewDebt,
     renderTransactionDetails,
     cardLayoutOwnerKey,
@@ -2007,7 +2019,9 @@ export function HomeScreen({
       onSaveObligationSchedule={onSaveObligationSchedule}
       onEditDebt={debtId => navigate('debt', debtId)}
       onOpenLoanDetails={debtId => navigate('debt', `detail:${debtId}`)}
-      onAddLoan={(category, prefill) => openNewDebtEditor(category, prefill)}
+      onStartNewAccount={startNewAccountDraft}
+      onSaveNewDebt={handleSaveNewDebt}
+      onUpsertCashAccount={onUpsertCashAccount}
       onEditLoan={openEditDebtEditor}
       renderTransactionDetails={renderTransactionDetails}
       onSaveIncome={handleSaveBudgetIncome}
@@ -2042,7 +2056,9 @@ export function HomeScreen({
     onAddRecurringBill,
     onDeleteRecurringBill,
     onSaveObligationSchedule,
-    openNewDebtEditor,
+    startNewAccountDraft,
+    handleSaveNewDebt,
+    onUpsertCashAccount,
     openEditDebtEditor,
     renderTransactionDetails,
     handleSaveBudgetIncome,

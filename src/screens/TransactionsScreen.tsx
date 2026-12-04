@@ -1241,7 +1241,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       { key: 'subscriptions', label: 'Subscriptions', options: billOptions(bill => bill.category === 'subscription') },
       { key: 'utilities', label: 'Utilities', options: billOptions(bill => bill.category === 'utilities') },
       { key: 'insurance', label: 'Insurance', options: billOptions(bill => bill.category === 'insurance') },
-      { key: 'other', label: 'Other', options: [...debtOptions(debt => ['Personal loan', 'Student loan', 'Medical debt', 'Other loan'].includes(debt.category)), ...billOptions(bill => bill.category === 'other_bill')] },
+      { key: 'other', label: 'Other', options: [...debtOptions(debt => ['Personal loan', 'Student loan', 'Medical debt', 'Home equity loan', 'Small business loan', 'Credit builder loan', 'Other loan'].includes(debt.category)), ...billOptions(bill => bill.category === 'other_bill')] },
       { key: 'paid_off', label: 'Paid off accounts', options: archivedOptions },
     ] satisfies AccountTypeGroup[]).filter(group => group.options.length > 0);
   }, [debts, recurringBills, scopedRecurringBills, identityLoanBillPairs, archivedPaidOffDebtIds, trackingMode]);
@@ -1262,7 +1262,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       { key: 'home', label: 'Home', options: [...activeDebtOptions(debt => debt.category === 'Mortgage'), ...unpairedBillOptions(bill => bill.category === 'housing')] },
       { key: 'auto', label: 'Auto', options: activeDebtOptions(debt => debt.category === 'Auto loan') },
       { key: 'bills', label: 'Bills', options: unpairedBillOptions(bill => ['subscription', 'utilities', 'insurance', 'other_bill'].includes(bill.category)) },
-      { key: 'other', label: 'Other', options: activeDebtOptions(debt => ['Personal loan', 'Student loan', 'Medical debt', 'Other loan'].includes(debt.category)) },
+      { key: 'other', label: 'Other', options: activeDebtOptions(debt => ['Personal loan', 'Student loan', 'Medical debt', 'Home equity loan', 'Small business loan', 'Credit builder loan', 'Other loan'].includes(debt.category)) },
       { key: 'paid_off', label: 'Paid off', options: trackingMode === 'assets' ? [] : debts.filter(debt => archived.has(debt.id)).map(debt => ({ label: debt.name, id: `debt:${debt.id}` })) },
     ] satisfies AccountQuickGroup[]).filter(group => group.options.length > 0);
   }, [debts, recurringBills, scopedRecurringBills, identityLoanBillPairs, archivedPaidOffDebtIds, trackingMode]);
@@ -1653,6 +1653,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         { key: 'bulk-add', label: 'Bulk Add', icon: 'calendar', onPress: openBulkAdd },
         { key: 'add-transaction', label: 'Add Transaction', icon: 'creditCard', onPress: openAddTransaction },
       ] : undefined}
+      equalFabMenuItems
       addLabel="Add Transaction"
       onSegmentScrollNearEnd={handleSegmentScrollNearEnd}
       renderSegment={segment => (segment === 'Scheduled' ? (

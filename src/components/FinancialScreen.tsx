@@ -313,6 +313,7 @@ export function FinancialScreen({
   onAdd,
   addLabel = 'Add item',
   fabMenuItems,
+  equalFabMenuItems = false,
 }: {
   title: string;
   children?: ReactNode;
@@ -325,6 +326,7 @@ export function FinancialScreen({
   onAdd?: () => void;
   addLabel?: string;
   fabMenuItems?: readonly { key: string; label: string; icon?: AppIconName; onPress: () => void }[];
+  equalFabMenuItems?: boolean;
 }) {
   const { palette, isInspire } = useNativeAppearance();
   const tabRefresh = useTabRefresh();
@@ -652,7 +654,7 @@ export function FinancialScreen({
         </View>
         {menuOpen && fabMenuItems?.length ? <>
           <Pressable accessibilityLabel="Close add menu" onPress={() => setMenuOpen(false)} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.25)', zIndex: 18 }} />
-          <View style={{ position: 'absolute', right: 18, bottom: 84, zIndex: 19, gap: 8, alignItems: 'flex-end' }}>
+          <View style={{ position: 'absolute', right: 18, bottom: 84, zIndex: 19, gap: 8, alignItems: equalFabMenuItems ? 'stretch' : 'flex-end' }}>
             {fabMenuItems.map(item => <Pressable key={item.key} accessibilityRole="button" onPress={() => { setMenuOpen(false); item.onPress(); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 20, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, elevation: 5 }}><AppIcon name={item.icon ?? 'plus'} size={18} color={palette.brand} /><Text style={{ color: palette.text, fontWeight: '700' }}>{item.label}</Text></Pressable>)}
           </View>
         </> : null}

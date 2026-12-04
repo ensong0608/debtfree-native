@@ -1,6 +1,6 @@
 # DebtFree Native — Active Task Tracker
 
-- **Next Task ID:** `T-438`
+- **Next Task ID:** `T-439`
 - **Branch:** `BitLess/android-fix-integration`
 - **Archive (`T-001..T-349`):** `C:\Development\AI-Infrastructure\memory\debtfree-native\TRACKER_ARCHIVE_T001_T349.md`
 - **Rule:** Keep this file **under 100 lines**. Archive completed milestones periodically.
@@ -8,6 +8,7 @@
 ---
 
 ## Active
+- **`T-438` (IMPLEMENTED, VERIFICATION PENDING):** Shared account setup from Accounts and Budget, loan monthly payments and split terms, and equal Transactions add buttons. Changed UnifiedAccountEditorModal, BudgetScreen, DebtScreen, HomeScreen, FinancialScreen, TransactionsScreen and APP_CAPABILITIES. Distinct Home Equity, HELOC, Small Business and Credit Builder loan saves are blocked by category storage; HELOC also needs a revolving model. Independent verification requested separately.
 - **`T-437` (SOURCE VERIFIED, DEVICE BLOCKED)** Android integration based on `258dca5`. Recovered and integrated the T-436 visual patch plus approved earlier preview behavior. Android UI replay is blocked by the device daemon RPC protocol mismatch. Provenance and APK validation are recorded in the integration report.
 - **`T-407` (`DONE`):** Separated Plan (`Budget`) vs. Actual (`Expense`) for `Card Payments`: `src/screens/BudgetScreen.tsx` & `src/screens/HomeScreen.tsx` restored planned `extraMonthlyPayment` (`Minimums + planned extra` + single-line `Planned Extra`); `src/finance/budget.ts` added `summarizeExpenseDebtPayments` & renamed Expense `'debt'` category to `'Card Payments'`; `BudgetScreen.tsx` Expense `Card Payments` groups payments per card (`Min` + green `Extra`) with `Actual Extra` vs `Planned Extra`; updated `tests/finance-budget.test.mjs`, `tests/quiet-complexity.test.mjs`, & `APP_CAPABILITIES.md`. Verified `typecheck`, `lint` (`0` errors), `421/421` Node tests, validated standalone preview APK (`sha256: f5a8ef089c6f51cc04cf8e186e143e5d09f5f9d24edea23f197c21d9d47c9f2f`, `83,529,491` bytes), and installed on `emulator-5554`.
 - **`T-406` (`DONE`):** Reset multi-page sub-tabs (`Accounts`, `History`, `Budget`, `Overview`) and scroll to top on bottom-tab switches (`src/FiveTabShell.tsx`, `src/components/TabShellContext.tsx`, `src/components/FinancialScreen.tsx`, `src/screens/HomeScreen.tsx`), persisted Accounts sort across app restarts (`src/components/tab-preferences.ts`), and added History-parity date/search/type-filter/4-way-sort controls (without account selection) to Debt Account Transactions (`src/finance/transaction-history-filter.ts`, `src/components/DebtAccountTransactionsPanel.tsx`, `src/screens/DebtScreen.tsx`, `src/screens/TransactionsScreen.tsx`, `tests/ui-interaction-contracts.test.mjs`).
