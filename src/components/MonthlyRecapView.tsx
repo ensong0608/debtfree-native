@@ -237,15 +237,18 @@ export function MonthlyRecapView({
       let paidCount = 0;
       let onTimeCount = 0;
       let allPaidHaveDates = true;
-      const dots = scheduledRows.slice(0, 8).map(row => {
+      const paymentStatuses = scheduledRows.map(row => {
         const isPaid = row.state.status === 'paid';
         if (isPaid) paidCount += 1;
         const matched = row.state.confirmedMatch.matchedTransactions;
         if (isPaid && matched.length === 0) allPaidHaveDates = false;
         const isOnTime = isPaid && matched.length > 0 && matched.every(tx => tx.date <= row.dueDate);
         if (isOnTime) onTimeCount += 1;
-        return isCompletedMonth ? (allPaidHaveDates ? isOnTime : isPaid) : isPaid;
+        return { isPaid, isOnTime };
       });
+      const dots = paymentStatuses.slice(0, 8).map(({ isPaid, isOnTime }) =>
+        isCompletedMonth && allPaidHaveDates ? isOnTime : isPaid,
+      );
 
       if (isCompletedMonth) {
         if (allPaidHaveDates && onTimeCount > 0) {

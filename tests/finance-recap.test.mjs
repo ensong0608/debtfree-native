@@ -226,10 +226,10 @@ test('MonthlyRecapView uses Paid down wording, slim 3-month picker, AccountMark 
   const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
   assert.match(src, /Paid down/);
-  assert.match(src, /Card minimums covered/);
+  assert.match(src, /\$\{paidCount\} of \$\{scheduledRows\.length\} paid so far/);
   assert.match(src, /transactionsAccountIds: \[`debt:\$\{accountId\}`\]/);
   assert.match(src, /snapshotSelectedMonth: month/);
-  assert.match(src, /<SwipeProtectedHorizontalArea>/);
+  assert.match(src, /accessibilityLabel=\{monthLong\}[\s\S]*?\{monthShort\}/);
   assert.match(src, /<AppIcon name="chevronLeft"/);
   assert.match(src, /<AppIcon name="chevronRight"/);
   assert.doesNotMatch(src, /Loan split missing|Mortgage escrow|Principal unknown|Split needed/);

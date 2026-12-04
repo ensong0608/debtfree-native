@@ -42,6 +42,7 @@ import { type RecurringBill } from '../finance/recurring-bills';
 import {
   auditLegacyLoanPairings,
   hasUnresolvedLegacyLoanLinks,
+  linkedBillByDebtId,
   linkedDebtByBillId,
   type LoanBillPairingMap,
 } from '../finance/loan-bill-pairing';
@@ -1541,7 +1542,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     currentMonth={currentMonth}
                     today={today}
                     recurringBills={recurringBills}
-                    loanBillPairingByDebtId={loanBillPairingByDebtId}
+                    loanBillPairingByDebtId={linkedBillByDebtId(loanBillPairingByDebtId)}
                     historicalBillIdsByDebtId={historicalBillIdsByDebtId}
                     archivedPaidOffDebtIds={archivedPaidOffDebtIds}
                     plannedMonthlyPayment={plannedMonthlyPayment}
