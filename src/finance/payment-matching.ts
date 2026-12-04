@@ -984,7 +984,33 @@ export function createDebtMinimumPaymentTransaction(params: {
   };
 }
 
-/** Shared current/next and overdue obligation rows for Transactions → Scheduled. */
+export function shiftMonthString(monthStr: string, offset: number): string {
+  const [yearPart, monthPart] = monthStr.split('-').map(Number);
+  const totalMonths = yearPart * 12 + (monthPart - 1) + offset;
+  const year = Math.floor(totalMonths / 12);
+  const month = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
+export function sortScheduledObligationRows(rows: readonly ScheduledObligationRow[]): {
+  unpaid: ScheduledObligationRow[];
+  paid: ScheduledObligationRow[];
+  ordered: ScheduledObligationRow[];
+} {
+  const byDueDate = (a: ScheduledObligationRow, b: ScheduledObligationRow) =>
+    a.dueDate.localeCompare(b.dueDate) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  const unpaid: ScheduledObligationRow[] = [];
+  const paid: ScheduledObligationRow[] = [];
+  for (const row of rows) {
+    if (row.state.status === 'paid') paid.push(row);
+    else unpaid.push(row);
+  }
+  unpaid.sort(byDueDate);
+  paid.sort(byDueDate);
+  return { unpaid, paid, ordered: [...unpaid, ...paid] };
+}
+
+/** Shared historical, current/next, and overdue obligation rows for Transactions → Scheduled. */
 export function getScheduledObligationRows(params: {
   debts: readonly DebtItem[];
   recurringBills: readonly RecurringBill[];
@@ -995,6 +1021,7 @@ export function getScheduledObligationRows(params: {
   loanBillPairs?: Readonly<Record<string, string>>;
   excludedBillIds?: readonly string[];
   historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
+  pastMonths?: number;
 }): ScheduledObligationRow[] {
   const {
     debts,
@@ -1006,16 +1033,17 @@ export function getScheduledObligationRows(params: {
     loanBillPairs = {},
     excludedBillIds = [],
     historicalBillIdsByDebtId = {},
+    pastMonths = 0,
   } = params;
   const txIndex = buildTransactionObligationIndex(transactions, recurringBills, schedules);
   const linkedBillToDebt = new Map(Object.entries(loanBillPairs).map(([debtId, billId]) => [billId, debtId]));
   const excludedBills = new Set(excludedBillIds);
   const currentMonth = asOfDate.slice(0, 7);
-  const months = Array.from({ length: 12 }, (_, offset) => {
-    let month = currentMonth;
-    for (let step = 0; step < offset; step += 1) month = getNextMonthString(month);
-    return month;
-  });
+  const clampedPast = Math.max(0, Math.floor(pastMonths));
+  const months: string[] = [];
+  for (let offset = -clampedPast; offset < 12; offset += 1) {
+    months.push(shiftMonthString(currentMonth, offset));
+  }
   const rows = new Map<string, ScheduledObligationRow>();
   const add = (obligation: PaymentObligation, bill?: RecurringBill, debt?: DebtItem) => {
     const id = `${obligation.kind}:${obligation.id}:${obligation.dueDate}`;

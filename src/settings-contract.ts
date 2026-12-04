@@ -38,7 +38,7 @@ export const SHARED_SETTINGS_FIELDS = [
   'primaryIncomeName', 'primaryIncomeAmount', 'primaryGrossIncomeAmount', 'primaryPayFrequency',
   'primaryMonthlyIncome', 'additionalIncomes', 'strategy', 'extraMonthlyPayment',
   'obligationSchedules', 'debtPaymentSplitPlansByDebtId', 'billPaymentSplitPlansByBillId',
-  'mortgageEscrowByDebtId', 'mortgageExtraPaymentByDebtId', 'loanBillPairingByDebtId',
+  'mortgageEscrowByDebtId', 'loanPaymentBreakdownByDebtId', 'mortgageExtraPaymentByDebtId', 'loanBillPairingByDebtId',
   'recurringBillCategoryLabelByBillId', 'archivedPaidOffDebtIds',
   'promoTermsByDebtId', 'customPayoffOrder', 'minimumModeByDebtId', 'variableCategoryCaps', 'irregularBillScheduleByBillId',
   'variableCategoryRollovers',

@@ -1,33 +1,82 @@
 import {
+  formatCurrency,
+  resolveCurrencyOption,
+  type DebtCategory,
   type DebtItem,
   type PayoffStrategy,
 } from '../onboarding-domain';
 import { getCurrency } from './currencies';
 import { moneyFromMajor, type Money } from './money';
-import type { LedgerTransaction } from './ledger';
+import { calculateTransactionBalanceDelta, type LedgerTransaction } from './ledger';
+
+export type AccountHealthSummary = {
+  tone: 'positive' | 'caution' | 'neutral';
+  headline: string;
+  detail: string;
+};
 
 export type MonthlyDebtRecap = {
   month: string;
   totalDebtPaid: number;
+  principalPaid: number;
   minimumsCovered: number;
+  cardMinimumsRequired: number;
+  cardCount: number;
   extraPaid: number;
   newCharges: number;
   interestAndFees: number;
+  loanInterestPaid: number;
+  escrowPaid: number;
+  balanceAdjustments: number;
   refunds: number;
   debtBalanceDown: number;
+  hasUnknownLoanSplit: boolean;
   takeHomeIncome: number | null;
   extraPaidSharePercent: number | null;
   strategyLabel: 'Avalanche' | 'Snowball' | 'Custom';
   hasActivity: boolean;
+  accountHealth: AccountHealthSummary;
   accountBreakdowns: {
     accountId: string;
     name: string;
+    category: DebtCategory;
     paid: number;
+    principalPaid: number;
+    interestPaid: number;
+    escrowPaid: number;
+    hasUnknownSplit: boolean;
     extraPaid: number;
     charges: number;
     netReduction: number;
   }[];
 };
+
+/** Actual posted interest and fee minor units visible on a saved transaction (never estimates or escrow). */
+export function getTransactionVisibleInterestAndFeesMinor(tx: LedgerTransaction, currencyCode?: string): number {
+  if (currencyCode && tx.amount.currency !== currencyCode) {
+    throw new TypeError('Transaction currency does not match recap currency');
+  }
+  if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee' || tx.category === 'interest_adjustment') {
+    return tx.amount.minorUnits;
+  }
+  if (tx.category === 'payment') {
+    let minor = 0;
+    if (tx.interestAmount != null && tx.interestAmount.minorUnits > 0) {
+      if (currencyCode && tx.interestAmount.currency !== currencyCode) {
+        throw new TypeError('Transaction currency does not match recap currency');
+      }
+      minor += tx.interestAmount.minorUnits;
+    }
+    if (tx.feeAmount != null && tx.feeAmount.minorUnits > 0) {
+      if (currencyCode && tx.feeAmount.currency !== currencyCode) {
+        throw new TypeError('Transaction currency does not match recap currency');
+      }
+      minor += tx.feeAmount.minorUnits;
+    }
+    return minor;
+  }
+  return 0;
+}
 
 export type MonthlyDebtRecapParams = {
   month: string;
@@ -85,41 +134,87 @@ const transactionMonth = (tx: LedgerTransaction): string | null => {
   }
 };
 
-/** Summarizes confirmed, recorded debt activity for one calendar month. */
+/** Summarizes confirmed, recorded debt activity for one calendar month using ledger balance rules. */
 export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): MonthlyDebtRecap {
   const { month, transactions, debts, strategy, recordedTakeHome, currencyCode } = params;
   const debtById = new Map(debts.map(debt => [debt.id, debt]));
   const monthTxs = transactions.filter(tx => tx.date.slice(0, 7) === month && isConfirmedDebtTransaction(tx, debtById));
   const paidByAccountId = new Map<string, number>();
+  const principalByAccountId = new Map<string, number>();
+  const loanInterestByAccountId = new Map<string, number>();
+  const escrowByAccountId = new Map<string, number>();
+  const unknownSplitAccounts = new Set<string>();
   const chargesByAccountId = new Map<string, number>();
-  const interestAndFeesByAccountId = new Map<string, number>();
-  const refundsByAccountId = new Map<string, number>();
+  const netReductionByAccountId = new Map<string, number>();
   const accountActivity = new Set<string>();
   let totalDebtPaidMinor = 0;
+  let principalPaidMinor = 0;
   let newChargesMinor = 0;
   let interestAndFeesMinor = 0;
+  let loanInterestMinor = 0;
+  let escrowPaidMinor = 0;
+  let balanceAdjustmentsMinor = 0;
   let refundsMinor = 0;
+  let totalNetReductionMinor = 0;
 
   for (const tx of monthTxs) {
     const accountId = tx.accountId!;
+    const debt = debtById.get(accountId)!;
+    const isInstallmentLoan = debt.category === 'Mortgage' || debt.category === 'Auto loan';
     const amount = minorUnits(tx.amount, currencyCode);
     accountActivity.add(accountId);
+
+    const deltaMinor = calculateTransactionBalanceDelta(tx, debt.category).minorUnits;
+    const reductionMinor = -deltaMinor;
+    totalNetReductionMinor += reductionMinor;
+    netReductionByAccountId.set(accountId, (netReductionByAccountId.get(accountId) ?? 0) + reductionMinor);
+
+    interestAndFeesMinor += getTransactionVisibleInterestAndFeesMinor(tx, currencyCode);
+
     if (tx.category === 'payment') {
       totalDebtPaidMinor += amount;
       paidByAccountId.set(accountId, (paidByAccountId.get(accountId) ?? 0) + amount);
+      if (tx.principalAmount != null) {
+        const principal = minorUnits(tx.principalAmount, currencyCode);
+        principalPaidMinor += principal;
+        principalByAccountId.set(accountId, (principalByAccountId.get(accountId) ?? 0) + principal);
+      } else if (isInstallmentLoan) {
+        unknownSplitAccounts.add(accountId);
+      } else {
+        principalPaidMinor += amount;
+        principalByAccountId.set(accountId, (principalByAccountId.get(accountId) ?? 0) + amount);
+      }
+      if (tx.interestAmount != null) {
+        const interest = minorUnits(tx.interestAmount, currencyCode);
+        loanInterestMinor += interest;
+        loanInterestByAccountId.set(accountId, (loanInterestByAccountId.get(accountId) ?? 0) + interest);
+      }
+      if (tx.escrowAmount != null) {
+        const escrow = minorUnits(tx.escrowAmount, currencyCode);
+        escrowPaidMinor += escrow;
+        escrowByAccountId.set(accountId, (escrowByAccountId.get(accountId) ?? 0) + escrow);
+      }
     } else if (tx.category === 'purchase' || tx.category === 'utilities' || tx.category === 'subscription') {
       newChargesMinor += amount;
       chargesByAccountId.set(accountId, (chargesByAccountId.get(accountId) ?? 0) + amount);
-    } else if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee') {
-      interestAndFeesMinor += amount;
-      interestAndFeesByAccountId.set(accountId, (interestAndFeesByAccountId.get(accountId) ?? 0) + amount);
+    } else if (tx.category === 'balance_adjustment') {
+      balanceAdjustmentsMinor += amount;
     } else if (tx.category === 'refund' || tx.category === 'credit_adjustment') {
       refundsMinor += amount;
-      refundsByAccountId.set(accountId, (refundsByAccountId.get(accountId) ?? 0) + amount);
     }
   }
 
   let minimumsCoveredMinor = 0;
+  let cardMinimumsRequiredMinor = 0;
+  let cardCount = 0;
+  for (const debt of debts) {
+    if (debt.category === 'Credit card') {
+      cardCount += 1;
+      if (debt.minimumPayment > 0) {
+        cardMinimumsRequiredMinor += moneyFromMajor(debt.minimumPayment, currencyCode).minorUnits;
+      }
+    }
+  }
   let extraPaidMinor = 0;
   const accountBreakdowns = [...accountActivity].map(accountId => {
     const debt = debtById.get(accountId)!;
@@ -127,43 +222,106 @@ export function summarizeMonthlyDebtRecap(params: MonthlyDebtRecapParams): Month
     const minimumMinor = debt.minimumPayment > 0 ? moneyFromMajor(debt.minimumPayment, currencyCode).minorUnits : 0;
     const accountMinimum = Math.min(paidMinor, minimumMinor);
     const accountExtra = Math.max(0, paidMinor - minimumMinor);
-    minimumsCoveredMinor += accountMinimum;
+    if (debt.category === 'Credit card') {
+      minimumsCoveredMinor += accountMinimum;
+    }
     extraPaidMinor += accountExtra;
     const chargesMinor = chargesByAccountId.get(accountId) ?? 0;
-    const accountRefunds = refundsByAccountId.get(accountId) ?? 0;
-    const accountInterestAndFees = interestAndFeesByAccountId.get(accountId) ?? 0;
+    const netReductionMinor = netReductionByAccountId.get(accountId) ?? 0;
     return {
       accountId,
       name: debt.name,
+      category: debt.category,
       paid: toMajor(paidMinor, currencyCode),
+      principalPaid: toMajor(principalByAccountId.get(accountId) ?? 0, currencyCode),
+      interestPaid: toMajor(loanInterestByAccountId.get(accountId) ?? 0, currencyCode),
+      escrowPaid: toMajor(escrowByAccountId.get(accountId) ?? 0, currencyCode),
+      hasUnknownSplit: unknownSplitAccounts.has(accountId),
       extraPaid: toMajor(accountExtra, currencyCode),
       charges: toMajor(chargesMinor, currencyCode),
-      netReduction: toMajor(paidMinor + accountRefunds - chargesMinor - accountInterestAndFees, currencyCode),
+      netReduction: toMajor(netReductionMinor, currencyCode),
     };
   }).sort((a, b) => b.netReduction - a.netReduction || b.paid - a.paid);
 
-  const totalMinor = totalDebtPaidMinor + refundsMinor - newChargesMinor - interestAndFeesMinor;
   const takeHomeIncome = recordedTakeHome !== undefined && Number.isFinite(recordedTakeHome) && recordedTakeHome > 0
     ? recordedTakeHome
     : null;
   const extraPaid = toMajor(extraPaidMinor, currencyCode);
+  const debtBalanceDown = toMajor(totalNetReductionMinor, currencyCode);
+  const totalDebtPaid = toMajor(totalDebtPaidMinor, currencyCode);
+  const hasUnknownLoanSplit = unknownSplitAccounts.size > 0;
+  const currencySymbol = resolveCurrencyOption({ currencyCode }).symbol;
+  const accountHealth = buildAccountHealthSummary({
+    hasActivity: monthTxs.length > 0,
+    totalDebtPaid,
+    extraPaid,
+    debtBalanceDown,
+    hasUnknownLoanSplit,
+    currencySymbol,
+  });
 
   return {
     month,
-    totalDebtPaid: toMajor(totalDebtPaidMinor, currencyCode),
+    totalDebtPaid,
+    principalPaid: toMajor(principalPaidMinor, currencyCode),
     minimumsCovered: toMajor(minimumsCoveredMinor, currencyCode),
+    cardMinimumsRequired: toMajor(cardMinimumsRequiredMinor, currencyCode),
+    cardCount,
     extraPaid,
     newCharges: toMajor(newChargesMinor, currencyCode),
     interestAndFees: toMajor(interestAndFeesMinor, currencyCode),
+    loanInterestPaid: toMajor(loanInterestMinor, currencyCode),
+    escrowPaid: toMajor(escrowPaidMinor, currencyCode),
+    balanceAdjustments: toMajor(balanceAdjustmentsMinor, currencyCode),
     refunds: toMajor(refundsMinor, currencyCode),
-    debtBalanceDown: toMajor(totalMinor, currencyCode),
+    debtBalanceDown,
+    hasUnknownLoanSplit,
     takeHomeIncome,
     extraPaidSharePercent: takeHomeIncome !== null
       ? (extraPaid > 0 ? Math.round((extraPaid / takeHomeIncome) * 1000) / 10 : 0)
       : null,
     strategyLabel: strategyName(strategy),
     hasActivity: monthTxs.length > 0,
+    accountHealth,
     accountBreakdowns,
+  };
+}
+
+function buildAccountHealthSummary(params: {
+  hasActivity: boolean;
+  totalDebtPaid: number;
+  extraPaid: number;
+  debtBalanceDown: number;
+  hasUnknownLoanSplit: boolean;
+  currencySymbol: string;
+}): AccountHealthSummary {
+  const { hasActivity, debtBalanceDown, currencySymbol } = params;
+  const fmt = (val: number) => formatCurrency(Math.abs(val), currencySymbol);
+  if (!hasActivity) {
+    return {
+      tone: 'neutral',
+      headline: 'Record a payment this month to see your progress.',
+      detail: '',
+    };
+  }
+  if (debtBalanceDown > 0) {
+    return {
+      tone: 'positive',
+      headline: `You paid down ${fmt(debtBalanceDown)}. Keep it going!`,
+      detail: '',
+    };
+  }
+  if (debtBalanceDown < 0) {
+    return {
+      tone: 'caution',
+      headline: `Balances rose ${fmt(debtBalanceDown)} — try holding off new charges next month.`,
+      detail: '',
+    };
+  }
+  return {
+    tone: 'neutral',
+    headline: 'Balances held steady — even a small extra payment starts the drop.',
+    detail: '',
   };
 }
 

@@ -10,7 +10,7 @@ import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHoriz
 import { HeroGradient } from '../components/HeroGradient';
 import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
-import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
+import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, validateLoanPaymentBreakdownDraft, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type LoanPaymentBreakdownDefault, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
 import { CashAccountsSection } from '../components/CashAccountsSection';
 import { DebtAccountTransactionsPanel } from '../components/DebtAccountTransactionsPanel';
 import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
@@ -320,7 +320,7 @@ export const DebtScreen = memo(function DebtScreen({
   archivedPaidOffDebtIds = EMPTY_ARCHIVED_DEBT_IDS,
   onAdd, onEdit: _onEdit, onSaveDebtDetails, onMarkPaid, onRemove, onReconcile, onSettings, initialSelectedId, initialSection, onDismiss,
   strategy = plan.strategy, extraMonthlyPayment = plan.extraMonthlyPayment, onStrategy, onExtra,
-  mortgageEscrowByDebtId = {}, mortgageExtraPaymentByDebtId = {}, onMortgageExtra,
+  mortgageEscrowByDebtId = {}, loanPaymentBreakdownByDebtId = {}, mortgageExtraPaymentByDebtId = {}, onMortgageExtra,
   recurringBills = [], loanBillPairings = {}, obligationSchedules,
   householdTimeZone,
   canEdit = true,
@@ -371,6 +371,7 @@ export const DebtScreen = memo(function DebtScreen({
   onStrategy?: (strategy: PayoffStrategy) => Promise<void>;
   onExtra?: (amount: number) => Promise<void>;
   mortgageEscrowByDebtId?: Record<string, number>;
+  loanPaymentBreakdownByDebtId?: Record<string, LoanPaymentBreakdownDefault>;
   mortgageExtraPaymentByDebtId?: Record<string, number>;
   onMortgageExtra?: (debtId: string, amount: number) => Promise<void>;
   recurringBills?: RecurringBill[];
@@ -1073,9 +1074,10 @@ export const DebtScreen = memo(function DebtScreen({
   };
   const selected = debts.find(item => item.id === selectedId) ?? null;
   const selectedEscrow = selected ? mortgageEscrowByDebtId[selected.id] : undefined;
+  const selectedBreakdown = selected ? loanPaymentBreakdownByDebtId[selected.id] : undefined;
   const selectedPromo = selected ? promoTermsByDebtId?.[selected.id] : undefined;
   const expectedDetailKey = selected
-    ? `${selected.id}:${selected.updatedAt}:${selected.serverVersion ?? ''}:${selectedEscrow ?? ''}:${selected.balance}:${selected.apr}:${selected.minimumPayment}:${selected.name}:${selected.category}:${selected.dueDay ?? ''}:${selected.originalBalance ?? ''}:${selected.creditLimit ?? ''}:${selected.annualFeeAmount ?? ''}:${selected.annualFeeNextDueDate ?? ''}:${currencyCode}:${JSON.stringify(selectedPromo)}`
+    ? `${selected.id}:${selected.updatedAt}:${selected.serverVersion ?? ''}:${selectedEscrow ?? ''}:${selectedBreakdown?.principal ?? ''}:${selectedBreakdown?.interest ?? ''}:${selected.balance}:${selected.apr}:${selected.minimumPayment}:${selected.name}:${selected.category}:${selected.dueDay ?? ''}:${selected.originalBalance ?? ''}:${selected.creditLimit ?? ''}:${selected.annualFeeAmount ?? ''}:${selected.annualFeeNextDueDate ?? ''}:${currencyCode}:${JSON.stringify(selectedPromo)}`
     : '';
   const baseDetailDraft: PromoDetailDraft = selected
     ? {
@@ -1087,6 +1089,8 @@ export const DebtScreen = memo(function DebtScreen({
         minimumPayment: formatEditableMoney(selected.minimumPayment, currencyCode),
         minimumMode: persistedMinimumModes?.[selected.id] ?? minimumModeByDebtId[selected.id] ?? 'manual',
         mortgageEscrow: selectedEscrow !== undefined ? formatEditableMoney(selectedEscrow, currencyCode) : '',
+        defaultPrincipal: selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.principal, currencyCode) : '',
+        defaultInterest: selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.interest, currencyCode) : '',
         dueDay: selected.dueDay !== null ? String(selected.dueDay) : '',
         creditLimit: selected.creditLimit !== null ? formatEditableMoney(selected.creditLimit, currencyCode) : '',
         annualFeeAmount: selected.annualFeeAmount != null ? formatEditableMoney(selected.annualFeeAmount, currencyCode) : '',
@@ -1102,6 +1106,8 @@ export const DebtScreen = memo(function DebtScreen({
         minimumPayment: '',
         minimumMode: 'manual',
         mortgageEscrow: '',
+        defaultPrincipal: '',
+        defaultInterest: '',
         dueDay: '',
         creditLimit: '',
         annualFeeAmount: '',
@@ -1135,6 +1141,8 @@ export const DebtScreen = memo(function DebtScreen({
       ? detailAutoEstimatedMin !== selected.minimumPayment
       : detailDraft.minimumPayment !== formatEditableMoney(selected.minimumPayment, currencyCode)) ||
     detailDraft.mortgageEscrow !== (selectedEscrow !== undefined ? formatEditableMoney(selectedEscrow, currencyCode) : '') ||
+    (detailDraft.defaultPrincipal ?? '') !== (selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.principal, currencyCode) : '') ||
+    (detailDraft.defaultInterest ?? '') !== (selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.interest, currencyCode) : '') ||
     detailDraft.dueDay !== (selected.dueDay !== null ? String(selected.dueDay) : '') ||
     detailDraft.creditLimit !== (selected.creditLimit !== null ? formatEditableMoney(selected.creditLimit, currencyCode) : '') ||
     detailDraft.annualFeeAmount !== (selected.annualFeeAmount != null ? formatEditableMoney(selected.annualFeeAmount, currencyCode) : '') ||
@@ -2538,9 +2546,36 @@ export const DebtScreen = memo(function DebtScreen({
           const detailMoneyInputStyle = [detailInlineInputStyle, { width: 96, minWidth: 0, flexGrow: 0, flexShrink: 1 }];
           const parsedDetailDueDay = detailDraft.dueDay.trim() ? Number(detailDraft.dueDay.trim()) : null;
           const showCreditCardFields = detailDraft.category === 'Credit card';
+          const isInstallmentLoan = detailDraft.category === 'Mortgage' || detailDraft.category === 'Auto loan';
+          const detailParsedMin = detailDraft.minimumMode === 'auto'
+            ? detailAutoEstimatedMin
+            : (parseMoneyInput(detailDraft.minimumPayment, currencyCode) ?? 0);
+          const detailParsedEscrow = detailDraft.category === 'Mortgage' && detailDraft.mortgageEscrow.trim()
+            ? (parseMoneyInput(detailDraft.mortgageEscrow, currencyCode) ?? 0)
+            : 0;
+          const detailBreakdownCheck = isInstallmentLoan ? validateLoanPaymentBreakdownDraft({
+            category: detailDraft.category,
+            minimumPayment: detailParsedMin,
+            principalInput: detailDraft.defaultPrincipal ?? '',
+            interestInput: detailDraft.defaultInterest ?? '',
+            escrowInput: detailDraft.mortgageEscrow,
+            currencyCode,
+          }) : null;
+          const detailSuggestedSplit = isInstallmentLoan && detailParsedBalance !== null && detailParsedBalance > 0 && detailParsedMin > 0 && detailParsedApr !== null && detailParsedApr >= 0
+            ? suggestLoanPaymentSplit({
+                balance: detailParsedBalance,
+                aprPercent: detailParsedApr,
+                paymentAmount: detailParsedMin,
+                escrowAmount: detailDraft.category === 'Mortgage' ? detailParsedEscrow : 0,
+                currencyCode,
+              })
+            : null;
+          const hasDefaultBreakdown = Boolean((detailDraft.defaultPrincipal ?? '').trim() || (detailDraft.defaultInterest ?? '').trim());
           const advancedOptionalCount = [
             detailDraft.originalBalance.trim(),
             detailDraft.category === 'Mortgage' ? detailDraft.mortgageEscrow.trim() : '',
+            isInstallmentLoan && (detailDraft.defaultPrincipal ?? '').trim() ? 'principal' : '',
+            isInstallmentLoan && (detailDraft.defaultInterest ?? '').trim() ? 'interest' : '',
             showCreditCardFields ? detailDraft.creditLimit.trim() : '',
             showCreditCardFields ? detailDraft.annualFeeAmount.trim() : '',
             showCreditCardFields ? detailDraft.annualFeeNextDate.trim() : '',
@@ -2737,7 +2772,11 @@ export const DebtScreen = memo(function DebtScreen({
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>Advanced</Text>
                 <Text style={[ui.small, { color: palette.muted }]}>
-                  {advancedOptionalCount > 0 ? `${advancedOptionalCount} optional set` : 'Optional terms & promo APR'}
+                  {advancedOptionalCount > 0
+                    ? `${advancedOptionalCount} optional set`
+                    : isInstallmentLoan
+                      ? 'Principal, interest & loan terms'
+                      : 'Optional terms & promo APR'}
                 </Text>
               </View>
               <AppIcon name={detailAdvancedOpen ? 'chevronDown' : 'chevronRight'} size={16} color={palette.brand} />
@@ -2745,7 +2784,7 @@ export const DebtScreen = memo(function DebtScreen({
 
             {detailAdvancedOpen ? (
               <>
-                <View style={[detailRowStyle, (detailDraft.category === 'Mortgage' || showCreditCardFields) ? detailRowBorderStyle : undefined]}>
+                <View style={[detailRowStyle, (isInstallmentLoan || showCreditCardFields) ? detailRowBorderStyle : undefined]}>
                   <Text style={[ui.text, { color: palette.muted }]}>Original balance</Text>
                   <View style={detailPillStyle}>
                     <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
@@ -2764,25 +2803,114 @@ export const DebtScreen = memo(function DebtScreen({
                   </View>
                 </View>
 
-                {detailDraft.category === 'Mortgage' ? (
-                  <View style={detailRowStyle}>
-                    <Text style={[ui.text, { color: palette.muted }]}>Monthly escrow</Text>
-                    <View style={detailPillStyle}>
-                      <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
-                      <TextInput
-                        editable={canEdit}
-                        accessibilityLabel="Monthly escrow"
-                        style={detailMoneyInputStyle}
-                        keyboardType="decimal-pad"
-                        value={formatDetailMoneyDisplay(detailDraft.mortgageEscrow, currencyCode, detailFocusedField === 'mortgageEscrow')}
-                        onFocus={() => setDetailFocusedField('mortgageEscrow')}
-                        onBlur={() => setDetailFocusedField(current => current === 'mortgageEscrow' ? null : current)}
-                        onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, mortgageEscrow: acceptMoneyEdit(prev.mortgageEscrow, value, currencyCode) })); }}
-                        placeholder="Optional"
-                        placeholderTextColor={palette.muted}
-                      />
+                {isInstallmentLoan ? (
+                  <>
+                    <View style={[detailRowStyle, detailRowBorderStyle]}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
+                          <Text style={[ui.text, { color: palette.text, fontWeight: '700' }]}>Payment breakdown</Text>
+                          <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: hasDefaultBreakdown ? palette.selection : palette.raised, borderWidth: 1, borderColor: hasDefaultBreakdown ? palette.brand : palette.border }}>
+                            <Text style={{ color: hasDefaultBreakdown ? palette.text : palette.muted, fontSize: 10.5, fontWeight: '700' }}>
+                              {hasDefaultBreakdown ? 'Saved default' : 'Estimate'}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={[ui.small, { color: palette.muted }]}>Future defaults only · Past entries unchanged</Text>
+                      </View>
+                      {canEdit && hasDefaultBreakdown ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear default payment breakdown"
+                          onPress={() => updateDetailDraft(prev => ({ ...prev, defaultPrincipal: '', defaultInterest: '' }))}
+                          style={{ paddingHorizontal: 8, paddingVertical: 6 }}
+                        >
+                          <Text style={{ color: palette.brand, fontSize: 12, fontWeight: '700' }}>Clear</Text>
+                        </Pressable>
+                      ) : canEdit && detailSuggestedSplit ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Use estimated principal and interest"
+                          onPress={() => updateDetailDraft(prev => ({
+                            ...prev,
+                            defaultPrincipal: formatEditableMoney(detailSuggestedSplit.principal, currencyCode),
+                            defaultInterest: formatEditableMoney(detailSuggestedSplit.interest, currencyCode),
+                          }))}
+                          style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
+                        >
+                          <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '700' }}>Use estimate</Text>
+                        </Pressable>
+                      ) : null}
                     </View>
-                  </View>
+
+                    <View style={[detailRowStyle, detailRowBorderStyle]}>
+                      <Text style={[ui.text, { color: palette.muted }]}>Principal</Text>
+                      <View style={detailPillStyle}>
+                        <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
+                        <TextInput
+                          editable={canEdit}
+                          accessibilityLabel="Default principal"
+                          style={detailMoneyInputStyle}
+                          keyboardType="decimal-pad"
+                          value={formatDetailMoneyDisplay(detailDraft.defaultPrincipal ?? '', currencyCode, detailFocusedField === 'defaultPrincipal')}
+                          onFocus={() => setDetailFocusedField('defaultPrincipal')}
+                          onBlur={() => setDetailFocusedField(current => current === 'defaultPrincipal' ? null : current)}
+                          onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, defaultPrincipal: acceptMoneyEdit(prev.defaultPrincipal ?? '', value, currencyCode) })); }}
+                          placeholder={detailSuggestedSplit ? formatEditableMoney(detailSuggestedSplit.principal, currencyCode) : 'Optional'}
+                          placeholderTextColor={palette.muted}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={[detailRowStyle, detailDraft.category === 'Mortgage' ? detailRowBorderStyle : undefined]}>
+                      <Text style={[ui.text, { color: palette.muted }]}>Interest</Text>
+                      <View style={detailPillStyle}>
+                        <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
+                        <TextInput
+                          editable={canEdit}
+                          accessibilityLabel="Default interest"
+                          style={detailMoneyInputStyle}
+                          keyboardType="decimal-pad"
+                          value={formatDetailMoneyDisplay(detailDraft.defaultInterest ?? '', currencyCode, detailFocusedField === 'defaultInterest')}
+                          onFocus={() => setDetailFocusedField('defaultInterest')}
+                          onBlur={() => setDetailFocusedField(current => current === 'defaultInterest' ? null : current)}
+                          onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, defaultInterest: acceptMoneyEdit(prev.defaultInterest ?? '', value, currencyCode) })); }}
+                          placeholder={detailSuggestedSplit ? formatEditableMoney(detailSuggestedSplit.interest, currencyCode) : 'Optional'}
+                          placeholderTextColor={palette.muted}
+                        />
+                      </View>
+                    </View>
+
+                    {detailDraft.category === 'Mortgage' ? (
+                      <View style={detailRowStyle}>
+                        <Text style={[ui.text, { color: palette.muted }]}>Monthly escrow</Text>
+                        <View style={detailPillStyle}>
+                          <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
+                          <TextInput
+                            editable={canEdit}
+                            accessibilityLabel="Monthly escrow"
+                            style={detailMoneyInputStyle}
+                            keyboardType="decimal-pad"
+                            value={formatDetailMoneyDisplay(detailDraft.mortgageEscrow, currencyCode, detailFocusedField === 'mortgageEscrow')}
+                            onFocus={() => setDetailFocusedField('mortgageEscrow')}
+                            onBlur={() => setDetailFocusedField(current => current === 'mortgageEscrow' ? null : current)}
+                            onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, mortgageEscrow: acceptMoneyEdit(prev.mortgageEscrow, value, currencyCode) })); }}
+                            placeholder="Optional"
+                            placeholderTextColor={palette.muted}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {hasDefaultBreakdown && detailBreakdownCheck && !detailBreakdownCheck.valid ? (
+                      <Text accessibilityRole="alert" style={[ui.small, { color: palette.neg, paddingBottom: 8 }]}>
+                        {detailBreakdownCheck.error}
+                      </Text>
+                    ) : hasDefaultBreakdown && detailBreakdownCheck?.valid && detailBreakdownCheck.breakdown ? (
+                      <Text style={[ui.small, { color: palette.posInk, fontWeight: '700', paddingBottom: 8 }]}>
+                        {`Matches ${formatCurrency(detailParsedMin, currencySymbol)} monthly payment`}
+                      </Text>
+                    ) : null}
+                  </>
                 ) : null}
 
                 {showCreditCardFields ? (

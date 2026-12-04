@@ -1131,12 +1131,14 @@ function settingsAfterDebtDeletion(data: UserOnboardingData, debtId: string, bil
   delete minimumModeByDebtId[debtId];
   if (billId) delete irregularBillScheduleByBillId[billId];
   const mortgageEscrowByDebtId = { ...(data.mortgageEscrowByDebtId ?? {}) };
+  const loanPaymentBreakdownByDebtId = { ...(data.loanPaymentBreakdownByDebtId ?? {}) };
   const mortgageExtraPaymentByDebtId = { ...(data.mortgageExtraPaymentByDebtId ?? {}) };
   const debtPaymentSplitPlansByDebtId = { ...(data.debtPaymentSplitPlansByDebtId ?? {}) };
   const billPaymentSplitPlansByBillId = { ...(data.billPaymentSplitPlansByBillId ?? {}) };
   const recurringBillCategoryLabelByBillId = { ...(data.recurringBillCategoryLabelByBillId ?? {}) };
   const obligationSchedules = { ...(data.obligationSchedules ?? {}) };
   delete mortgageEscrowByDebtId[debtId];
+  delete loanPaymentBreakdownByDebtId[debtId];
   delete mortgageExtraPaymentByDebtId[debtId];
   delete debtPaymentSplitPlansByDebtId[debtId];
   delete obligationSchedules[`debt:${debtId}`];
@@ -1152,6 +1154,7 @@ function settingsAfterDebtDeletion(data: UserOnboardingData, debtId: string, bil
     promoTermsByDebtId, minimumModeByDebtId, irregularBillScheduleByBillId,
     customPayoffOrder: data.customPayoffOrder?.filter(id => id !== debtId),
     mortgageEscrowByDebtId,
+    loanPaymentBreakdownByDebtId,
     mortgageExtraPaymentByDebtId,
     debtPaymentSplitPlansByDebtId,
     billPaymentSplitPlansByBillId,

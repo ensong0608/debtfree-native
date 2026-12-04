@@ -360,7 +360,7 @@ export function calculateCategoryBreakdown(params: {
   const income = roundedAmount(monthlyIncome, currency);
   const debt = roundedAmount(Math.max(0, monthlyDebtPlanPayment - (params.pairedDebtMinimums ?? 0)), currency);
   return [
-    { categoryKey: 'debt', label: 'Card Payments', amount: debt, percentOfIncome: percentage(debt, income), count: params.debtAccountCount ?? 1 },
+    { categoryKey: 'debt', label: 'Cards', amount: debt, percentOfIncome: percentage(debt, income), count: params.debtAccountCount ?? 1 },
     ...Object.entries(categoryTotals).map(([key, data]) => {
       const amount = moneyToMajor(data.total);
       return { categoryKey: key, label: data.label, amount, percentOfIncome: percentage(amount, income), count: data.count };
@@ -572,7 +572,7 @@ export function summarizeMonthlyExpenses(params: {
         } else if (debt?.category === 'Auto loan') {
           onClassified('custom:transportation', 'Auto', 'payment', tx);
         } else {
-          onClassified('debt', 'Card Payments', 'payment', tx);
+          onClassified('debt', 'Cards', 'payment', tx);
         }
         continue;
       }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { buildForecastPaydayWindows } from '../src/finance/forecast.ts';
 import { makeMoney } from '../src/finance/money.ts';
 
@@ -40,7 +41,8 @@ function assertWindowsReconcile(result) {
   assert.equal(result.windows.reduce((sum, window) => sum + minorUnits(window.incomeTotal), 0), minorUnits(result.totalIn));
   assert.equal(result.windows.reduce((sum, window) => sum + minorUnits(window.windowNet), 0), minorUnits(result.projectedInMinusOut));
   for (const window of result.windows) {
-    assert.equal(window.bills.reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.billsTotal));
+    assert.equal(window.bills.filter(item => item.affectsCashOut).reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.billsTotal));
+    assert.equal(window.bills.filter(item => !item.affectsCashOut).reduce((sum, item) => sum + minorUnits(item.amount), 0), minorUnits(window.cardChargesTotal));
   }
 }
 
@@ -68,18 +70,24 @@ test('groups exact same-day paydays, before-payday bills, and bills through each
 
   assert.equal(result.horizonDays, 30);
   assert.equal(result.totalIn, 7400.60);
-  assert.equal(result.totalOut, 777.66);
-  assert.equal(result.projectedInMinusOut, 6622.94);
+  assert.equal(result.totalOut, 795.17);
+  assert.equal(result.projectedInMinusOut, 6605.43);
   assert.equal(result.paydayCount, 2);
-  assert.equal(result.billCount, 4);
+  assert.equal(result.billCount, 5);
   assert.deepEqual(result.windows.map(window => [window.kind, window.paydayDate]), [
-    ['before_first_payday', null],
+    ['previous_payday', '2026-11-27'],
     ['payday', '2026-12-11'],
     ['payday', '2026-12-25'],
   ]);
-  assert.equal(result.windows[0].bills[0].label, 'Rent');
-  assert.equal(result.windows[0].billsTotal, 500.05);
-  assert.equal(result.windows[0].windowNet, -500.05);
+  assert.equal(result.windows[0].budgetMonth, '2026-11');
+  assert.equal(result.windows[0].incomeTotal, 0);
+  assert.equal(result.windows[0].priorIncomeTotal, 3700.30);
+  assert.deepEqual(result.windows[0].bills.map(item => [item.label, item.date, item.status]), [
+    ['Card fee', '2026-11-29', 'overdue'],
+    ['Rent', '2026-12-05', 'upcoming'],
+  ]);
+  assert.equal(result.windows[0].billsTotal, 517.56);
+  assert.equal(result.windows[0].windowNet, -517.56);
   assert.deepEqual(result.windows[1].sources.map(source => source.name), ['Papi', 'Mama']);
   assert.equal(result.windows[1].incomeTotal, 3700.30);
   assert.equal(result.windows[1].billsTotal, 260.10);
@@ -92,7 +100,7 @@ test('groups exact same-day paydays, before-payday bills, and bills through each
   assertWindowsReconcile(result);
 });
 
-test('omits an empty pre-payday group and reconciles payday windows exactly', () => {
+test('keeps previous payday context with no pre-payday bills and reconciles payday windows exactly', () => {
   const result = buildForecastPaydayWindows({
     ...empty,
     todayDate: '2026-12-01',
@@ -103,12 +111,19 @@ test('omits an empty pre-payday group and reconciles payday windows exactly', ()
     primaryPaydayDate: '2026-12-11',
     recurringBills: [
       bill('internet', 'Internet', 6003, 18, 'utilities'),
-      bill('card-fee', 'Card fee', 1751, 29, 'other_bill'),
+      { ...bill('card-fee', 'Card fee', 1751, 29, 'other_bill'), createdAt: '2026-12-01T00:00:00Z' },
     ],
   });
 
   assert.equal(result.windows.some(window => window.kind === 'before_first_payday'), false);
-  assert.deepEqual(result.windows.map(window => window.paydayDate), ['2026-12-11', '2026-12-25']);
+  assert.deepEqual(result.windows.map(window => [window.kind, window.paydayDate]), [
+    ['previous_payday', '2026-11-27'],
+    ['payday', '2026-12-11'],
+    ['payday', '2026-12-25'],
+  ]);
+  assert.equal(result.windows[0].bills.length, 0);
+  assert.equal(result.windows[0].incomeTotal, 0);
+  assert.equal(result.windows[0].priorIncomeTotal, 1800.10);
   assertWindowsReconcile(result);
 });
 
@@ -129,7 +144,14 @@ test('counts exact biweekly paydays across 30, 60, and 90 day horizons, includin
   assert.deepEqual([thirty.paydayCount, sixty.paydayCount, ninety.paydayCount], [3, 5, 7]);
   assert.deepEqual([thirty.totalIn, sixty.totalIn, ninety.totalIn], [750.75, 1251.25, 1751.75]);
   assert.deepEqual([thirty.horizonDays, sixty.horizonDays, ninety.horizonDays], [30, 60, 90]);
-  assert.deepEqual(thirty.windows.map(window => window.paydayDate), ['2026-07-03', '2026-07-17', '2026-07-31']);
+  assert.deepEqual(
+    thirty.windows.filter(window => window.kind === 'payday').map(window => window.paydayDate),
+    ['2026-07-03', '2026-07-17', '2026-07-31'],
+  );
+  assert.equal(thirty.windows[0].kind, 'previous_payday');
+  assert.equal(thirty.windows[0].paydayDate, '2026-06-19');
+  assert.equal(thirty.windows[0].incomeTotal, 0);
+  assert.equal(thirty.windows[0].priorIncomeTotal, 250.25);
 });
 
 test('uses deterministic paydays for legacy income without saved payday dates', () => {
@@ -154,4 +176,99 @@ test('uses deterministic paydays for legacy income without saved payday dates', 
   ]);
   assert.equal(result.windows.find(window => window.paydayDate === '2027-01-01').sources[0].name, 'Legacy monthly');
   assert.deepEqual(result.windows[0].sources.map(source => source.name), ['Legacy weekly', 'Legacy biweekly']);
+  assert.equal(result.windows.some(window => window.kind === 'previous_payday'), false);
+});
+
+test('shows prior payday with overdue and upcoming open bills counted once while excluding paid bills and past income from totals', () => {
+  const result = buildForecastPaydayWindows({
+    ...empty,
+    todayDate: '2026-12-03',
+    horizonDays: 30,
+    primaryIncomeName: 'Salary',
+    primaryIncomeAmount: 2400,
+    primaryPayFrequency: 'monthly',
+    primaryPaydayDate: '2026-11-27',
+    additionalIncomes: [income('bonus', 'Side gig', 1000, 'monthly', '2026-12-19')],
+    recurringBills: [
+      bill('electric', 'Electric', 12000, 30, 'utilities'),
+      bill('rent', 'Rent', 150000, 1, 'housing'),
+      bill('internet', 'Internet', 6000, 10, 'utilities'),
+    ],
+    transactions: [
+      {
+        id: 'tx-rent-dec',
+        date: '2026-12-01',
+        appliesToDate: '2026-12-01',
+        category: 'debit_bill',
+        amount: makeMoney('USD', 150000),
+        accountId: null,
+        payee: 'Rent',
+        memo: '[bill:rent]',
+        source: 'manual',
+        reconciled: false,
+        createdAt: '2026-12-01T12:00:00Z',
+        deletedAt: null,
+      },
+    ],
+  });
+
+  const prev = result.windows[0];
+  assert.equal(prev.kind, 'previous_payday');
+  assert.equal(prev.paydayDate, '2026-11-27');
+  assert.equal(prev.budgetMonth, '2026-11');
+  assert.equal(prev.incomeTotal, 0);
+  assert.equal(prev.priorIncomeTotal, 2400);
+  assert.deepEqual(prev.bills.map(item => [item.label, item.date, item.status, item.amount]), [
+    ['Electric', '2026-11-30', 'overdue', 120],
+    ['Internet', '2026-12-10', 'upcoming', 60],
+  ]);
+  assert.deepEqual(prev.coveredPaidBills.map(item => [item.label, item.date, item.status, item.amount]), [
+    ['Rent', '2026-12-01', 'paid', 1500],
+  ]);
+  assert.equal(prev.coveredPaidTotal, 1500);
+  assert.equal(result.totalIn, 3400);
+  assert.equal(result.totalOut, 180 + 120 + 1500);
+  assert.equal(result.projectedInMinusOut, 3400 - 1800);
+  assertWindowsReconcile(result);
+});
+
+test('includes credit-funded subscriptions and utilities without double-counting them in cash Bills Out', () => {
+  const result = buildForecastPaydayWindows({
+    ...empty,
+    todayDate: '2026-12-03',
+    horizonDays: 30,
+    primaryIncomeName: 'Salary',
+    primaryIncomeAmount: 2000,
+    primaryPayFrequency: 'biweekly',
+    primaryPaydayDate: '2026-12-11',
+    debts: [debt('citi', 'Citi Costco', 250, 20, 'Credit card')],
+    recurringBills: [
+      { ...bill('netflix', 'Netflix', 2699, 5, 'subscription'), paymentMethod: 'credit', creditAccountId: 'citi' },
+      { ...bill('phone', 'Phone', 13973, 9, 'utilities'), paymentMethod: 'credit', creditAccountId: 'citi' },
+      bill('water', 'Water', 5000, 15, 'utilities'),
+    ],
+  });
+
+  const prev = result.windows.find(w => w.kind === 'previous_payday');
+  assert.ok(prev);
+  assert.deepEqual(prev.bills.map(b => [b.label, b.paymentMethod, b.affectsCashOut, b.amount]), [
+    ['Netflix', 'credit', false, 26.99],
+    ['Phone', 'credit', false, 139.73],
+  ]);
+  assert.equal(prev.billsTotal, 0);
+  assert.equal(prev.cardChargesTotal, 166.72);
+
+  // Cash totalOut includes only debit Water ($50) + Citi minimum ($250) = $300 (never double-counting Netflix/Phone).
+  assert.equal(result.totalOut, 300);
+  assertWindowsReconcile(result);
+});
+
+test('ForecastTimeline uses theme palette tokens and collapses previous payday by default with chevron', () => {
+  const source = fs.readFileSync(new URL('../src/components/ForecastTimeline.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /#15803D|#84FB7F|rgba\(34,\s*197,\s*94|rgba\(73,\s*204,\s*104|rgba\(132,\s*251,\s*127/i);
+  assert.match(source, /palette\.selection/);
+  assert.match(source, /palette\.brand/);
+  assert.match(source, /useState\(false\)/);
+  assert.match(source, /chevronDown/);
+  assert.match(source, /chevronRight/);
 });

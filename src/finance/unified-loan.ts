@@ -1,5 +1,5 @@
 // @ts-ignore TS5097: direct Node tests use TypeScript extensions.
-import type { DebtItem, UserOnboardingData } from '../onboarding-domain.ts';
+import type { DebtItem, LoanPaymentBreakdownDefault, UserOnboardingData } from '../onboarding-domain.ts';
 // @ts-ignore TS5097
 import type { RecurringBill } from './recurring-bills.ts';
 // @ts-ignore TS5097
@@ -15,12 +15,13 @@ import { resolveUnifiedDebtSplitPlans } from './debt-payment-split.ts';
 // @ts-ignore TS5097
 import { auditLegacyLoanPairings, historicalBillIdsByDebtId, isUnifiedBudgetLoanCategory } from './loan-bill-pairing.ts';
 
-export type UnifiedLoanSettings = Pick<UserOnboardingData, 'obligationSchedules' | 'mortgageEscrowByDebtId' | 'mortgageExtraPaymentByDebtId' | 'loanBillPairingByDebtId' | 'debtPaymentSplitPlansByDebtId' | 'billPaymentSplitPlansByBillId'>;
+export type UnifiedLoanSettings = Pick<UserOnboardingData, 'obligationSchedules' | 'mortgageEscrowByDebtId' | 'loanPaymentBreakdownByDebtId' | 'mortgageExtraPaymentByDebtId' | 'loanBillPairingByDebtId' | 'debtPaymentSplitPlansByDebtId' | 'billPaymentSplitPlansByBillId'>;
 
 /** Prepare every loan-owned setting before a single atomic write. Bills are never rewritten. */
 export function prepareUnifiedLoanSettings(params: {
   current: UserOnboardingData; debt: DebtItem; bills: readonly RecurringBill[];
-  today: DateOnly; currency: string; paidToday?: boolean; escrow?: number | null; resolveLegacy?: boolean;
+  today: DateOnly; currency: string; paidToday?: boolean; escrow?: number | null;
+  paymentBreakdown?: LoanPaymentBreakdownDefault | null; resolveLegacy?: boolean;
   dateEdit?: ObligationDueDateEdit;
 }): UnifiedLoanSettings {
   const { current, debt, bills, today, currency } = params;
@@ -51,6 +52,7 @@ export function prepareUnifiedLoanSettings(params: {
     });
   }
   const mortgageEscrowByDebtId = { ...(current.mortgageEscrowByDebtId ?? {}) };
+  const loanPaymentBreakdownByDebtId = { ...(current.loanPaymentBreakdownByDebtId ?? {}) };
   const mortgageExtraPaymentByDebtId = { ...(current.mortgageExtraPaymentByDebtId ?? {}) };
   const escrow = params.escrow === undefined ? mortgageEscrowByDebtId[debt.id] : params.escrow;
   if (debt.category === 'Mortgage' && escrow != null) {
@@ -62,6 +64,23 @@ export function prepareUnifiedLoanSettings(params: {
     delete mortgageEscrowByDebtId[debt.id];
     if (debt.category !== 'Mortgage') delete mortgageExtraPaymentByDebtId[debt.id];
   }
+  const breakdown = params.paymentBreakdown === undefined ? loanPaymentBreakdownByDebtId[debt.id] : params.paymentBreakdown;
+  if (breakdown != null) {
+    const pMinor = moneyFromMajor(breakdown.principal, currency).minorUnits;
+    const iMinor = moneyFromMajor(breakdown.interest, currency).minorUnits;
+    const eMinor = debt.category === 'Mortgage' && escrow != null ? moneyFromMajor(escrow, currency).minorUnits : 0;
+    const minMinor = moneyFromMajor(debt.minimumPayment, currency).minorUnits;
+    if (pMinor < 0 || iMinor < 0 || (minMinor > 0 && pMinor + iMinor + eMinor !== minMinor)) {
+      throw new Error('Default payment breakdown must equal the monthly payment.');
+    }
+    loanPaymentBreakdownByDebtId[debt.id] = {
+      principal: breakdown.principal,
+      interest: breakdown.interest,
+      ...(debt.category === 'Mortgage' && escrow != null ? { escrow } : {}),
+    };
+  } else if (params.paymentBreakdown === null) {
+    delete loanPaymentBreakdownByDebtId[debt.id];
+  }
   const loanBillPairingByDebtId = { ...(current.loanBillPairingByDebtId ?? {}) };
   if (relation?.status === 'linked') loanBillPairingByDebtId[debt.id] = { ...relation, canonical: true };
   const debtPaymentSplitPlansByDebtId = { ...(current.debtPaymentSplitPlansByDebtId ?? {}) };
@@ -69,5 +88,5 @@ export function prepareUnifiedLoanSettings(params: {
   const effective = resolveUnifiedDebtSplitPlans(debtPaymentSplitPlansByDebtId, billPaymentSplitPlansByBillId, { [debt.id]: aliases });
   if (effective[debt.id]) debtPaymentSplitPlansByDebtId[debt.id] = effective[debt.id];
   for (const id of aliases) delete billPaymentSplitPlansByBillId[id];
-  return { obligationSchedules, mortgageEscrowByDebtId, mortgageExtraPaymentByDebtId, loanBillPairingByDebtId, debtPaymentSplitPlansByDebtId, billPaymentSplitPlansByBillId };
+  return { obligationSchedules, mortgageEscrowByDebtId, loanPaymentBreakdownByDebtId, mortgageExtraPaymentByDebtId, loanBillPairingByDebtId, debtPaymentSplitPlansByDebtId, billPaymentSplitPlansByBillId };
 }

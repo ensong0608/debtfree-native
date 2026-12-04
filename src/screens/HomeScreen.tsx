@@ -54,6 +54,7 @@ import {
   calculatePayoffPlan,
   calculateTotalMonthlyIncome,
   estimateMinimumPayment,
+  validateLoanPaymentBreakdownDraft,
   formatCurrency,
   formatEditableMoney,
   homeDebtFreeEstimateDate,
@@ -158,6 +159,8 @@ export type DebtDetailsDraft = {
   minimumPayment: string;
   minimumMode: 'auto' | 'manual';
   mortgageEscrow: string;
+  defaultPrincipal?: string;
+  defaultInterest?: string;
   dueDay: string;
   creditLimit: string;
   annualFeeAmount: string;
@@ -1098,6 +1101,8 @@ export function HomeScreen({
         minimumPayment: prefill?.minimumPayment ?? '',
         minimumMode: prefill?.minimumPayment?.trim() ? 'manual' : 'auto',
         mortgageEscrow: '',
+        defaultPrincipal: '',
+        defaultInterest: '',
         dueDay: prefill?.dueDay ?? '',
         creditLimit: '',
         annualFeeAmount: '',
@@ -1126,6 +1131,12 @@ export function HomeScreen({
         mortgageEscrow: onboardingData.mortgageEscrowByDebtId?.[item.id] !== undefined
           ? formatEditableMoney(onboardingData.mortgageEscrowByDebtId[item.id], currencyCode)
           : '',
+        defaultPrincipal: onboardingData.loanPaymentBreakdownByDebtId?.[item.id]?.principal !== undefined
+          ? formatEditableMoney(onboardingData.loanPaymentBreakdownByDebtId[item.id].principal, currencyCode)
+          : '',
+        defaultInterest: onboardingData.loanPaymentBreakdownByDebtId?.[item.id]?.interest !== undefined
+          ? formatEditableMoney(onboardingData.loanPaymentBreakdownByDebtId[item.id].interest, currencyCode)
+          : '',
         dueDay: item.dueDay !== null ? String(item.dueDay) : '',
         creditLimit: item.creditLimit !== null ? formatEditableMoney(item.creditLimit, currencyCode) : '',
         annualFeeAmount: item.annualFeeAmount != null ? formatEditableMoney(item.annualFeeAmount, currencyCode) : '',
@@ -1137,7 +1148,7 @@ export function HomeScreen({
         item.annualFeeAmount != null ||
         Boolean(item.annualFeeNextDueDate),
     });
-  }, [clearErrors, currencyCode, onboardingData.mortgageEscrowByDebtId]);
+  }, [clearErrors, currencyCode, onboardingData.mortgageEscrowByDebtId, onboardingData.loanPaymentBreakdownByDebtId]);
 
   const closeDebtEditor = useCallback(() => {
     clearErrors();
@@ -1186,6 +1197,17 @@ export function HomeScreen({
     }
     if (draft.category === 'Mortgage' && draft.mortgageEscrow.trim() && (escrowNum === null || escrowNum < 0 || escrowNum > minNum)) {
       throw new Error('Mortgage escrow must be a valid amount between zero and the monthly payment.');
+    }
+    const breakdownValidation = validateLoanPaymentBreakdownDraft({
+      category: draft.category,
+      minimumPayment: minNum,
+      principalInput: draft.defaultPrincipal ?? '',
+      interestInput: draft.defaultInterest ?? '',
+      escrowInput: draft.mortgageEscrow,
+      currencyCode,
+    });
+    if (!breakdownValidation.valid) {
+      throw new Error(breakdownValidation.error);
     }
 
     const dueDayNum = draft.dueDay.trim() ? Number(draft.dueDay.trim()) : null;
@@ -1267,6 +1289,7 @@ export function HomeScreen({
         paidToday,
         dateEdit,
         escrow: escrowNum,
+        paymentBreakdown: breakdownValidation.breakdown,
       }) : undefined;
       const legacyBill = recurringBills.find(bill => bill.id === currentData.loanBillPairingByDebtId?.[debtId]?.billId);
       const updated = await upsertUserDebt(currentData, debtInput, loanSettings, legacyBill);
@@ -1788,6 +1811,7 @@ export function HomeScreen({
       onStrategy={handleToggleHomeStrategy}
       onExtra={handleSaveExtra}
       mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
+      loanPaymentBreakdownByDebtId={onboardingData.loanPaymentBreakdownByDebtId}
       mortgageExtraPaymentByDebtId={onboardingData.mortgageExtraPaymentByDebtId}
       onMortgageExtra={handleSaveMortgageExtra}
       recurringBills={recurringBills}
@@ -1845,6 +1869,7 @@ export function HomeScreen({
     handleToggleHomeStrategy,
     handleSaveExtra,
     onboardingData.mortgageEscrowByDebtId,
+    onboardingData.loanPaymentBreakdownByDebtId,
     onboardingData.mortgageExtraPaymentByDebtId,
     handleSaveMortgageExtra,
     recurringBills,
@@ -2061,6 +2086,7 @@ export function HomeScreen({
       householdMemberCount={householdMemberCount ?? (onboardingData.managesWithPartner ? 2 : 1)}
       householdName={onboardingData.householdName}
       onOpenBudget={() => navigate('budget', 'Budget')}
+      onOpenAccountTransactions={() => navigate('transactions', 'History')}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
     />

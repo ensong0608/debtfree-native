@@ -35,7 +35,8 @@ import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
 import { makeMoney, moneyFromMajor, moneyToMajor, parseMoney, addMoney, type Money } from '../finance/money';
 import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, getPreviousMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { resolveRecurringBillDate, type RecurringBill } from '../finance/recurring-bills';
-import { autoTagTransactionForBills, findUnassignedPaymentsForObligation, getScheduledObligationRows, getTransactionCycleDate, resolveEffectiveDebtSchedule, type ScheduledObligationRow } from '../finance/payment-matching';
+import { autoTagTransactionForBills, findUnassignedPaymentsForObligation, getScheduledObligationRows, getTransactionCycleDate, resolveEffectiveDebtSchedule, shiftMonthString, sortScheduledObligationRows, type ScheduledObligationRow } from '../finance/payment-matching';
+import { getTransactionVisibleInterestAndFeesMinor } from '../finance/recap';
 import { getObligationCycle, type ObligationSchedules } from '../finance/obligation-schedule';
 import { AnnualFeeSchedule, getAnnualFeeRows } from '../components/AnnualFeeSchedule';
 import { clampDate, firstEligibleSplitTerm, getPlannedDebtInstallments, resolveDebtSplitPlanState, type DebtPaymentSplitPlansByDebtId, type BillPaymentSplitPlansByBillId, type PlannedDebtInstallment } from '../finance/debt-payment-split';
@@ -255,6 +256,7 @@ const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
   canPayBill,
   canSaveDebtSplit,
   canSaveBillSplit,
+  mutedPaid = false,
 }: {
   row: ScheduledObligationRow;
   showTopBorder: boolean;
@@ -276,6 +278,7 @@ const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
   canPayBill: boolean;
   canSaveDebtSplit: boolean;
   canSaveBillSplit: boolean;
+  mutedPaid?: boolean;
 }) {
   const { isLight, isInspire, palette } = useNativeAppearance();
   const { background: payBackground, text: payText } = payActionColors(palette, isLight);
@@ -334,11 +337,11 @@ const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
           : palette.neg;
 
   return (
-    <View style={showTopBorder ? { borderTopWidth: 1, borderTopColor: palette.border } : undefined}>
+    <View style={[showTopBorder ? { borderTopWidth: 1, borderTopColor: palette.border } : undefined, mutedPaid ? { opacity: 0.78 } : undefined]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 13, gap: 12 }}>
         <AccountMark name={displayName} category={row.kind === 'debt' ? debt?.category : undefined} size={38} />
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={[ui.heading, { fontSize: 15.5 }]}>{displayName}</Text>
+          <Text style={[ui.heading, { fontSize: 15.5 }, mutedPaid ? { color: palette.muted } : undefined]}>{displayName}</Text>
           <Text style={ui.small}>
             {`${isPastDue ? 'Past due ' : 'Due '}${formatShortMonthDay(due)} · ${row.kind === 'debt' ? 'Minimum payment' : bill?.paymentMethod === 'credit' ? 'Credit Card' : 'Debit Card'}`}
           </Text>
@@ -348,7 +351,7 @@ const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
         </View>
         <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
           <View style={{ alignItems: 'flex-end' }}>
-            <AmountText style={[ui.value, { fontSize: 16, textAlign: 'right' }]} value={formatCurrency(moneyToMajor(rightAmountMoney), currencySymbol)} />
+            <AmountText style={[ui.value, { fontSize: 16, textAlign: 'right' }, mutedPaid ? { color: palette.muted } : undefined]} value={formatCurrency(moneyToMajor(rightAmountMoney), currencySymbol)} />
             {match.isPartiallyPaid ? (
               <Text style={[ui.small, { color: palette.posInk }]}>remaining</Text>
             ) : null}
@@ -580,17 +583,18 @@ const ScheduledSegment = memo(function ScheduledSegment({
     setExpandedPlans(previous => ({ ...previous, [rowId]: !(previous[rowId] ?? true) }));
   }, []);
 
-  const selectedMonth = useMemo(() => {
-    let m = currentMonthStr;
-    for (let index = 0; index < scheduledMonthOffset; index += 1) m = getNextMonthString(m);
-    return m;
-  }, [currentMonthStr, scheduledMonthOffset]);
+  const selectedMonth = useMemo(
+    () => shiftMonthString(currentMonthStr, scheduledMonthOffset),
+    [currentMonthStr, scheduledMonthOffset],
+  );
 
   const {
     calendarRows,
     plannedDates,
     annualFeeDates,
     monthRows,
+    unpaidVisibleRows,
+    paidVisibleRows,
     sortedVisibleRows,
     visibleAnnualFeeRows,
     monthLabel,
@@ -613,7 +617,7 @@ const ScheduledSegment = memo(function ScheduledSegment({
     const visibleRows = scheduledDate
       ? currentMonthRows.filter(row => row.dueDate === scheduledDate || Boolean(matchingPlanObligationIdsOnDate?.has(row.id)))
       : [...overdueRows, ...currentMonthRows];
-    const sortedRows = [...visibleRows].sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.name.localeCompare(b.name));
+    const grouped = sortScheduledObligationRows(visibleRows);
     let paid = 0;
     let unpaid = 0;
     let pending = 0;
@@ -627,7 +631,9 @@ const ScheduledSegment = memo(function ScheduledSegment({
       plannedDates: plannedEvents.map(event => event.date),
       annualFeeDates: annualFees.map(row => row.dueDate),
       monthRows: currentMonthRows,
-      sortedVisibleRows: sortedRows,
+      unpaidVisibleRows: grouped.unpaid,
+      paidVisibleRows: grouped.paid,
+      sortedVisibleRows: grouped.ordered,
       visibleAnnualFeeRows: visibleAnnual,
       monthLabel: overdueRows.length ? 'Scheduled items' : LONG_MONTH_FMT.format(new Date(`${selectedMonth}-01T12:00:00`)),
       paidCyclesCount: paid,
@@ -665,7 +671,7 @@ const ScheduledSegment = memo(function ScheduledSegment({
       ) : null}
       {!!billError ? <Text accessibilityRole="alert" style={[ui.small, { color: appearanceColor('#F08B78', isLight), marginBottom: 8 }]}>{billError}</Text> : null}
       <View style={{ alignSelf: 'center', height: 36, borderRadius: 999, borderWidth: 1, borderColor: palette.cardBorder, backgroundColor: palette.surface, flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Previous month" disabled={scheduledMonthOffset <= 0} onPress={() => { onSelectDate(null); onChangeMonthOffset(value => Math.max(0, value - 1)); }} style={{ paddingHorizontal: 12, opacity: scheduledMonthOffset <= 0 ? 0.4 : 1 }}><AppIcon name="chevronLeft" size={16} color={palette.text} /></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Previous month" disabled={scheduledMonthOffset <= -12} onPress={() => { onSelectDate(null); onChangeMonthOffset(value => Math.max(-12, value - 1)); }} style={{ paddingHorizontal: 12, opacity: scheduledMonthOffset <= -12 ? 0.4 : 1 }}><AppIcon name="chevronLeft" size={16} color={palette.text} /></Pressable>
         <Text style={[ui.heading, { fontSize: 13 }]}>{LONG_MONTH_FMT.format(new Date(`${selectedMonth}-01T12:00:00`))}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Next month" disabled={scheduledMonthOffset >= 11} onPress={() => { onSelectDate(null); onChangeMonthOffset(value => Math.min(11, value + 1)); }} style={{ paddingHorizontal: 12, opacity: scheduledMonthOffset >= 11 ? 0.4 : 1 }}><AppIcon name="chevronRight" size={16} color={palette.text} /></Pressable>
       </View>
@@ -697,11 +703,11 @@ const ScheduledSegment = memo(function ScheduledSegment({
         <View style={{ paddingVertical: 24, alignItems: 'center', gap: 6 }}>
           <AppIcon name="calendar" size={26} color={palette.muted} />
           <Text style={ui.heading}>{scheduledDate ? 'No items on this date' : 'Nothing scheduled this month'}</Text>
-          <Text style={ui.small}>Choose another day or browse the next month.</Text>
+          <Text style={ui.small}>Choose another day or browse another month.</Text>
         </View>
       ) : null}
       {sortedVisibleRows.length > 0 ? (
-        <View style={{ marginTop: 12, gap: 8 }}>
+        <View style={{ marginTop: 12, gap: 10 }}>
           <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16 }]}>
             <Text accessibilityRole="header" style={ui.heading}>{monthLabel}</Text>
             <View style={{ paddingHorizontal: 11, paddingVertical: 4, borderRadius: 999, backgroundColor: palette.selection, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.brand }}>
@@ -710,34 +716,73 @@ const ScheduledSegment = memo(function ScheduledSegment({
               </Text>
             </View>
           </View>
-          <Card style={{ padding: 0, gap: 0, borderRadius: 16, overflow: 'hidden' }}>
-            {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={16} /> : null}
-            {sortedVisibleRows.map((row, index) => (
-              <ScheduledObligationRowItem
-                key={row.id}
-                row={row}
-                showTopBorder={index > 0}
-                todayStr={todayStr}
-                currencyCode={currencyCode}
-                currencySymbol={currencySymbol}
-                scale={scale}
-                canEdit={canEdit}
-                transactions={transactions}
-                linkedDebtNameByBillId={linkedDebtNameByBillId}
-                debtPaymentSplitPlansByDebtId={debtPaymentSplitPlansByDebtId}
-                billPaymentSplitPlansByBillId={billPaymentSplitPlansByBillId}
-                scheduledPlannedEvents={scheduledPlannedEvents}
-                isExpanded={expandedPlans[row.id] ?? true}
-                onToggleExpanded={toggleExpanded}
-                onOpenSplit={onOpenSplit}
-                onOpenPaySheet={onOpenPaySheet}
-                canPayDebt={canPayDebt}
-                canPayBill={canPayBill}
-                canSaveDebtSplit={canSaveDebtSplit}
-                canSaveBillSplit={canSaveBillSplit}
-              />
-            ))}
-          </Card>
+          {unpaidVisibleRows.length > 0 ? (
+            <Card style={{ padding: 0, gap: 0, borderRadius: 16, overflow: 'hidden' }}>
+              {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={16} /> : null}
+              {unpaidVisibleRows.map((row, index) => (
+                <ScheduledObligationRowItem
+                  key={row.id}
+                  row={row}
+                  showTopBorder={index > 0}
+                  todayStr={todayStr}
+                  currencyCode={currencyCode}
+                  currencySymbol={currencySymbol}
+                  scale={scale}
+                  canEdit={canEdit}
+                  transactions={transactions}
+                  linkedDebtNameByBillId={linkedDebtNameByBillId}
+                  debtPaymentSplitPlansByDebtId={debtPaymentSplitPlansByDebtId}
+                  billPaymentSplitPlansByBillId={billPaymentSplitPlansByBillId}
+                  scheduledPlannedEvents={scheduledPlannedEvents}
+                  isExpanded={expandedPlans[row.id] ?? true}
+                  onToggleExpanded={toggleExpanded}
+                  onOpenSplit={onOpenSplit}
+                  onOpenPaySheet={onOpenPaySheet}
+                  canPayDebt={canPayDebt}
+                  canPayBill={canPayBill}
+                  canSaveDebtSplit={canSaveDebtSplit}
+                  canSaveBillSplit={canSaveBillSplit}
+                />
+              ))}
+            </Card>
+          ) : null}
+          {paidVisibleRows.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16 }]}>
+                <Text style={[ui.small, { fontWeight: '800', color: palette.muted, letterSpacing: 0.3 }]}>
+                  {`PAID · ${paidVisibleRows.length}`}
+                </Text>
+              </View>
+              <Card style={{ padding: 0, gap: 0, borderRadius: 16, overflow: 'hidden', backgroundColor: isLight ? 'rgba(127,141,156,0.06)' : 'rgba(127,141,156,0.08)' }}>
+                {paidVisibleRows.map((row, index) => (
+                  <ScheduledObligationRowItem
+                    key={row.id}
+                    row={row}
+                    showTopBorder={index > 0}
+                    todayStr={todayStr}
+                    currencyCode={currencyCode}
+                    currencySymbol={currencySymbol}
+                    scale={scale}
+                    canEdit={canEdit}
+                    transactions={transactions}
+                    linkedDebtNameByBillId={linkedDebtNameByBillId}
+                    debtPaymentSplitPlansByDebtId={debtPaymentSplitPlansByDebtId}
+                    billPaymentSplitPlansByBillId={billPaymentSplitPlansByBillId}
+                    scheduledPlannedEvents={scheduledPlannedEvents}
+                    isExpanded={expandedPlans[row.id] ?? true}
+                    onToggleExpanded={toggleExpanded}
+                    onOpenSplit={onOpenSplit}
+                    onOpenPaySheet={onOpenPaySheet}
+                    canPayDebt={canPayDebt}
+                    canPayBill={canPayBill}
+                    canSaveDebtSplit={canSaveDebtSplit}
+                    canSaveBillSplit={canSaveBillSplit}
+                    mutedPaid
+                  />
+                ))}
+              </Card>
+            </View>
+          ) : null}
         </View>
       ) : null}
       {trackingMode !== 'assets' ? (
@@ -1126,6 +1171,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         loanBillPairs,
         historicalBillIdsByDebtId,
         excludedBillIds: excludedObligationBillIds,
+        pastMonths: 12,
       }),
     [scopedDebts, scopedRecurringBills, scopedTransactions, todayStr, currencyCode, obligationSchedules, loanBillPairs, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
   );
@@ -1335,12 +1381,11 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       const tx = filtered[i];
       if (tx.category === 'payment') {
         payments += tx.amount.minorUnits;
-      } else if (tx.category === 'interest' || tx.category === 'fee' || tx.category === 'annual_fee') {
-        interestFees += tx.amount.minorUnits;
       }
+      interestFees += getTransactionVisibleInterestAndFeesMinor(tx, currencyCode);
     }
     return { totalPaymentsMinor: payments, totalInterestFeesMinor: interestFees };
-  }, [filtered]);
+  }, [filtered, currencyCode]);
   const assetsTiles = useMemo(
     () => summarizeAssetsHistoryTiles(filtered, currencyCode),
     [filtered, currencyCode],

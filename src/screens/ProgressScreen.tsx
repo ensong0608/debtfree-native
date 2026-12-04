@@ -233,6 +233,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   householdMemberCount,
   householdName,
   onOpenBudget,
+  onOpenAccountTransactions,
   cardLayoutOwnerKey,
   hapticsEnabled = true,
 }: {
@@ -262,6 +263,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   householdMemberCount?: number;
   householdName?: string;
   onOpenBudget?: () => void;
+  onOpenAccountTransactions?: (accountId: string, month: string) => void;
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
 }) {
@@ -1535,6 +1537,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     currencyCode={currencyCode}
                     currencySymbol={currencySymbol}
                     currentMonth={currentMonth}
+                    onOpenAccountTransactions={onOpenAccountTransactions}
                   />
                 )}
               </View>

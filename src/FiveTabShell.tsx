@@ -260,8 +260,8 @@ function FiveTabShellContent({
     [uiPreferences.budgetSection],
   );
   const progressUi = useMemo<ProgressUiPreferences>(
-    () => ({ progressSection: uiPreferences.progressSection }),
-    [uiPreferences.progressSection],
+    () => ({ progressSection: uiPreferences.progressSection, snapshotSelectedMonth: uiPreferences.snapshotSelectedMonth }),
+    [uiPreferences.progressSection, uiPreferences.snapshotSelectedMonth],
   );
   const homeVisible = selectedTab === 'home' && !showSettings;
   const homeContent = useMemo(() => home(navigate), [home, navigate]);
