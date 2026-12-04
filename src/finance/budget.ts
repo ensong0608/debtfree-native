@@ -98,6 +98,67 @@ export function selectDebtPlanCommitment<T extends { category: string; balance: 
 }
 
 /**
+ * Separates active credit cards ("Cards") from non-card, non-Mortgage, non-Auto debt ("Other debt")
+ * without double-counting minimums or the single payoff-plan extra payment.
+ */
+export function selectDebtPlanBreakdown<T extends { category: string; balance: number; minimumPayment: number }>(
+  debts: readonly T[], extraMonthlyPayment: number, currency: string,
+): {
+  cards: T[];
+  otherDebts: T[];
+  accounts: T[];
+  extra: number;
+  cardsExtra: number;
+  otherDebtsExtra: number;
+  cardsTotal: number;
+  otherDebtsTotal: number;
+  total: number;
+} {
+  const activePlanDebts = debts.filter(
+    debt => debt.balance > 0 && debt.category !== 'Mortgage' && debt.category !== 'Auto loan',
+  );
+  const cards = activePlanDebts.filter(debt => debt.category === 'Credit card');
+  const otherDebts = activePlanDebts.filter(debt => debt.category !== 'Credit card');
+  if (activePlanDebts.length === 0) {
+    return {
+      cards: [],
+      otherDebts: [],
+      accounts: [],
+      extra: 0,
+      cardsExtra: 0,
+      otherDebtsExtra: 0,
+      cardsTotal: 0,
+      otherDebtsTotal: 0,
+      total: 0,
+    };
+  }
+  const extraMoney = moneyFromMajor(extraMonthlyPayment, currency);
+  const zero = makeMoney(currency, 0);
+  const cardsExtraMoney = cards.length > 0 ? extraMoney : zero;
+  const otherDebtsExtraMoney = cards.length === 0 && otherDebts.length > 0 ? extraMoney : zero;
+  const cardsTotalMoney = cards.reduce(
+    (sum, debt) => addMoney(sum, moneyFromMajor(debt.minimumPayment, currency)),
+    cardsExtraMoney,
+  );
+  const otherDebtsTotalMoney = otherDebts.reduce(
+    (sum, debt) => addMoney(sum, moneyFromMajor(debt.minimumPayment, currency)),
+    otherDebtsExtraMoney,
+  );
+  const totalMoney = addMoney(cardsTotalMoney, otherDebtsTotalMoney);
+  return {
+    cards,
+    otherDebts,
+    accounts: activePlanDebts,
+    extra: moneyToMajor(extraMoney),
+    cardsExtra: moneyToMajor(cardsExtraMoney),
+    otherDebtsExtra: moneyToMajor(otherDebtsExtraMoney),
+    cardsTotal: moneyToMajor(cardsTotalMoney),
+    otherDebtsTotal: moneyToMajor(otherDebtsTotalMoney),
+    total: moneyToMajor(totalMoney),
+  };
+}
+
+/**
  * Actual extra paid above minimum payments in a specific month for credit cards
  * (including cards paid off during that month).
  * Posting-month views apply the minimum once per cycle, to the earliest cash first.
@@ -208,12 +269,17 @@ export function summarizeExpenseDebtPayments(params: {
 export function buildMonthlyBudgetBreakdown(params: {
   categories: readonly CategoryBudgetBreakdown[];
   hasActiveDebt: boolean;
+  hasActiveCards?: boolean;
+  hasOtherDebt?: boolean;
   purchases?: { total: number; count: number };
   monthlyIncome: number;
 }): CategoryBudgetBreakdown[] {
-  const visible = params.categories.filter(item => item.categoryKey === 'debt'
-    ? params.hasActiveDebt
-    : item.count > 0);
+  const showCards = params.hasActiveCards ?? params.hasActiveDebt;
+  const visible = params.categories.filter(item => {
+    if (item.categoryKey === 'debt') return showCards;
+    if (item.categoryKey === 'other_debt') return params.hasOtherDebt ?? item.count > 0;
+    return item.count > 0;
+  });
   if (params.purchases && params.purchases.count > 0) visible.push({
     categoryKey: 'purchases', label: 'Recorded expenses', amount: params.purchases.total,
     percentOfIncome: params.monthlyIncome > 0 ? Math.round(params.purchases.total / params.monthlyIncome * 100) : 0,
@@ -323,6 +389,8 @@ export function calculateCategoryBreakdown(params: {
   monthlyDebtPlanPayment: number;
   pairedDebtMinimums?: number;
   debtAccountCount?: number;
+  otherDebtPlanPayment?: number;
+  otherDebtAccountCount?: number;
   currencyCode?: string;
 }): CategoryBudgetBreakdown[] {
   const { recurringBills, unifiedLoans = [], monthlyIncome, monthlyDebtPlanPayment } = params;
@@ -359,8 +427,19 @@ export function calculateCategoryBreakdown(params: {
   }
   const income = roundedAmount(monthlyIncome, currency);
   const debt = roundedAmount(Math.max(0, monthlyDebtPlanPayment - (params.pairedDebtMinimums ?? 0)), currency);
+  const otherDebtAmount = roundedAmount(Math.max(0, params.otherDebtPlanPayment ?? 0), currency);
+  const otherDebtRow: CategoryBudgetBreakdown[] = params.otherDebtAccountCount !== undefined || params.otherDebtPlanPayment !== undefined
+    ? [{
+        categoryKey: 'other_debt',
+        label: 'Other debt',
+        amount: otherDebtAmount,
+        percentOfIncome: percentage(otherDebtAmount, income),
+        count: params.otherDebtAccountCount ?? 0,
+      }]
+    : [];
   return [
     { categoryKey: 'debt', label: 'Cards', amount: debt, percentOfIncome: percentage(debt, income), count: params.debtAccountCount ?? 1 },
+    ...otherDebtRow,
     ...Object.entries(categoryTotals).map(([key, data]) => {
       const amount = moneyToMajor(data.total);
       return { categoryKey: key, label: data.label, amount, percentOfIncome: percentage(amount, income), count: data.count };
@@ -422,13 +501,14 @@ type ExpenseEntryKind = 'payment' | 'bill' | 'charge';
 
 const EXPENSE_CATEGORY_ORDER: Readonly<Record<string, number>> = {
   debt: 0,
-  housing: 1,
-  charges: 2,
-  'custom:transportation': 3,
-  utilities: 4,
-  insurance: 5,
-  subscription: 6,
-  other_bill: 7,
+  other_debt: 1,
+  housing: 2,
+  charges: 3,
+  'custom:transportation': 4,
+  utilities: 5,
+  insurance: 6,
+  subscription: 7,
+  other_bill: 8,
 };
 
 /**
@@ -563,7 +643,7 @@ export function summarizeMonthlyExpenses(params: {
     for (const tx of sourceTransactions) {
       if (seenTxIds.has(tx.id)) continue;
 
-      // 1. Confirmed debt payments route by account category (Mortgage -> Home, Auto -> Auto, others -> Debts).
+      // 1. Confirmed debt payments route by account category (Mortgage -> Home, Auto -> Auto, Credit card -> Cards, others -> Other debt).
       if (tx.category === 'payment' && tx.accountId !== null) {
         seenTxIds.add(tx.id);
         const debt = debtById.get(tx.accountId);
@@ -571,6 +651,8 @@ export function summarizeMonthlyExpenses(params: {
           onClassified('housing', 'Home', 'payment', tx);
         } else if (debt?.category === 'Auto loan') {
           onClassified('custom:transportation', 'Auto', 'payment', tx);
+        } else if (debt && debt.category !== 'Credit card') {
+          onClassified('other_debt', 'Other debt', 'payment', tx);
         } else {
           onClassified('debt', 'Cards', 'payment', tx);
         }
@@ -808,18 +890,48 @@ export function summarizeAnnualCardFeesMonthly(
   };
 }
 
-export type BillFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
+export type SupportedBillFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
+export type BillFrequency = SupportedBillFrequency | (string & {});
 
-export function irregularMonthlyFactor(frequency: BillFrequency): number {
-  const periods: Record<BillFrequency, number> = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12 };
+export const SUPPORTED_BILL_FREQUENCIES: readonly Readonly<{ value: SupportedBillFrequency; label: string }>[] = [
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'quarterly', label: '3 mo' },
+  { value: 'semiannual', label: '6 mo' },
+  { value: 'annual', label: 'Yearly' },
+];
+
+export function isSupportedBillFrequency(value: string | null | undefined): value is SupportedBillFrequency {
+  return value === 'monthly' || value === 'quarterly' || value === 'semiannual' || value === 'annual';
+}
+
+export function formatBillFrequencyLabel(frequency: string | null | undefined): string {
+  if (!frequency) return 'Monthly';
+  const match = SUPPORTED_BILL_FREQUENCIES.find(item => item.value === frequency);
+  if (match) return match.label;
+  return frequency
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, char => char.toUpperCase());
+}
+
+export function irregularMonthlyFactor(frequency: SupportedBillFrequency): number {
+  const periods: Record<SupportedBillFrequency, number> = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12 };
   if (!(frequency in periods)) throw new RangeError('Invalid bill frequency');
   return 1 / periods[frequency];
 }
 
 export function calculateBillMonthlyReserve(amount: Money, frequency: BillFrequency): Money {
-  const periods: Record<BillFrequency, bigint> = { monthly: 1n, quarterly: 3n, semiannual: 6n, annual: 12n };
-  if (!(frequency in periods)) throw new RangeError('Invalid bill frequency');
+  const periods: Record<SupportedBillFrequency, bigint> = { monthly: 1n, quarterly: 3n, semiannual: 6n, annual: 12n };
+  if (!isSupportedBillFrequency(frequency)) throw new RangeError('Invalid bill frequency');
   return multiplyMoneyRatio(amount, 1n, periods[frequency]);
+}
+
+/** Reserve helper that preserves unsupported legacy cadences without throwing. */
+export function calculateBillMonthlyReserveSafe(amount: Money, frequency: string | null | undefined): Money {
+  if (isSupportedBillFrequency(frequency)) {
+    return calculateBillMonthlyReserve(amount, frequency);
+  }
+  return amount;
 }
 
 export function calculateSafeExtraToday(params: {

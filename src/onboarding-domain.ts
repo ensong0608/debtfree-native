@@ -141,7 +141,9 @@ export function categoryDebts(debts: readonly DebtItem[], category: string): Deb
 }
 export type PayoffStrategy = 'snowball' | 'avalanche' | 'custom';
 export type PromoRateTerms = { promoApr: number; promoEndDate: DateOnly; postPromoApr: number };
-export type IrregularBillSchedule = { frequency: 'monthly' | 'quarterly' | 'semiannual' | 'annual'; nextDueDate?: DateOnly };
+export type SupportedIrregularBillFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
+export type IrregularBillFrequency = SupportedIrregularBillFrequency | (string & {});
+export type IrregularBillSchedule = { frequency: IrregularBillFrequency; nextDueDate?: DateOnly };
 export type VariableCategoryRolloverSetting = boolean | { enabled: boolean; startMonth?: string };
 
 export type NotificationPreferences = {

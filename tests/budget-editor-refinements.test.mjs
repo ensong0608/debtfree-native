@@ -1,0 +1,250 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  formatDayOrdinal,
+  formatDueDateSummary,
+  formatDueDayOfMonth,
+} from '../src/finance/ordinals.ts';
+import {
+  buildMonthlyBudgetBreakdown,
+  calculateBillMonthlyReserve,
+  calculateBillMonthlyReserveSafe,
+  calculateCategoryBreakdown,
+  calculateMonthlyCashflow,
+  formatBillFrequencyLabel,
+  isSupportedBillFrequency,
+  selectDebtPlanBreakdown,
+  summarizeMonthlyExpenses,
+  SUPPORTED_BILL_FREQUENCIES,
+} from '../src/finance/budget.ts';
+import { buildForecastPaydayWindows } from '../src/finance/forecast.ts';
+import { makeMoney, moneyFromMajor, moneyToMajor } from '../src/finance/money.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const readSrc = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+test('ordinals format all key day-of-month edge cases and monthly summaries', () => {
+  const expected = {
+    1: '1st',
+    2: '2nd',
+    3: '3rd',
+    4: '4th',
+    5: '5th',
+    11: '11th',
+    12: '12th',
+    13: '13th',
+    21: '21st',
+    22: '22nd',
+    23: '23rd',
+    31: '31st',
+  };
+  for (const [day, label] of Object.entries(expected)) {
+    assert.equal(formatDayOrdinal(Number(day)), label);
+  }
+  assert.equal(formatDueDayOfMonth(1), '1st of each month');
+  assert.equal(formatDueDayOfMonth(5), '5th of each month');
+  assert.equal(formatDueDayOfMonth(null), 'Not set');
+  assert.equal(formatDueDateSummary(5), 'Due: 5th of each month');
+  assert.equal(formatDueDateSummary(null), 'Due date not set');
+});
+
+test('Cards and Other debt separate cleanly without double counting minimums or Planned Extra', () => {
+  const debts = [
+    { id: 'c1', name: 'Sapphire', category: 'Credit card', balance: 2500, minimumPayment: 75, dueDay: 5 },
+    { id: 'p1', name: 'Personal Loan', category: 'Personal loan', balance: 4000, minimumPayment: 160, dueDay: 12 },
+    { id: 'm1', name: 'Home Mortgage', category: 'Mortgage', balance: 280000, minimumPayment: 2100, dueDay: 1 },
+    { id: 'a1', name: 'Civic Auto', category: 'Auto loan', balance: 14000, minimumPayment: 380, dueDay: 18 },
+  ];
+
+  const plan = selectDebtPlanBreakdown(debts, 200, 'USD');
+  assert.equal(plan.cards.length, 1);
+  assert.equal(plan.otherDebts.length, 1);
+  assert.equal(plan.cardsExtra, 200);
+  assert.equal(plan.otherDebtsExtra, 0);
+  assert.equal(plan.cardsTotal, 275);
+  assert.equal(plan.otherDebtsTotal, 160);
+  assert.equal(plan.total, 435);
+  assert.equal(plan.cardsTotal + plan.otherDebtsTotal, plan.total);
+
+  const breakdown = calculateCategoryBreakdown({
+    recurringBills: [],
+    unifiedLoans: debts.filter(d => d.category === 'Mortgage' || d.category === 'Auto loan'),
+    monthlyIncome: 6000,
+    monthlyDebtPlanPayment: plan.cardsTotal,
+    debtAccountCount: plan.cards.length,
+    otherDebtPlanPayment: plan.otherDebtsTotal,
+    otherDebtAccountCount: plan.otherDebts.length,
+    currencyCode: 'USD',
+  });
+  const visible = buildMonthlyBudgetBreakdown({
+    categories: breakdown,
+    hasActiveDebt: plan.accounts.length > 0,
+    hasActiveCards: plan.cards.length > 0 || plan.cardsExtra > 0,
+    hasOtherDebt: plan.otherDebts.length > 0 || plan.otherDebtsExtra > 0,
+    monthlyIncome: 6000,
+  });
+
+  const cardsRow = visible.find(row => row.categoryKey === 'debt');
+  const otherDebtRow = visible.find(row => row.categoryKey === 'other_debt');
+  const homeRow = visible.find(row => row.categoryKey === 'housing');
+  const autoRow = visible.find(row => row.categoryKey === 'custom:transportation');
+  assert.equal(cardsRow?.label, 'Cards');
+  assert.equal(cardsRow?.amount, 275);
+  assert.equal(otherDebtRow?.label, 'Other debt');
+  assert.equal(otherDebtRow?.amount, 160);
+  assert.equal(homeRow?.amount, 2100);
+  assert.equal(autoRow?.amount, 380);
+
+  const cashflow = calculateMonthlyCashflow({
+    monthlyIncome: 6000,
+    recurringBills: [],
+    monthlyDebtPlanPayment: plan.total,
+    unifiedLoans: debts.filter(d => d.category === 'Mortgage' || d.category === 'Auto loan'),
+    currencyCode: 'USD',
+  });
+  assert.equal(cashflow.totalCommitments, 275 + 160 + 2100 + 380);
+
+  // When only Other debt exists (no credit cards), Planned Extra applies once to Other debt.
+  const onlyOther = selectDebtPlanBreakdown([debts[1]], 150, 'USD');
+  assert.equal(onlyOther.cards.length, 0);
+  assert.equal(onlyOther.cardsExtra, 0);
+  assert.equal(onlyOther.otherDebtsExtra, 150);
+  assert.equal(onlyOther.otherDebtsTotal, 310);
+  assert.equal(onlyOther.total, 310);
+});
+
+test('Expense classifies Card payments separately from Other debt payments without double counting', () => {
+  const debts = [
+    { id: 'c1', name: 'Sapphire', category: 'Credit card', balance: 2500, minimumPayment: 75, dueDay: 5 },
+    { id: 'p1', name: 'Personal Loan', category: 'Personal loan', balance: 4000, minimumPayment: 160, dueDay: 12 },
+  ];
+  const transactions = [
+    {
+      id: 'tx-card',
+      accountId: 'c1',
+      category: 'payment',
+      amount: moneyFromMajor(150, 'USD'),
+      date: '2026-05-05',
+      payee: 'Sapphire',
+      memo: '',
+      source: 'manual',
+      isPending: false,
+      deletedAt: null,
+      createdAt: '2026-05-05T12:00:00Z',
+    },
+    {
+      id: 'tx-other',
+      accountId: 'p1',
+      category: 'payment',
+      amount: moneyFromMajor(160, 'USD'),
+      date: '2026-05-12',
+      payee: 'Personal Loan',
+      memo: '',
+      source: 'manual',
+      isPending: false,
+      deletedAt: null,
+      createdAt: '2026-05-12T12:00:00Z',
+    },
+  ];
+  const summary = summarizeMonthlyExpenses({
+    month: '2026-05',
+    currencyCode: 'USD',
+    transactions,
+    debts,
+  });
+  const cards = summary.categories.find(c => c.categoryKey === 'debt');
+  const other = summary.categories.find(c => c.categoryKey === 'other_debt');
+  assert.equal(cards?.label, 'Cards');
+  assert.equal(cards?.amount, 150);
+  assert.equal(other?.label, 'Other debt');
+  assert.equal(other?.amount, 160);
+  assert.equal(summary.totalDebtPayments, 310);
+});
+
+test('Recurring bill cadences expose exact 4 options, compute reserves cleanly, preserve unsupported cadences, and Forecast uses actual due dates', () => {
+  assert.deepEqual(
+    SUPPORTED_BILL_FREQUENCIES.map(item => item.label),
+    ['Monthly', '3 mo', '6 mo', 'Yearly'],
+  );
+
+  assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(120, 'USD'), 'annual')), 10);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(180, 'USD'), 'semiannual')), 30);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(90, 'USD'), 'quarterly')), 30);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(50, 'USD'), 'monthly')), 50);
+
+  // Unsupported saved cadence is preserved without throwing.
+  assert.equal(isSupportedBillFrequency('biweekly'), false);
+  assert.equal(formatBillFrequencyLabel('biweekly'), 'Biweekly');
+  assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), 'biweekly')), 45);
+
+  // Forecast shows the actual $120 yearly due on June 15, NOT repeated $10 monthly outflows.
+  const yearlyBill = {
+    id: 'bill-yearly',
+    name: 'Car Registration',
+    category: 'insurance',
+    amount: makeMoney('USD', 12000),
+    dueDay: 15,
+    paymentMethod: 'debit',
+    autoPost: false,
+    active: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const forecast = buildForecastPaydayWindows({
+    todayDate: '2026-05-01',
+    horizonDays: 60,
+    primaryIncomeAmount: 2500,
+    primaryPayFrequency: 'biweekly',
+    primaryPaydayDate: '2026-05-08',
+    additionalIncomes: [],
+    recurringBills: [yearlyBill],
+    debts: [],
+    transactions: [],
+    currencyCode: 'USD',
+    irregularBillScheduleByBillId: {
+      'bill-yearly': { frequency: 'annual', nextDueDate: '2026-06-15' },
+    },
+  });
+  const allForecastBills = forecast.windows.flatMap(w => w.bills);
+  assert.equal(allForecastBills.length, 1);
+  assert.equal(allForecastBills[0].date, '2026-06-15');
+  assert.equal(allForecastBills[0].amount, 120);
+});
+
+test('UI contracts: Home/Auto read-only sheets, Due date labels, Budget spending limits, Planned income, and Accounts cleanup', () => {
+  const budgetSrc = readSrc('src/screens/BudgetScreen.tsx');
+  const debtSrc = readSrc('src/screens/DebtScreen.tsx');
+  const pickerSrc = readSrc('src/components/DatePickerModal.tsx');
+
+  // 1. Home & Auto read-only sheets + Edit Details -> Accounts -> loan -> Detail
+  assert.match(budgetSrc, /Edit Home Budget/);
+  assert.match(budgetSrc, /Edit Auto Budget/);
+  assert.match(budgetSrc, /Mort\. Payment/);
+  assert.match(budgetSrc, /Monthly payment/);
+  assert.match(budgetSrc, /Edit Details →/);
+  assert.doesNotMatch(budgetSrc, /LOAN_CATEGORIES/);
+
+  // 2. Due date language & ordinals
+  assert.match(pickerSrc, /Select due date/);
+  assert.match(pickerSrc, /formatDayOrdinal/);
+  assert.match(budgetSrc, /Due date \*/);
+
+  // 3. Explicit Add paths on Budget only & Spending limits housed in Budget
+  assert.match(budgetSrc, /Add recurring bill/);
+  assert.match(budgetSrc, /Add Home account/);
+  assert.match(budgetSrc, /Add Auto account/);
+  assert.match(budgetSrc, /id: 'spending-limits'/);
+  assert.match(budgetSrc, /Edit payoff plan →/);
+  assert.match(budgetSrc, /Not included in plan/);
+
+  // 4. Planned income + Estimated tag
+  assert.match(budgetSrc, /Planned income/);
+  assert.match(budgetSrc, /Estimated/);
+
+  // 5. Accounts linked-bill cleanup
+  assert.doesNotMatch(debtSrc, /Synced automatically between Accounts and Budget/);
+  assert.doesNotMatch(debtSrc, /Legacy linked bill:/);
+  assert.match(debtSrc, /raw\?\.startsWith\('detail:'\)/);
+});

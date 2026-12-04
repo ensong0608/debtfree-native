@@ -33,6 +33,7 @@ import { FiveTabShell, HomePaneVisibilityContext } from '../FiveTabShell';
 import { useTabScrollReset } from '../components/TabShellContext';
 import { DebtScreen } from './DebtScreen';
 import { TransactionDetailsSheet, TransactionsScreen } from './TransactionsScreen';
+import { formatDayOrdinal } from '../finance/ordinals';
 import { BudgetScreen } from './BudgetScreen';
 import { ProgressScreen } from './ProgressScreen';
 import { SettingsScreen } from './SettingsScreen';
@@ -80,7 +81,7 @@ import { type LedgerTransaction, type ReconciliationAnchor, classifyCategoryDire
 import { transactionHasBillId } from '../finance/bill-identity';
 import { type RecurringBill } from '../finance/recurring-bills';
 import {
-  calculateBillMonthlyReserve,
+  calculateBillMonthlyReserveSafe,
   calculateCategoryBreakdown,
   calculateMonthlyCashflow,
   calculateMonthlyCategoryRollovers,
@@ -680,7 +681,7 @@ export function HomeScreen({
     if (!financeRecordsVerified || pairingAudit.divergentLinks.length || pairingAudit.invalidLinks.length) return null;
     const excludedBills = new Set(unifiedExcludedBillIds(onboardingData.loanBillPairingByDebtId, recurringBills, onboardingData.debts, archivedPaidOffIds));
     const reserveBills = recurringBills.filter(bill => !excludedBills.has(bill.id)).map(bill => ({
-      ...bill, amount: calculateBillMonthlyReserve(bill.amount, onboardingData.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly'),
+      ...bill, amount: calculateBillMonthlyReserveSafe(bill.amount, onboardingData.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly'),
     }));
     const unifiedLoans = selectUnifiedBudgetLoans(onboardingData.debts, archivedPaidOffIds);
     const month = todayKey.slice(0, 7);
@@ -936,7 +937,7 @@ export function HomeScreen({
     );
     const reserveBills = activeBills.map(bill => ({
       ...bill,
-      amount: calculateBillMonthlyReserve(
+      amount: calculateBillMonthlyReserveSafe(
         bill.amount,
         onboardingData.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly',
       ),
@@ -2005,6 +2006,7 @@ export function HomeScreen({
       onOpenStrategy={() => navigate('debt', 'Strategy')}
       onSaveObligationSchedule={onSaveObligationSchedule}
       onEditDebt={debtId => navigate('debt', debtId)}
+      onOpenLoanDetails={debtId => navigate('debt', `detail:${debtId}`)}
       onAddLoan={(category, prefill) => openNewDebtEditor(category, prefill)}
       onEditLoan={openEditDebtEditor}
       renderTransactionDetails={renderTransactionDetails}
@@ -3403,17 +3405,17 @@ const DebtEditorModal = memo(function DebtEditorModal({
           ) : null}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={parsedDebtDueDay ? `Due day: Day ${parsedDebtDueDay}` : 'Due day: Choose day'}
+            accessibilityLabel={parsedDebtDueDay ? `Due date: ${formatDayOrdinal(parsedDebtDueDay)}` : 'Due date: Choose date'}
             onPress={() => {
               Keyboard.dismiss();
               setShowDebtDuePicker(true);
             }}
             style={rowStyle}
           >
-            <Text style={[ui.text, { color: palette.muted }]}>Due day</Text>
+            <Text style={[ui.text, { color: palette.muted }]}>Due date</Text>
             <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
               <Text style={[ui.text, { color: parsedDebtDueDay ? palette.text : palette.brand, fontWeight: '600' }]}>
-                {parsedDebtDueDay ? `Day ${parsedDebtDueDay}` : 'Choose day'}
+                {parsedDebtDueDay ? formatDayOrdinal(parsedDebtDueDay) : 'Choose date'}
               </Text>
               <AppIcon name="calendar" size={16} color={palette.brand} />
             </View>
@@ -3572,7 +3574,7 @@ const DebtEditorModal = memo(function DebtEditorModal({
         <DueDayPickerModal
           visible={showDebtDuePicker}
           value={parsedDebtDueDay}
-          title="Select due day"
+          title="Select due date"
           subtitle="Monthly payment due date"
           allowClear
           onSelect={day => setDebtDueDay(day === null ? '' : String(day))}

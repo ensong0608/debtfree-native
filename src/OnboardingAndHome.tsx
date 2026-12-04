@@ -3778,10 +3778,10 @@ const OnboardingDebtFormCard = memo(function OnboardingDebtFormCard({
         </View>
         <View style={styles.flex1}>
           <Text style={styles.fieldLabelSmall}>
-            {dueDayRequired ? 'Due day (1–31) *' : 'Due day (1–31, optional)'}
+            {dueDayRequired ? 'Due date (1–31) *' : 'Due date (1–31, optional)'}
           </Text>
           <TextInput
-            accessibilityLabel="Due day of month"
+            accessibilityLabel="Due date of month"
             accessibilityHint={dueDayRequired ? 'Required' : undefined}
             style={styles.textInputField}
             keyboardType="number-pad"

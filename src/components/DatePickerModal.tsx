@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { TouchableWithoutFeedback } from 'react-native';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { AppIcon } from './AppIcon';
+import { formatDayOrdinal } from '../finance/ordinals';
 import { currentHouseholdDate, parseDateOnly, type DateOnly } from '../finance/calendar';
 import { ui } from './FinancialScreen';
 import { AdaptiveModal } from './ModalOverlay';
@@ -185,7 +186,7 @@ export function CalendarDatePickerModal({
 export function DueDayPickerModal({
   visible,
   value,
-  title = 'Select due day',
+  title = 'Select due date',
   subtitle,
   allowClear = false,
   onSelect,
@@ -214,7 +215,7 @@ export function DueDayPickerModal({
               <View style={[ui.row, { justifyContent: 'space-between', marginBottom: subtitle ? 4 : 12 }]}>
                 <View style={{ width: 44, height: 44 }} accessible={false} />
                 <Text accessibilityRole="header" style={[ui.heading, { textAlign: 'center', flex: 1 }]}>{title}</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="Close due day picker" onPress={onClose} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Close due date picker" onPress={onClose} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
                   <AppIcon name="close" size={18} color={palette.muted} />
                 </Pressable>
               </View>
@@ -222,28 +223,37 @@ export function DueDayPickerModal({
               {rows.map((row, rIdx) => (
                 <View key={`row-${rIdx}`} style={{ flexDirection: 'row', justifyContent: 'space-around', marginBottom: 6 }}>
                   {row.map((day, cIdx) => {
-                    if (day === null) return <View key={`blank-${rIdx}-${cIdx}`} style={{ width: '13%', height: 44 }} />;
+                    if (day === null) return <View key={`blank-${rIdx}-${cIdx}`} style={{ width: '13.5%', height: 44 }} />;
                     const selected = value === day;
+                    const ordinal = formatDayOrdinal(day);
                     return (
                       <Pressable
                         key={day}
                         accessibilityRole="button"
-                        accessibilityLabel={`Day ${day}`}
+                        accessibilityLabel={ordinal}
                         accessibilityState={{ selected }}
                         onPress={() => {
                           onSelect(day);
                           onClose();
                         }}
                         style={{
-                          width: '13%',
+                          width: '13.5%',
                           height: 44,
                           borderRadius: 12,
                           alignItems: 'center',
                           justifyContent: 'center',
+                          paddingHorizontal: 2,
                           backgroundColor: selected ? palette.brand : 'transparent',
                         }}
                       >
-                        <Text style={[ui.text, selected ? { color: palette.onBrand, fontWeight: '700' } : null]}>{day}</Text>
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.78}
+                          style={[ui.text, { fontSize: 13 }, selected ? { color: palette.onBrand, fontWeight: '700' } : null]}
+                        >
+                          {ordinal}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -258,7 +268,7 @@ export function DueDayPickerModal({
                   }}
                   style={[ui.button, { alignSelf: 'center', marginTop: 8, minHeight: 44, paddingHorizontal: 18 }]}
                 >
-                  <Text style={[ui.buttonText, { color: palette.muted }]}>Clear due day</Text>
+                  <Text style={[ui.buttonText, { color: palette.muted }]}>Clear due date</Text>
                 </Pressable>
               ) : null}
             </View>

@@ -506,8 +506,10 @@ test('T-312: summarizeMonthlyExpenses classifies payments, recurring bill settle
   });
 
   const byKey = Object.fromEntries(summary.categories.map(cat => [cat.categoryKey, cat]));
-  assert.equal(byKey.debt.amount, 725); // 500 + 150 + 75
-  assert.equal(byKey.debt.paymentCount, 3);
+  assert.equal(byKey.debt.amount, 575); // 500 + 75 (Cards only)
+  assert.equal(byKey.debt.paymentCount, 2);
+  assert.equal(byKey.other_debt.amount, 150); // Personal loan separated into Other debt
+  assert.equal(byKey.other_debt.paymentCount, 1);
   assert.equal(byKey.housing.amount, 1850);
   assert.equal(byKey['custom:transportation'].amount, 420);
   assert.equal(byKey.insurance.amount, 179.8);
