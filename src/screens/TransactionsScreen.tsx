@@ -1653,6 +1653,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         { key: 'bulk-add', label: 'Bulk Add', icon: 'calendar', onPress: openBulkAdd },
         { key: 'add-transaction', label: 'Add Transaction', icon: 'creditCard', onPress: openAddTransaction },
       ] : undefined}
+      equalFabMenuItems
       addLabel="Add Transaction"
       onSegmentScrollNearEnd={handleSegmentScrollNearEnd}
       renderSegment={segment => (segment === 'Scheduled' ? (

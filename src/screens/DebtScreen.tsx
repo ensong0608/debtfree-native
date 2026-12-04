@@ -163,6 +163,7 @@ const sortOptions: readonly DropdownOption<number>[] = [
   { value: 2, label: 'APR', icon: 'sort' }, { value: 3, label: 'Payoff', icon: 'calendar' },
 ];
 const detailSections = ['Overview', 'Transactions', 'Detail'] as const;
+const monthlyPaymentCategories: readonly DebtCategory[] = ['Mortgage', 'Auto loan', 'Student loan', 'Personal loan', 'Other loan'];
 const detailCategoryOptions: readonly DropdownOption<DebtCategory>[] = [
   { value: 'Mortgage', label: 'Mortgage', subtitle: 'Home loan with separate escrow tracking', icon: 'homeLoan' },
   { value: 'Credit card', label: 'Credit card', subtitle: 'Revolving line of credit', icon: 'creditCard' },
@@ -327,6 +328,7 @@ export const DebtScreen = memo(function DebtScreen({
   onUpsertCashAccount,
   onDeleteCashAccount,
   onReconcileCashAccount,
+  onStartNewAccount,
   onSaveNewDebt,
   cardLayoutOwnerKey,
   hapticsEnabled = true,
@@ -339,6 +341,7 @@ export const DebtScreen = memo(function DebtScreen({
   onUpsertCashAccount?: (account: CashAccount) => Promise<unknown>;
   onDeleteCashAccount?: (accountId: string) => Promise<unknown>;
   onReconcileCashAccount?: (account: CashAccount, verifiedBalance: number, note?: string) => Promise<unknown>;
+  onStartNewAccount?: () => boolean;
   onSaveNewDebt?: (draft: DebtDetailsDraft) => Promise<boolean>;
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
@@ -1086,8 +1089,12 @@ export const DebtScreen = memo(function DebtScreen({
         balance: formatEditableMoney(selected.balance, currencyCode),
         originalBalance: selected.originalBalance !== null ? formatEditableMoney(selected.originalBalance, currencyCode) : '',
         apr: String(selected.apr),
-        minimumPayment: formatEditableMoney(selected.minimumPayment, currencyCode),
-        minimumMode: persistedMinimumModes?.[selected.id] ?? minimumModeByDebtId[selected.id] ?? 'manual',
+        minimumPayment: selected.category === 'Student loan' && selected.minimumPayment === 0 && selected.dueDay === null
+          ? ''
+          : formatEditableMoney(selected.minimumPayment, currencyCode),
+        minimumMode: monthlyPaymentCategories.includes(selected.category)
+          ? 'manual'
+          : persistedMinimumModes?.[selected.id] ?? minimumModeByDebtId[selected.id] ?? 'manual',
         mortgageEscrow: selectedEscrow !== undefined ? formatEditableMoney(selectedEscrow, currencyCode) : '',
         defaultPrincipal: selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.principal, currencyCode) : '',
         defaultInterest: selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.interest, currencyCode) : '',
@@ -1131,7 +1138,7 @@ export const DebtScreen = memo(function DebtScreen({
     ? estimateMinimumPayment(detailParsedBalance, detailParsedApr !== null && detailParsedApr >= 0 ? detailParsedApr : 0, currencyCode)
     : 0;
   const detailDirty = selected ? (
-    detailDraft.minimumMode !== (persistedMinimumModes?.[selected.id] ?? minimumModeByDebtId[selected.id] ?? 'manual') ||
+    detailDraft.minimumMode !== baseDetailDraft.minimumMode ||
     detailDraft.name !== selected.name ||
     detailDraft.category !== selected.category ||
     detailDraft.balance !== formatEditableMoney(selected.balance, currencyCode) ||
@@ -1139,7 +1146,7 @@ export const DebtScreen = memo(function DebtScreen({
     detailDraft.apr !== String(selected.apr) ||
     (detailDraft.minimumMode === 'auto'
       ? detailAutoEstimatedMin !== selected.minimumPayment
-      : detailDraft.minimumPayment !== formatEditableMoney(selected.minimumPayment, currencyCode)) ||
+      : detailDraft.minimumPayment !== baseDetailDraft.minimumPayment) ||
     detailDraft.mortgageEscrow !== (selectedEscrow !== undefined ? formatEditableMoney(selectedEscrow, currencyCode) : '') ||
     (detailDraft.defaultPrincipal ?? '') !== (selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.principal, currencyCode) : '') ||
     (detailDraft.defaultInterest ?? '') !== (selectedBreakdown !== undefined ? formatEditableMoney(selectedBreakdown.interest, currencyCode) : '') ||
@@ -1169,8 +1176,10 @@ export const DebtScreen = memo(function DebtScreen({
       const saved = await onSaveDebtDetails(selected.id, detailDraft);
       if (saved) {
         if (promo || selectedPromo) await onSavePromoTerms?.(selected.id, promo);
-        await onSaveMinimumMode?.(selected.id, modeToSave);
-        setMinimumModeByDebtId(prev => ({ ...prev, [selected.id]: modeToSave }));
+        if (!monthlyPaymentCategories.includes(detailDraft.category)) {
+          await onSaveMinimumMode?.(selected.id, modeToSave);
+          setMinimumModeByDebtId(prev => ({ ...prev, [selected.id]: modeToSave }));
+        }
         setDetailSaved(true);
         if (detailSavedTimerRef.current) clearTimeout(detailSavedTimerRef.current);
         detailSavedTimerRef.current = setTimeout(() => setDetailSaved(false), 1800);
@@ -1268,11 +1277,12 @@ export const DebtScreen = memo(function DebtScreen({
   const canUseUnifiedAdd = Boolean(onSaveNewDebt || onUpsertCashAccount);
   const handlePressAddAccount = useCallback(() => {
     if (canUseUnifiedAdd) {
+      if (onStartNewAccount?.() === false) return;
       setUnifiedAddOpen(true);
     } else {
       onAdd?.();
     }
-  }, [canUseUnifiedAdd, onAdd]);
+  }, [canUseUnifiedAdd, onAdd, onStartNewAccount]);
 
   const nonEmptyVisibleGroups = visibleGroups.filter(group => group.items.length > 0);
   const hasCashActions = Boolean(onUpsertCashAccount && onDeleteCashAccount && onReconcileCashAccount);
@@ -2547,6 +2557,7 @@ export const DebtScreen = memo(function DebtScreen({
           const parsedDetailDueDay = detailDraft.dueDay.trim() ? Number(detailDraft.dueDay.trim()) : null;
           const showCreditCardFields = detailDraft.category === 'Credit card';
           const isInstallmentLoan = detailDraft.category === 'Mortgage' || detailDraft.category === 'Auto loan';
+          const usesMonthlyPayment = monthlyPaymentCategories.includes(detailDraft.category);
           const detailParsedMin = detailDraft.minimumMode === 'auto'
             ? detailAutoEstimatedMin
             : (parseMoneyInput(detailDraft.minimumPayment, currencyCode) ?? 0);
@@ -2663,6 +2674,7 @@ export const DebtScreen = memo(function DebtScreen({
             </View>
 
             <View style={[{ paddingVertical: 10, gap: 8 }, detailRowBorderStyle]}>
+              {!usesMonthlyPayment ? (
               <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
                 <Text style={[ui.text, { color: palette.muted }]}>Minimum payment *</Text>
                 <View style={[ui.row, { gap: 4, padding: 3, borderRadius: 10, backgroundColor: isLight ? palette.canvas : palette.raised, borderWidth: 1, borderColor: palette.border, opacity: canEdit ? 1 : 0.7 }]}>
@@ -2701,6 +2713,7 @@ export const DebtScreen = memo(function DebtScreen({
                   })}
                 </View>
               </View>
+              ) : null}
               {detailDraft.minimumMode === 'auto' ? (
                 <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', minHeight: 30 }]}>
                   <Text style={[ui.small, { color: palette.muted }]}>Estimated minimum</Text>
@@ -2710,12 +2723,12 @@ export const DebtScreen = memo(function DebtScreen({
                 </View>
               ) : (
                 <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', minHeight: 38 }]}>
-                  <Text style={[ui.small, { color: palette.muted }]}>Monthly minimum</Text>
+                  <Text style={[ui.small, { color: palette.muted }]}>{usesMonthlyPayment ? 'Monthly payment' : 'Monthly minimum'}</Text>
                   <View style={detailPillStyle}>
                     <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                     <TextInput
                       editable={canEdit}
-                      accessibilityLabel="Minimum payment"
+                      accessibilityLabel={usesMonthlyPayment ? 'Monthly payment' : 'Minimum payment'}
                       style={detailMoneyInputStyle}
                       keyboardType="decimal-pad"
                       value={formatDetailMoneyDisplay(detailDraft.minimumPayment, currencyCode, detailFocusedField === 'minimumPayment')}
@@ -3182,6 +3195,7 @@ export const DebtScreen = memo(function DebtScreen({
                           updateDetailDraft(prev => ({
                             ...prev,
                             category: option.value,
+                            minimumMode: monthlyPaymentCategories.includes(option.value) ? 'manual' : prev.minimumMode,
                             ...(option.value !== 'Credit card'
                               ? { creditLimit: '', annualFeeAmount: '', annualFeeNextDate: '' }
                               : {}),

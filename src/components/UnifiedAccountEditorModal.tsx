@@ -3,7 +3,7 @@ import * as Crypto from 'expo-crypto';
 import { Keyboard, Platform, TouchableWithoutFeedback } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
-import { FormField } from './FormField';
+import { FormField, type FormFieldProps } from './FormField';
 import { AppIcon, type AppIconName } from './AppIcon';
 import { AdaptiveModal } from './ModalOverlay';
 import { SheetFormHeader, SheetModal } from './SheetModal';
@@ -40,21 +40,31 @@ export type UnifiedAccountType =
   | 'Personal loan'
   | 'Auto loan'
   | 'Mortgage'
+  | 'Student loan'
+  | 'Other loan'
   | CashAccountType;
 
 type AccountTypeOption = {
-  value: UnifiedAccountType;
   label: string;
   subtitle: string;
   icon: AppIconName;
   group: 'debt' | 'cash';
-};
+} & (
+  | { value: UnifiedAccountType; unavailable?: false }
+  | { value: 'Home Equity Loan' | 'HELOC' | 'Small Business Loan' | 'Credit Builder Loan'; unavailable: true }
+);
 
 const DEBT_TYPE_OPTIONS: readonly AccountTypeOption[] = [
-  { value: 'Credit card', label: 'Credit card', subtitle: 'Revolving line of credit', icon: 'creditCard', group: 'debt' },
-  { value: 'Personal loan', label: 'Personal loan', subtitle: 'Unsecured installment loan', icon: 'debt', group: 'debt' },
-  { value: 'Auto loan', label: 'Auto loan', subtitle: 'Vehicle financing', icon: 'auto', group: 'debt' },
-  { value: 'Mortgage', label: 'Mortgage', subtitle: 'Home loan with separate escrow tracking', icon: 'homeLoan', group: 'debt' },
+  { value: 'Credit card', label: 'Credit Card', subtitle: 'Revolving line of credit', icon: 'creditCard', group: 'debt' },
+  { value: 'Auto loan', label: 'Auto Loan', subtitle: 'Vehicle financing', icon: 'auto', group: 'debt' },
+  { value: 'Mortgage', label: 'Mortgage Loan', subtitle: 'Home loan with escrow tracking', icon: 'homeLoan', group: 'debt' },
+  { value: 'Student loan', label: 'Student Loan', subtitle: 'Education financing', icon: 'debt', group: 'debt' },
+  { value: 'Personal loan', label: 'Personal Loan', subtitle: 'Unsecured installment loan', icon: 'debt', group: 'debt' },
+  { value: 'Home Equity Loan', label: 'Home Equity Loan', subtitle: 'Unavailable', icon: 'homeLoan', group: 'debt', unavailable: true },
+  { value: 'HELOC', label: 'HELOC', subtitle: 'Unavailable', icon: 'homeLoan', group: 'debt', unavailable: true },
+  { value: 'Small Business Loan', label: 'Small Business Loan', subtitle: 'Unavailable', icon: 'debt', group: 'debt', unavailable: true },
+  { value: 'Credit Builder Loan', label: 'Credit Builder Loan', subtitle: 'Unavailable', icon: 'debt', group: 'debt', unavailable: true },
+  { value: 'Other loan', label: 'Other Loan', subtitle: 'Unlisted installment loan', icon: 'debt', group: 'debt' },
 ];
 
 const CASH_TYPE_OPTIONS: readonly AccountTypeOption[] = [
@@ -66,6 +76,18 @@ const CASH_TYPE_OPTIONS: readonly AccountTypeOption[] = [
 
 const ALL_TYPE_OPTIONS: readonly AccountTypeOption[] = [...DEBT_TYPE_OPTIONS, ...CASH_TYPE_OPTIONS];
 
+function InlineAccountField(props: FormFieldProps) {
+  return (
+    <FormField
+      {...props}
+      containerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+      labelStyle={{ flex: 1 }}
+      boxStyle={{ width: '52%', minHeight: 40 }}
+      inputStyle={{ textAlign: 'right', minHeight: 38, paddingVertical: 4 }}
+    />
+  );
+}
+
 function isCashAccountType(value: UnifiedAccountType): value is CashAccountType {
   return value === 'checking' || value === 'savings' || value === 'cash' || value === 'investment_asset';
 }
@@ -75,16 +97,14 @@ export function resolveInitialUnifiedAccountType(
   activeDebtCount: number,
   trackingMode: TrackingMode = 'all',
 ): UnifiedAccountType {
+  if (filter === 'Auto') return 'Auto loan';
+  if (filter === 'Home') return 'Mortgage';
   if (trackingMode === 'assets') return 'checking';
   if (trackingMode === 'debt') {
-    if (filter === 'Auto') return 'Auto loan';
-    if (filter === 'Home') return 'Mortgage';
     if (filter === 'Personal Loans') return 'Personal loan';
     return 'Credit card';
   }
   if (filter === 'Cash & Assets') return 'checking';
-  if (filter === 'Auto') return 'Auto loan';
-  if (filter === 'Home') return 'Mortgage';
   if (filter === 'Personal Loans') return 'Personal loan';
   if (filter === 'All' && activeDebtCount === 0) return 'checking';
   return 'Credit card';
@@ -93,11 +113,12 @@ export function resolveInitialUnifiedAccountType(
 function validateDebtDraft(draft: DebtDetailsDraft, currencyCode: string): string | null {
   const balanceNum = parseMoneyInput(draft.balance, currencyCode, true);
   const aprNum = parsePercentInput(draft.apr);
+  const isStudentLoan = draft.category === 'Student loan';
   const minNum = balanceNum === null || aprNum === null
     ? null
     : draft.minimumMode === 'auto'
       ? estimateMinimumPayment(balanceNum, aprNum, currencyCode)
-      : parseMoneyInput(draft.minimumPayment, currencyCode);
+      : parseMoneyInput(isStudentLoan && !draft.minimumPayment.trim() ? '0' : draft.minimumPayment, currencyCode);
   const escrowNum = draft.category === 'Mortgage' && draft.mortgageEscrow.trim()
     ? parseMoneyInput(draft.mortgageEscrow, currencyCode)
     : null;
@@ -107,7 +128,8 @@ function validateDebtDraft(draft: DebtDetailsDraft, currencyCode: string): strin
   if (aprNum === null || aprNum < 0 || aprNum > 100) {
     return 'Please enter a valid APR percentage between 0% and 100%.';
   }
-  if (minNum === null || minNum < 0 || (balanceNum > 0 && minNum <= 0)) {
+  if (minNum === null || minNum < 0 || (!isStudentLoan && balanceNum > 0 && minNum <= 0)) {
+    if (draft.category !== 'Credit card') return 'Please enter a valid monthly payment.';
     return balanceNum > 0
       ? 'Please enter a minimum monthly payment greater than zero for a positive balance.'
       : 'Please enter a valid minimum monthly payment.';
@@ -129,7 +151,10 @@ function validateDebtDraft(draft: DebtDetailsDraft, currencyCode: string): strin
   if (dueDayNum !== null && (!Number.isInteger(dueDayNum) || dueDayNum < 1 || dueDayNum > 31)) {
     return 'Due day must be between 1 and 31.';
   }
-  if (balanceNum > 0 && (draft.category === 'Mortgage' || draft.category === 'Auto loan') && dueDayNum === null) {
+  if (isStudentLoan && (minNum > 0) !== (dueDayNum !== null)) {
+    return 'Enter a monthly payment and due date, or leave both unset.';
+  }
+  if (balanceNum > 0 && draft.category !== 'Credit card' && !isStudentLoan && dueDayNum === null) {
     return 'Please select a due day for this loan.';
   }
 
@@ -222,6 +247,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
 
   // Pickers & submission state
   const [showTypePicker, setShowTypePicker] = useState(false);
+  const [primaryTypeRowsHeight, setPrimaryTypeRowsHeight] = useState<number | null>(null);
   const [showDuePicker, setShowDuePicker] = useState(false);
   const [showRenewalPicker, setShowRenewalPicker] = useState(false);
   const [localError, setLocalError] = useState('');
@@ -262,6 +288,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
   if (!visible) return null;
 
   const isCash = isCashAccountType(accountType);
+  const AccountNameField = isCash ? FormField : InlineAccountField;
   const selectedTypeMeta = ALL_TYPE_OPTIONS.find(opt => opt.value === accountType) ?? ALL_TYPE_OPTIONS[0];
   const parsedBalance = parseMoneyInput(balance, currencyCode, true);
   const parsedApr = parsePercentInput(apr);
@@ -270,6 +297,11 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
     : 0;
   const parsedDueDay = dueDay.trim() ? Number(dueDay.trim()) : null;
   const isCreditCard = accountType === 'Credit card';
+  const isStudentLoan = accountType === 'Student loan';
+  const isSplitLoan = accountType === 'Mortgage' || accountType === 'Auto loan';
+  const requiresDueDay = !isCash && !isCreditCard && (isStudentLoan
+    ? (parseMoneyInput(minimumPayment, currencyCode) ?? 0) > 0
+    : (parsedBalance ?? 0) > 0);
 
   const groupedCardStyle = {
     borderRadius: 16,
@@ -367,10 +399,10 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
       originalBalance,
       apr,
       minimumPayment,
-      minimumMode,
-      mortgageEscrow,
-      defaultPrincipal,
-      defaultInterest,
+      minimumMode: isCreditCard ? minimumMode : 'manual',
+      mortgageEscrow: accountType === 'Mortgage' ? mortgageEscrow : '',
+      defaultPrincipal: isSplitLoan ? defaultPrincipal : '',
+      defaultInterest: isSplitLoan ? defaultInterest : '',
       dueDay,
       creditLimit,
       annualFeeAmount,
@@ -465,7 +497,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
             </View>
           </Pressable>
           <View style={{ paddingVertical: 10 }}>
-            <FormField
+            <AccountNameField
               label="Account name"
               required
               accessibilityLabel="Account name"
@@ -544,7 +576,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 <Text style={[ui.heading, { fontSize: 15 }]}>Payment & Terms</Text>
               </View>
               <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                <FormField
+                <InlineAccountField
                   label="Current balance"
                   required
                   prefix={currencySymbol}
@@ -560,7 +592,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 />
               </View>
               <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                <FormField
+                <InlineAccountField
                   label="Original balance"
                   optional
                   prefix={currencySymbol}
@@ -572,7 +604,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 />
               </View>
               <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                <FormField
+                <InlineAccountField
                   label="APR"
                   required
                   suffix="%"
@@ -587,6 +619,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                   placeholder="0.00"
                 />
               </View>
+              {isCreditCard ? (
               <View style={[{ paddingVertical: 10, gap: 8 }, rowBorderStyle]}>
                 <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
                   <Text style={[ui.text, { color: palette.muted }]}>Minimum payment *</Text>
@@ -629,7 +662,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                     </Text>
                   </View>
                 ) : (
-                  <FormField
+                  <InlineAccountField
                     label="Monthly minimum"
                     prefix={currencySymbol}
                     accessibilityLabel="Minimum monthly payment"
@@ -641,20 +674,22 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                   />
                 )}
               </View>
-              {accountType === 'Mortgage' ? (
+              ) : (
                 <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                  <FormField
-                    label="Monthly escrow"
-                    optional
+                  <InlineAccountField
+                    label="Monthly payment"
+                    required={!isStudentLoan}
+                    optional={isStudentLoan}
                     prefix={currencySymbol}
-                    accessibilityLabel="Mortgage monthly escrow"
+                    accessibilityLabel="Monthly payment"
+                    accessibilityHint={isStudentLoan ? undefined : 'Required'}
                     keyboardType="decimal-pad"
-                    value={mortgageEscrow}
-                    onChangeText={text => setMortgageEscrow(prev => acceptMoneyEdit(prev, text, currencyCode))}
+                    value={minimumPayment}
+                    onChangeText={text => setMinimumPayment(prev => acceptMoneyEdit(prev, text, currencyCode))}
                     placeholder="0.00"
                   />
                 </View>
-              ) : null}
+              )}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={parsedDueDay ? `Due date: ${formatDayOrdinal(parsedDueDay)}` : 'Due date: Choose date'}
@@ -665,7 +700,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 style={rowStyle}
               >
                 <Text style={[ui.text, { color: palette.muted }]}>
-                  {accountType === 'Mortgage' || accountType === 'Auto loan' ? 'Due date *' : 'Due date'}
+                  {requiresDueDay ? 'Due date *' : 'Due date'}
                 </Text>
                 <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
                   <Text style={[ui.text, { color: parsedDueDay ? palette.text : palette.brand, fontWeight: '600' }]}>
@@ -681,7 +716,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               ) : null}
             </View>
 
-            {(accountType === 'Mortgage' || accountType === 'Auto loan') ? (
+            {isSplitLoan ? (
               <View style={{ gap: 8 }}>
                 <Pressable
                   accessibilityRole="button"
@@ -695,7 +730,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 </Pressable>
 
                 {showMoreDetails ? (() => {
-                  const effMin = minimumMode === 'auto' ? autoEstimatedMin : (parseMoneyInput(minimumPayment, currencyCode) ?? 0);
+                  const effMin = parseMoneyInput(minimumPayment, currencyCode) ?? 0;
                   const effEscrow = accountType === 'Mortgage' && mortgageEscrow.trim() ? (parseMoneyInput(mortgageEscrow, currencyCode) ?? 0) : 0;
                   const estSplit = parsedBalance !== null && parsedBalance > 0 && effMin > 0 && parsedApr !== null && parsedApr >= 0
                     ? suggestLoanPaymentSplit({ balance: parsedBalance, aprPercent: parsedApr, paymentAmount: effMin, escrowAmount: effEscrow, currencyCode })
@@ -719,7 +754,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                         ) : null}
                       </View>
                       <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                        <FormField
+                        <InlineAccountField
                           label="Principal"
                           optional
                           prefix={currencySymbol}
@@ -730,8 +765,8 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                           placeholder={estSplit ? formatEditableMoney(estSplit.principal, currencyCode) : '0.00'}
                         />
                       </View>
-                      <View style={{ paddingVertical: 10 }}>
-                        <FormField
+                      <View style={[{ paddingVertical: 10 }, accountType === 'Mortgage' && rowBorderStyle]}>
+                        <InlineAccountField
                           label="Interest"
                           optional
                           prefix={currencySymbol}
@@ -742,6 +777,20 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                           placeholder={estSplit ? formatEditableMoney(estSplit.interest, currencyCode) : '0.00'}
                         />
                       </View>
+                      {accountType === 'Mortgage' ? (
+                        <View style={{ paddingVertical: 10 }}>
+                          <InlineAccountField
+                            label="Escrow"
+                            optional
+                            prefix={currencySymbol}
+                            accessibilityLabel="Mortgage monthly escrow"
+                            keyboardType="decimal-pad"
+                            value={mortgageEscrow}
+                            onChangeText={text => setMortgageEscrow(prev => acceptMoneyEdit(prev, text, currencyCode))}
+                            placeholder="0.00"
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   );
                 })() : null}
@@ -763,7 +812,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                 {showMoreDetails ? (
                   <View style={groupedCardStyle}>
                     <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                      <FormField
+                      <InlineAccountField
                         label="Credit limit"
                         optional
                         prefix={currencySymbol}
@@ -775,7 +824,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                       />
                     </View>
                     <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
-                      <FormField
+                      <InlineAccountField
                         label="Annual fee"
                         optional
                         prefix={currencySymbol}
@@ -821,12 +870,10 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                       <AppIcon name="close" size={20} color={palette.muted} />
                     </Pressable>
                   </View>
-                  <ScrollView style={{ maxHeight: 440 }} contentContainerStyle={{ padding: 16, gap: 6 }} keyboardShouldPersistTaps="handled">
+                  <ScrollView style={{ maxHeight: primaryTypeRowsHeight ?? 240, flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 6 }} keyboardShouldPersistTaps="handled">
                     {(trackingMode === 'debt'
                       ? [{ title: 'Debt', options: DEBT_TYPE_OPTIONS }]
-                      : trackingMode === 'assets'
-                        ? [{ title: 'Cash & Assets', options: CASH_TYPE_OPTIONS }]
-                        : [
+                      : [
                             { title: 'Debt', options: DEBT_TYPE_OPTIONS },
                             { title: 'Cash & Assets', options: CASH_TYPE_OPTIONS },
                           ]
@@ -835,27 +882,33 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                         <Text style={[ui.small, { fontWeight: '800', letterSpacing: 0.6, color: palette.muted, paddingHorizontal: 6, textTransform: 'uppercase' }]}>
                           {group.title}
                         </Text>
-                        {group.options.map(option => {
+                        {group.options.map((option, optionIndex) => {
                           const selected = option.value === accountType;
                           return (
                             <Pressable
                               key={option.value}
                               accessibilityRole="button"
-                              accessibilityState={{ selected }}
+                              accessibilityState={{ selected, disabled: option.unavailable }}
+                              disabled={option.unavailable}
+                              onLayout={groupIdx === 0 && optionIndex === 3 ? ({ nativeEvent: { layout } }) => {
+                                setPrimaryTypeRowsHeight(layout.y + layout.height + 16);
+                              } : undefined}
                               onPress={() => {
+                                if (option.unavailable) return;
+                                if (option.value !== accountType) {
+                                  if ((option.value === 'Credit card') !== isCreditCard) setMinimumPayment('');
+                                  setDefaultPrincipal('');
+                                  setDefaultInterest('');
+                                  setShowMoreDetails(false);
+                                }
                                 setAccountType(option.value);
                                 setLocalError('');
                                 if (option.value !== 'Credit card') {
                                   setCreditLimit('');
                                   setAnnualFeeAmount('');
                                   setAnnualFeeNextDate('');
-                                  setShowMoreDetails(false);
                                 }
-                                if (option.value !== 'Mortgage') {
-                                  setMortgageEscrow('');
-      setDefaultPrincipal('');
-      setDefaultInterest('');
-                                }
+                                if (option.value !== 'Mortgage') setMortgageEscrow('');
                                 setShowTypePicker(false);
                               }}
                               style={{
@@ -870,6 +923,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
                                 gap: 10,
+                                opacity: option.unavailable ? 0.55 : 1,
                               }}
                             >
                               <View style={[ui.row, { gap: 10, flex: 1 }]}>

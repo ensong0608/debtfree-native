@@ -12,6 +12,7 @@ import { SelectDropdown, type DropdownOption } from '../components/SelectDropdow
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { DEFAULT_TAB_UI_PREFERENCES, useBudgetUiPreferences, useSetTabUiPreferences, type TabUiPreferences } from '../components/TabShellContext';
+import { UnifiedAccountEditorModal, type UnifiedAccountEditorModalProps } from '../components/UnifiedAccountEditorModal';
 import { SavingsGoalsSection } from '../components/SavingsGoalsSection';
 import { EditableCardStack } from '../components/EditableCardStack';
 import { scopedCardLayoutOwnerKey } from '../components/card-layout';
@@ -179,7 +180,9 @@ function BudgetScreenInner({
   onSaveObligationSchedule,
   onEditDebt,
   onOpenLoanDetails,
-  onAddLoan,
+  onStartNewAccount,
+  onSaveNewDebt,
+  onUpsertCashAccount,
   onEditLoan: _onEditLoan,
   renderTransactionDetails,
   historicalBillIdsByDebtId = EMPTY_HISTORICAL_BILL_IDS,
@@ -223,7 +226,9 @@ function BudgetScreenInner({
   onSaveObligationSchedule: (key: ObligationScheduleKey, schedule: ObligationSchedule) => Promise<void>;
   onEditDebt?: (debtId: string) => void;
   onOpenLoanDetails?: (debtId: string) => void;
-  onAddLoan?: (category: 'Mortgage' | 'Auto loan', prefill?: { name?: string; minimumPayment?: string; dueDay?: string }) => void;
+  onStartNewAccount?: () => boolean;
+  onSaveNewDebt?: UnifiedAccountEditorModalProps['onSaveNewDebt'];
+  onUpsertCashAccount?: UnifiedAccountEditorModalProps['onUpsertCashAccount'];
   onEditLoan?: (debt: DebtItem) => void;
   renderTransactionDetails?: (tx: LedgerTransaction, close: () => void) => ReactNode;
   historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
@@ -305,6 +310,7 @@ function BudgetScreenInner({
   const [goalAddTrigger, setGoalAddTrigger] = useState(0);
   const [budgetLoanSheet, setBudgetLoanSheet] = useState<DebtItem | null>(null);
   const [showBudgetAddSheet, setShowBudgetAddSheet] = useState(false);
+  const [newAccountFilter, setNewAccountFilter] = useState<'Home' | 'Auto' | null>(null);
 
   // New Recurring Bill Form State
   const [newBillName, setNewBillName] = useState('');
@@ -1478,7 +1484,7 @@ function BudgetScreenInner({
       selected={budgetSection}
       onSelect={value => setBudgetSection(value === 'Expense' || value === 'Forecast' ? value : 'Budget')}
       onSettings={onSettings}
-      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !showBudgetAddSheet && !budgetLoanSheet ? () => setShowBudgetAddSheet(true) : undefined}
+      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !showBudgetAddSheet && !budgetLoanSheet && !newAccountFilter ? () => setShowBudgetAddSheet(true) : undefined}
       addLabel="Add to budget"
       renderSegment={segment => (segment === 'Forecast' ? (
         <ForecastTimeline
@@ -2592,14 +2598,15 @@ function BudgetScreenInner({
                     </View>
                     <AppIcon name="chevronRight" size={16} color={palette.muted} />
                   </Pressable>
-                  {onAddLoan ? (
+                  {onSaveNewDebt ? (
                     <>
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Add Home account"
                         onPress={() => {
+                          if (onStartNewAccount?.() === false) return;
                           setShowBudgetAddSheet(false);
-                          onAddLoan('Mortgage');
+                          setNewAccountFilter('Home');
                         }}
                         style={[rowStyle, rowBorderStyle]}
                       >
@@ -2613,8 +2620,9 @@ function BudgetScreenInner({
                         accessibilityRole="button"
                         accessibilityLabel="Add Auto account"
                         onPress={() => {
+                          if (onStartNewAccount?.() === false) return;
                           setShowBudgetAddSheet(false);
-                          onAddLoan('Auto loan');
+                          setNewAccountFilter('Auto');
                         }}
                         style={[rowStyle, rowBorderStyle]}
                       >
@@ -2664,6 +2672,23 @@ function BudgetScreenInner({
           </>
         );
       })()}
+
+      {newAccountFilter ? (
+        <UnifiedAccountEditorModal
+          visible
+          initialFilter={newAccountFilter}
+          activeDebtCount={data.debts.length}
+          trackingMode={trackingMode}
+          currencyCode={currencyCode}
+          currencySymbol={currencySymbol}
+          householdTimeZone={householdTimeZone}
+          canEdit={canEdit}
+          externalError={saveError}
+          onClose={() => setNewAccountFilter(null)}
+          onSaveNewDebt={onSaveNewDebt}
+          onUpsertCashAccount={onUpsertCashAccount}
+        />
+      ) : null}
 
       <SheetModal visible={capKey !== null} onClose={() => setCapKey(null)} contentSized>
         <View style={{ gap: 12 }}>
