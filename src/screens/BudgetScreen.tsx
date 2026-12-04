@@ -331,6 +331,7 @@ function BudgetScreenInner({
 
   const [addBillError, setAddBillError] = useState('');
   const [confirmEndBill, setConfirmEndBill] = useState<{ bill: RecurringBill; snapshotToken: string; message: string } | null>(null);
+  const [endBillResult, setEndBillResult] = useState<{ title: string; summary: string; tone: 'success' | 'warning' } | null>(null);
   const [endingBillBusy, setEndingBillBusy] = useState(false);
   const [confirmRemoveIncome, setConfirmRemoveIncome] = useState(false);
 
@@ -343,6 +344,8 @@ function BudgetScreenInner({
     draftBillIdRef.current = null;
     draftBillPaidTodayRef.current = {};
   };
+
+  const closeEndBillResult = () => setEndBillResult(null);
 
   const incomes = useMemo(() => [
     {
@@ -2104,15 +2107,51 @@ function BudgetScreenInner({
         const suggestedCustomLabels = reusableCustomCategoryLabels
           .filter(label => label.toLocaleLowerCase() !== newBillCustomCategory.trim().toLocaleLowerCase())
           .slice(0, 6);
+        const resultIsWarning = endBillResult?.tone === 'warning';
+        const endBillResultContent = endBillResult && (
+          <View style={{ alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 4 }}>
+            <View style={{
+              width: 48,
+              height: 48,
+              borderRadius: 24,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: resultIsWarning ? 'rgba(240,139,120,0.16)' : palette.tint,
+            }}>
+              <AppIcon name={resultIsWarning ? 'warning' : 'check'} size={24} color={resultIsWarning ? '#F08B78' : palette.brand} />
+            </View>
+            <Text accessibilityRole="header" style={[ui.heading, { fontSize: 18, textAlign: 'center' }]}>{endBillResult.title}</Text>
+            <Text accessibilityLiveRegion="polite" style={[ui.small, { color: palette.muted, textAlign: 'center', paddingHorizontal: 8 }]}>
+              {endBillResult.summary}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Done"
+              onPress={closeEndBillResult}
+              style={{
+                width: '100%',
+                minHeight: 46,
+                borderRadius: 12,
+                backgroundColor: ctaBg,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginTop: 6,
+              }}
+            >
+              <Text style={{ color: ctaFg, fontSize: 15, fontWeight: '700' }}>Done</Text>
+            </Pressable>
+          </View>
+        );
 
         return (
           <>
             <SheetModal
-              visible={showAddBillModal}
-              onClose={closeBillModal}
+              visible={showAddBillModal || endBillResult !== null}
+              onClose={endBillResult ? closeEndBillResult : closeBillModal}
               contentSized
-              closeLabel="Close recurring item editor"
-              footer={(
+              contentKey={endBillResult ? 'result' : 'editor'}
+              closeLabel={endBillResult ? 'Close result' : 'Close recurring item editor'}
+              footer={endBillResult ? undefined : (
                 <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, borderTopWidth: 1, borderTopColor: palette.border, backgroundColor: palette.surface, gap: 8 }}>
                   {!!addBillError ? (
                     <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78', textAlign: 'center' }]}>
@@ -2136,7 +2175,7 @@ function BudgetScreenInner({
                 </View>
               )}
             >
-              <View style={{ gap: 14 }}>
+              {endBillResultContent ?? <View style={{ gap: 14 }}>
                 <SheetFormHeader
                   centered
                   title={editingBill ? 'Edit recurring spending' : 'Add recurring spending'}
@@ -2490,7 +2529,7 @@ function BudgetScreenInner({
                   onSelect={setBillNextDueDate}
                   onClose={() => setShowBillNextDuePicker(false)}
                 />
-              </View>
+              </View>}
             </SheetModal>
 
             <SheetModal
@@ -2899,9 +2938,25 @@ function BudgetScreenInner({
           setAddBillError('');
           void onDeleteRecurringBill(target.bill.id, target.snapshotToken).then(outcome => {
             setConfirmEndBill(null);
-            if (outcome.status === 'pending') Alert.alert('Removal pending confirmation', outcome.message ?? 'Server confirmation is still pending.');
-            else if (outcome.status === 'partial') Alert.alert('Removal incomplete', outcome.message ?? `${outcome.deletedTransactions} of ${outcome.totalTransactions} future ledger items were confirmed deleted. Some work remains.`);
-            else Alert.alert('Recurring item ended', outcome.message ?? `${outcome.deletedTransactions} future-cycle transaction(s) were confirmed deleted. Recorded prepayments and their balance effects were preserved.`);
+            if (outcome.status === 'pending') {
+              setEndBillResult({
+                title: 'Removal pending confirmation',
+                summary: outcome.message ?? 'Server confirmation is still pending.',
+                tone: 'warning',
+              });
+            } else if (outcome.status === 'partial') {
+              setEndBillResult({
+                title: 'Removal incomplete',
+                summary: outcome.message ?? `${outcome.deletedTransactions} of ${outcome.totalTransactions} future ledger items were confirmed deleted. Some work remains.`,
+                tone: 'warning',
+              });
+            } else if (outcome.status === 'confirmed') {
+              setEndBillResult({
+                title: 'Recurring item ended',
+                summary: outcome.message ?? `${outcome.deletedTransactions} future-cycle transaction(s) were confirmed deleted. Recorded prepayments and their balance effects were preserved.`,
+                tone: 'success',
+              });
+            }
             if (shouldDismissRecurringBillEditor(outcome)) {
               setShowAddBillModal(false);
               setEditingBill(null);

@@ -28,6 +28,25 @@ import { makeMoney, moneyFromMajor, moneyToMajor } from '../src/finance/money.ts
 const ROOT = path.resolve(import.meta.dirname, '..');
 const readSrc = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
+test('ending a recurring item uses one sheet and preserves outcome routing', () => {
+  const source = readSrc('src/screens/BudgetScreen.tsx');
+  const confirmStart = source.indexOf('title="End recurring item and remove future entries?"');
+  const confirmEnd = source.indexOf('title="Remove income source?"', confirmStart);
+  assert.ok(confirmStart >= 0 && confirmEnd > confirmStart);
+  const confirm = source.slice(confirmStart, confirmEnd);
+
+  assert.match(confirm, /onDeleteRecurringBill\(target\.bill\.id, target\.snapshotToken\)/);
+  assert.match(confirm, /status === 'pending'\) \{\s*setEndBillResult\(\{\s*title: 'Removal pending confirmation',\s*summary: outcome\.message \?\? 'Server confirmation is still pending\.',\s*tone: 'warning'/);
+  assert.match(confirm, /status === 'partial'\) \{\s*setEndBillResult\(\{\s*title: 'Removal incomplete',\s*summary: outcome\.message \?\? `\$\{outcome\.deletedTransactions\} of \$\{outcome\.totalTransactions\} future ledger items were confirmed deleted\. Some work remains\.`,\s*tone: 'warning'/);
+  assert.match(confirm, /status === 'confirmed'\) \{\s*setEndBillResult\(\{\s*title: 'Recurring item ended',\s*summary: outcome\.message \?\? `\$\{outcome\.deletedTransactions\} future-cycle transaction\(s\) were confirmed deleted\. Recorded prepayments and their balance effects were preserved\.`,\s*tone: 'success'/);
+  assert.match(confirm, /if \(shouldDismissRecurringBillEditor\(outcome\)\) \{\s*setShowAddBillModal\(false\);\s*setEditingBill\(null\);/);
+  assert.match(confirm, /\.catch\(err => \{\s*setConfirmEndBill\(null\);\s*setAddBillError\(err instanceof Error \? err\.message : 'Unable to end this recurring item\.'\);/);
+  assert.match(source, /visible=\{showAddBillModal \|\| endBillResult !== null\}\s*onClose=\{endBillResult \? closeEndBillResult : closeBillModal\}/);
+  assert.match(source, /contentKey=\{endBillResult \? 'result' : 'editor'\}/);
+  assert.match(source, /footer=\{endBillResult \? undefined :/);
+  assert.match(source, /accessibilityLabel="Done"\s*onPress=\{closeEndBillResult\}/);
+});
+
 test('ordinals format all key day-of-month edge cases and monthly summaries', () => {
   const expected = {
     1: '1st',

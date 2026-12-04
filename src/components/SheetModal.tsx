@@ -31,7 +31,16 @@ export function SheetFormHeader({ title, subtitle, centered = false, onClose, cl
 }
 
 /** Shared theme-aware bottom-sheet frame for editable finance forms. */
-export function SheetModal({ visible, onClose, children, footer, height = '92%', contentSized = false, closeLabel = 'Close form' }: {
+export function SheetModal({
+  visible,
+  onClose,
+  children,
+  footer,
+  height = '92%',
+  contentSized = false,
+  closeLabel = 'Close form',
+  contentKey,
+}: {
   visible: boolean;
   onClose: () => void;
   children: ReactNode;
@@ -39,18 +48,21 @@ export function SheetModal({ visible, onClose, children, footer, height = '92%',
   height?: `${number}%`;
   contentSized?: boolean;
   closeLabel?: string;
+  /** Resets scroll and swipe position when replacing content in an open sheet. */
+  contentKey?: string;
 }) {
   const { palette } = useNativeAppearance();
   const insets = useSafeAreaInsets();
   const translateY = useMemo(() => new Animated.Value(0), []);
-  const [atScrollTop, setAtScrollTop] = useState(true);
+  const [scrolledContentKey, setScrolledContentKey] = useState<string | undefined | null>(null);
+  const atScrollTop = scrolledContentKey !== contentKey;
   const backdropOpacity = translateY.interpolate({
     inputRange: [0, 260],
     outputRange: [1, 0.25],
     extrapolate: 'clamp',
   });
   const closeSheet = useCallback(() => {
-    setAtScrollTop(true);
+    setScrolledContentKey(null);
     onClose();
   }, [onClose]);
   const finishSwipe = useCallback((dy: number, vy: number) => {
@@ -96,7 +108,7 @@ export function SheetModal({ visible, onClose, children, footer, height = '92%',
   useEffect(() => {
     translateY.stopAnimation();
     translateY.setValue(0);
-  }, [translateY, visible]);
+  }, [contentKey, translateY, visible]);
 
   return (
     <AdaptiveModal visible={visible} transparent animationType="slide" presentationStyle="overFullScreen" onRequestClose={closeSheet} swipeToDismiss={false}>
@@ -112,10 +124,10 @@ export function SheetModal({ visible, onClose, children, footer, height = '92%',
             <View style={{ width: 42, height: 5, borderRadius: 3, backgroundColor: palette.border }} />
           </View>
           <ScrollView
+            key={contentKey}
             automaticallyAdjustKeyboardInsets
             onScroll={event => {
-              const nextAtTop = event.nativeEvent.contentOffset.y <= 2;
-              setAtScrollTop(prev => (prev === nextAtTop ? prev : nextAtTop));
+              setScrolledContentKey(event.nativeEvent.contentOffset.y <= 2 ? null : contentKey);
             }}
             scrollEventThrottle={16}
             style={contentSized ? (footer ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : { flexGrow: 0 }) : footer ? { flex: 1, minHeight: 0 } : undefined}
