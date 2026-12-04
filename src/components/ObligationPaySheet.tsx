@@ -3,7 +3,8 @@ import * as Crypto from 'expo-crypto';
 import { AmountText } from './AmountText';
 import { HeroGradient } from './HeroGradient';
 import { Card, ui } from './FinancialScreen';
-import { Pressable, Text, TextInput, View, useNativeAppearance } from './NativeAppearance';
+import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
+import { FormField } from './FormField';
 import { SheetFormHeader, SheetModal } from './SheetModal';
 import { formatShortDate } from './DatePickerModal';
 import { calendarDaysBetween, currentHouseholdDate, type DateOnly } from '../finance/calendar';
@@ -434,30 +435,26 @@ export function ObligationPaySheet({
             )) : <Text style={ui.small}>No unassigned payments.</Text>}
             {remainingAmount > 0 && pendingThisCycle <= 0 ? (
               <View style={{ marginTop: 14, gap: 6 }}>
-                <Text style={ui.small}>Payment amount</Text>
-                <View style={ui.inputWrap}>
-                  <Text style={[ui.text, { color: palette.brand, fontWeight: '700' }]}>{currencySymbol}</Text>
-                  <TextInput
-                    accessibilityLabel="Payment amount"
-                    keyboardType="decimal-pad"
-                    editable={!busy}
-                    value={amountText}
-                    onChangeText={val => {
-                      if (error) setError('');
-                      setAmountDraft(prev => ({
-                        key: payTargetKey,
-                        text: acceptMoneyEdit(
-                          prev && prev.key === payTargetKey ? prev.text : amountText,
-                          val,
-                          currencyCode,
-                        ),
-                      }));
-                    }}
-                    placeholder={formatEditableMoney(0, currencyCode)}
-                    placeholderTextColor={palette.muted}
-                    style={[ui.input, { borderWidth: 0, backgroundColor: 'transparent', flex: 1 }]}
-                  />
-                </View>
+                <FormField
+                  label="Payment amount"
+                  prefix={currencySymbol}
+                  accessibilityLabel="Payment amount"
+                  keyboardType="decimal-pad"
+                  editable={!busy}
+                  value={amountText}
+                  onChangeText={val => {
+                    if (error) setError('');
+                    setAmountDraft(prev => ({
+                      key: payTargetKey,
+                      text: acceptMoneyEdit(
+                        prev && prev.key === payTargetKey ? prev.text : amountText,
+                        val,
+                        currencyCode,
+                      ),
+                    }));
+                  }}
+                  placeholder={formatEditableMoney(0, currencyCode)}
+                />
                 {loanDebt ? (
                   <View
                     style={{
@@ -610,52 +607,38 @@ export function ObligationPaySheet({
                             </Text>
                           </View>
                         ) : null}
-                        <View style={{ gap: 6 }}>
-                          <Text style={[ui.small, { color: palette.muted }]}>Principal</Text>
-                          <View style={ui.inputWrap}>
-                            <Text style={[ui.text, { color: palette.brand, fontWeight: '700' }]}>{currencySymbol}</Text>
-                            <TextInput
-                              accessibilityLabel="Principal"
-                              keyboardType="decimal-pad"
-                              editable={!busy}
-                              value={principalText}
-                              onChangeText={val => handleSplitFieldEdit('principal', val)}
-                              placeholder={formatEditableMoney(0, currencyCode)}
-                              placeholderTextColor={palette.muted}
-                              style={ui.input}
-                            />
-                          </View>
-                          <Text style={[ui.small, { color: palette.muted }]}>Interest</Text>
-                          <View style={ui.inputWrap}>
-                            <Text style={[ui.text, { color: palette.brand, fontWeight: '700' }]}>{currencySymbol}</Text>
-                            <TextInput
-                              accessibilityLabel="Interest"
-                              keyboardType="decimal-pad"
-                              editable={!busy}
-                              value={interestText}
-                              onChangeText={val => handleSplitFieldEdit('interest', val)}
-                              placeholder={formatEditableMoney(0, currencyCode)}
-                              placeholderTextColor={palette.muted}
-                              style={ui.input}
-                            />
-                          </View>
+                        <View style={{ gap: 8 }}>
+                          <FormField
+                            label="Principal"
+                            prefix={currencySymbol}
+                            accessibilityLabel="Principal"
+                            keyboardType="decimal-pad"
+                            editable={!busy}
+                            value={principalText}
+                            onChangeText={val => handleSplitFieldEdit('principal', val)}
+                            placeholder={formatEditableMoney(0, currencyCode)}
+                          />
+                          <FormField
+                            label="Interest"
+                            prefix={currencySymbol}
+                            accessibilityLabel="Interest"
+                            keyboardType="decimal-pad"
+                            editable={!busy}
+                            value={interestText}
+                            onChangeText={val => handleSplitFieldEdit('interest', val)}
+                            placeholder={formatEditableMoney(0, currencyCode)}
+                          />
                           {loanDebt.category === 'Mortgage' ? (
-                            <>
-                              <Text style={[ui.small, { color: palette.muted }]}>Escrow</Text>
-                              <View style={ui.inputWrap}>
-                                <Text style={[ui.text, { color: palette.brand, fontWeight: '700' }]}>{currencySymbol}</Text>
-                                <TextInput
-                                  accessibilityLabel="Escrow"
-                                  keyboardType="decimal-pad"
-                                  editable={!busy}
-                                  value={escrowText}
-                                  onChangeText={val => handleSplitFieldEdit('escrow', val)}
-                                  placeholder={formatEditableMoney(0, currencyCode)}
-                                  placeholderTextColor={palette.muted}
-                                  style={ui.input}
-                                />
-                              </View>
-                            </>
+                            <FormField
+                              label="Escrow"
+                              prefix={currencySymbol}
+                              accessibilityLabel="Escrow"
+                              keyboardType="decimal-pad"
+                              editable={!busy}
+                              value={escrowText}
+                              onChangeText={val => handleSplitFieldEdit('escrow', val)}
+                              placeholder={formatEditableMoney(0, currencyCode)}
+                            />
                           ) : null}
                         </View>
                         {splitExceedsPayment ? (

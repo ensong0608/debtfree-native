@@ -1,7 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import * as Crypto from 'expo-crypto';
-import { StyleSheet, Switch, TextInput } from 'react-native';
+import { StyleSheet, Switch } from 'react-native';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
+import { FormField } from './FormField';
 import { AppIcon } from './AppIcon';
 import { AmountText } from './AmountText';
 import { ConfirmModal } from './ConfirmModal';
@@ -391,14 +392,13 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             title={editingGoal ? 'Edit savings goal' : 'Add savings goal'}
             onClose={() => setEditorVisible(false)}
           />
-          <Text style={ui.small}>Goal name *</Text>
-          <TextInput
+          <FormField
+            label="Goal name"
+            required
             accessibilityLabel="Savings goal name"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             value={draftName}
             onChangeText={setDraftName}
             placeholder="Emergency Fund, Japan Trip, Car Maintenance..."
-            placeholderTextColor={palette.muted}
             maxLength={120}
           />
           <Text style={ui.small}>Category *</Text>
@@ -409,35 +409,33 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             options={GOAL_CATEGORY_OPTIONS}
             onSelect={setDraftCategory}
           />
-          <Text style={ui.small}>{`Target amount (${currencySymbol}) *`}</Text>
-          <TextInput
+          <FormField
+            label="Target amount"
+            required
+            prefix={currencySymbol}
             accessibilityLabel="Target goal amount"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             keyboardType="decimal-pad"
             value={draftTargetAmount}
             onChangeText={value => setDraftTargetAmount(prev => acceptMoneyEdit(prev, value, currencyCode))}
             placeholder="0.00"
-            placeholderTextColor={palette.muted}
           />
-          <Text style={ui.small}>{`Current saved amount (${currencySymbol})`}</Text>
-          <TextInput
+          <FormField
+            label="Current saved amount"
+            prefix={currencySymbol}
             accessibilityLabel="Current saved amount"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             keyboardType="decimal-pad"
             value={draftSavedAmount}
             onChangeText={value => setDraftSavedAmount(prev => acceptMoneyEdit(prev, value, currencyCode))}
             placeholder="0.00"
-            placeholderTextColor={palette.muted}
           />
-          <Text style={ui.small}>{`Monthly contribution target (${currencySymbol})`}</Text>
-          <TextInput
+          <FormField
+            label="Monthly contribution target"
+            prefix={currencySymbol}
             accessibilityLabel="Monthly contribution target"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             keyboardType="decimal-pad"
             value={draftMonthlyTarget}
             onChangeText={value => setDraftMonthlyTarget(prev => acceptMoneyEdit(prev, value, currencyCode))}
             placeholder="0.00"
-            placeholderTextColor={palette.muted}
           />
           <Text style={ui.small}>Target date (Optional)</Text>
           <Pressable
@@ -498,15 +496,15 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
             subtitle="Logs an internal goal entry excluded from expense totals"
             onClose={() => setFundingModal(null)}
           />
-          <Text style={ui.small}>{`Amount (${currencySymbol}) *`}</Text>
-          <TextInput
+          <FormField
+            label="Amount"
+            required
+            prefix={currencySymbol}
             accessibilityLabel="Goal contribution amount"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             keyboardType="decimal-pad"
             value={fundingAmount}
             onChangeText={value => setFundingAmount(prev => acceptMoneyEdit(prev, value, currencyCode))}
             placeholder="0.00"
-            placeholderTextColor={palette.muted}
           />
           <Text style={ui.small}>Date</Text>
           <Pressable
@@ -532,14 +530,13 @@ export const SavingsGoalsSection = memo(function SavingsGoalsSection({
               />
             </>
           ) : null}
-          <Text style={ui.small}>Note (Optional)</Text>
-          <TextInput
+          <FormField
+            label="Note"
+            optional
             accessibilityLabel="Goal entry note"
-            style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
             value={fundingNote}
             onChangeText={setFundingNote}
             placeholder="Paycheck transfer, sinking fund..."
-            placeholderTextColor={palette.muted}
             maxLength={160}
           />
           {fundingError ? (

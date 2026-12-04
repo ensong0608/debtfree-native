@@ -106,7 +106,8 @@ function recurrenceDates(
   end: DateOnly,
 ): DateOnly[] {
   const frequency = schedule?.frequency ?? 'monthly';
-  const step = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12 }[frequency];
+  const stepMap: Record<string, number> = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12 };
+  const step = stepMap[frequency] ?? 1;
   const anchor = schedule?.nextDueDate;
   const dates: DateOnly[] = [];
   if (anchor) {

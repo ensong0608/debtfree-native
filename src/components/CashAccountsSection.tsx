@@ -1,7 +1,8 @@
 import { memo, useMemo, useState } from 'react';
 import * as Crypto from 'expo-crypto';
-import { TextInput, TouchableWithoutFeedback } from 'react-native';
+import { TouchableWithoutFeedback } from 'react-native';
 import { Pressable, Text, View, appearanceColor, useNativeAppearance } from './NativeAppearance';
+import { FormField } from './FormField';
 import { AppIcon, type AppIconName } from './AppIcon';
 import { AmountText } from './AmountText';
 import { Card, ui } from './FinancialScreen';
@@ -466,15 +467,15 @@ export const CashAccountsSection = memo(function CashAccountsSection({
                     style={[ui.value, { color: palette.text }]}
                   />
                 </View>
-                <Text style={ui.small}>{`Statement balance (${currencySymbol}) *`}</Text>
-                <TextInput
+                <FormField
+                  label="Statement balance"
+                  required
+                  prefix={currencySymbol}
                   accessibilityLabel="Verified statement balance"
-                  style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
                   keyboardType="decimal-pad"
                   value={reconcileBalanceInput}
                   onChangeText={value => setReconcileBalanceInput(prev => acceptMoneyEdit(prev, value, currencyCode))}
                   placeholder="0.00"
-                  placeholderTextColor={palette.muted}
                 />
                 {(() => {
                   const nextBal = parseMoneyInput(reconcileBalanceInput, currencyCode, true);
@@ -489,14 +490,13 @@ export const CashAccountsSection = memo(function CashAccountsSection({
                     </View>
                   );
                 })()}
-                <Text style={ui.small}>Note (optional)</Text>
-                <TextInput
+                <FormField
+                  label="Note"
+                  optional
                   accessibilityLabel="Reconciliation note"
-                  style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
                   value={reconcileNoteInput}
                   onChangeText={setReconcileNoteInput}
                   placeholder="Statement interest, dividend, adjustment..."
-                  placeholderTextColor={palette.muted}
                   maxLength={240}
                 />
                 {reconcileError ? (
@@ -640,14 +640,13 @@ export const CashAccountEditorModal = memo(function CashAccountEditorModal({
           subtitle="Checking, savings, cash, or manual asset balance"
           onClose={onClose}
         />
-        <Text style={ui.small}>Account name *</Text>
-        <TextInput
+        <FormField
+          label="Account name"
+          required
           accessibilityLabel="Cash account name"
-          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
           value={draftName}
           onChangeText={setDraftName}
           placeholder="Main Checking, High-Yield Savings..."
-          placeholderTextColor={palette.muted}
           maxLength={120}
         />
         <Text style={ui.small}>Account type *</Text>
@@ -658,44 +657,42 @@ export const CashAccountEditorModal = memo(function CashAccountEditorModal({
           options={ACCOUNT_TYPE_OPTIONS}
           onSelect={setDraftType}
         />
-        <Text style={ui.small}>{`Current balance (${currencySymbol}) *`}</Text>
-        <TextInput
+        <FormField
+          label="Current balance"
+          required
+          prefix={currencySymbol}
           accessibilityLabel="Cash account balance"
-          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
           keyboardType="decimal-pad"
           value={draftBalance}
           onChangeText={value => setDraftBalance(prev => acceptMoneyEdit(prev, value, currencyCode))}
           placeholder="0.00"
-          placeholderTextColor={palette.muted}
         />
-        <Text style={ui.small}>Institution (optional)</Text>
-        <TextInput
+        <FormField
+          label="Institution"
+          optional
           accessibilityLabel="Institution name"
-          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
           value={draftInstitution}
           onChangeText={setDraftInstitution}
           placeholder="Ally, Chase, Fidelity..."
-          placeholderTextColor={palette.muted}
           maxLength={120}
         />
-        <Text style={ui.small}>APY % (optional)</Text>
-        <TextInput
+        <FormField
+          label="APY"
+          optional
+          suffix="%"
           accessibilityLabel="Annual percentage yield"
-          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
           keyboardType="decimal-pad"
           value={draftApy}
           onChangeText={value => setDraftApy(prev => acceptAprEdit(prev, value))}
           placeholder="4.25"
-          placeholderTextColor={palette.muted}
         />
-        <Text style={ui.small}>Note (optional)</Text>
-        <TextInput
+        <FormField
+          label="Note"
+          optional
           accessibilityLabel="Account note"
-          style={[ui.input, { flex: 0, color: palette.text, backgroundColor: palette.surface, borderColor: palette.border }]}
           value={draftNote}
           onChangeText={setDraftNote}
           placeholder="Optional note"
-          placeholderTextColor={palette.muted}
           maxLength={500}
         />
         {editorError ? (

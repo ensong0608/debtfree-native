@@ -28,6 +28,8 @@ import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../
 import { historicalBillIdsByDebtId, uniqueHistoricalBillIdByDebtId } from '../finance/loan-bill-pairing';
 import { resolveRecurringBillDate, type RecurringBill } from '../finance/recurring-bills';
 import { resolveEffectiveDebtSchedule } from '../finance/payment-matching';
+import { FormField } from '../components/FormField';
+import { formatDayOrdinal, formatDueDayOfMonth } from '../finance/ordinals';
 import type { DebtDetailsDraft } from './HomeScreen';
 import { AmountText } from '../components/AmountText';
 import { AccountMark } from '../components/AccountMark';
@@ -42,15 +44,6 @@ type PromoDetailDraft = DebtDetailsDraft & { promoApr: string; promoEndDate: str
 function roundToCurrencyScale(amount: number, currencyCode: string): number {
   const factor = 10 ** getCurrency(currencyCode).scale;
   return Math.round((amount + Number.EPSILON) * factor) / factor;
-}
-
-function formatOrdinal(n: number): string {
-  const absolute = Math.abs(Math.trunc(n));
-  const lastTwo = absolute % 100;
-  const suffix = lastTwo >= 11 && lastTwo <= 13
-    ? 'th'
-    : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[absolute % 10] ?? 'th';
-  return `${n}${suffix}`;
 }
 
 function parseMoneyDraft(raw: string, currencyCode: string): { valid: true; amount: number } | { valid: false; amount: number } {
@@ -524,7 +517,13 @@ export const DebtScreen = memo(function DebtScreen({
   const [focusedMortgageId, setFocusedMortgageId] = useState<string | null>(null);
   const [savedMortgageId, setSavedMortgageId] = useState<string | null>(null);
   const [mortgageExtraDrafts, setMortgageExtraDrafts] = useState<Record<string, string>>({});
-  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
+  const parseDebtTarget = (raw: string | null | undefined) => (
+    raw?.startsWith('detail:')
+      ? { id: raw.slice('detail:'.length), section: 'Detail' as const }
+      : { id: raw ?? null, section: 'Overview' as const }
+  );
+  const initialTarget = parseDebtTarget(initialSelectedId);
+  const [selectedId, setSelectedId] = useState<string | null>(initialTarget.id);
   const [detailTransaction, setDetailTransaction] = useState<LedgerTransaction | null>(null);
   const extraInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const oneTimeInputRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -636,7 +635,7 @@ export const DebtScreen = memo(function DebtScreen({
     if (mortgageSavedTimerRef.current) clearTimeout(mortgageSavedTimerRef.current);
   }, []);
   const { showInformation, informationSheet } = useInformationSheet();
-  const [section, setSection] = useState<string>(detailSections[0]);
+  const [section, setSection] = useState<string>(initialTarget.section);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
   const [detailAdvancedOpen, setDetailAdvancedOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
@@ -694,9 +693,10 @@ export const DebtScreen = memo(function DebtScreen({
   if (initialSelectedId !== prevInitialId) {
     setPrevInitialId(initialSelectedId);
     if (initialSelectedId !== undefined && initialSelectedId !== null) {
+      const target = parseDebtTarget(initialSelectedId);
       resetDetailUiState();
-      setSelectedId(initialSelectedId);
-      setSection('Overview');
+      setSelectedId(target.id);
+      setSection(target.section);
     }
   }
 
@@ -2335,7 +2335,7 @@ export const DebtScreen = memo(function DebtScreen({
           </View>
           <View style={[ui.row, { gap: 10 }]}><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>APR</Text><Text style={[ui.heading, { color: selected.apr < 15 ? palette.posInk : palette.neg }]}>{selected.apr}%</Text></View><View style={{ flex: 1, backgroundColor: palette.raised, borderRadius: 12, padding: 14 }}><Text style={ui.small}>Minimum / month</Text><AmountText style={ui.heading} value={formatCurrency(selected.minimumPayment, currencySymbol)} /></View></View>
           <Card style={{ paddingVertical: 4, paddingHorizontal: 16, borderRadius: 14 }}>
-            <Term label="Due day" value={selected.dueDay ? formatOrdinal(selected.dueDay) : 'Not set'} />
+            <Term label="Due date" value={formatDueDayOfMonth(selected.dueDay)} />
             <Term label="Estimated payoff" value={projection?.projectedPayoffLabel ?? 'No active projection'} />
             {selected.category === 'Credit card' ? (
               <>
@@ -2618,57 +2618,48 @@ export const DebtScreen = memo(function DebtScreen({
               </View>
             </Pressable>
 
-            <View style={[detailRowStyle, detailRowBorderStyle]}>
-              <Text style={[ui.text, { color: palette.muted }]}>Account name *</Text>
-              <View style={[detailPillStyle, { width: '56%', maxWidth: '56%' }]}>
-                <TextInput
-                  editable={canEdit}
-                  accessibilityLabel="Account name"
-                  style={[detailInlineInputStyle, { flex: 1, minWidth: 0 }]}
-                  value={detailDraft.name}
-                  onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, name: value })); }}
-                  placeholder="Account name"
-                  placeholderTextColor={palette.muted}
-                />
-              </View>
+            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+              <FormField
+                label="Account name"
+                required
+                editable={canEdit}
+                accessibilityLabel="Account name"
+                value={detailDraft.name}
+                onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, name: value })); }}
+                placeholder="Account name"
+              />
             </View>
 
-            <View style={[detailRowStyle, detailRowBorderStyle]}>
-              <Text style={[ui.text, { color: palette.muted }]}>Current balance *</Text>
-              <View style={detailPillStyle}>
-                <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
-                <TextInput
-                  editable={canEdit}
-                  accessibilityLabel="Current balance"
-                  style={detailMoneyInputStyle}
-                  keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
-                  value={formatDetailMoneyDisplay(detailDraft.balance, currencyCode, detailFocusedField === 'balance')}
-                  onFocus={() => setDetailFocusedField('balance')}
-                  onBlur={() => setDetailFocusedField(current => current === 'balance' ? null : current)}
-                  onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, balance: acceptMoneyEdit(prev.balance, value, currencyCode, true) })); }}
-                  placeholder={formatEditableMoney(0, currencyCode)}
-                  placeholderTextColor={palette.muted}
-                />
-              </View>
+            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+              <FormField
+                label="Current balance"
+                required
+                prefix={currencySymbol}
+                editable={canEdit}
+                accessibilityLabel="Current balance"
+                keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
+                value={formatDetailMoneyDisplay(detailDraft.balance, currencyCode, detailFocusedField === 'balance')}
+                onFocus={() => setDetailFocusedField('balance')}
+                onBlur={() => setDetailFocusedField(current => current === 'balance' ? null : current)}
+                onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, balance: acceptMoneyEdit(prev.balance, value, currencyCode, true) })); }}
+                placeholder={formatEditableMoney(0, currencyCode)}
+              />
             </View>
 
-            <View style={[detailRowStyle, detailRowBorderStyle]}>
-              <Text style={[ui.text, { color: palette.muted }]}>APR *</Text>
-              <View style={detailPillStyle}>
-                <TextInput
-                  editable={canEdit}
-                  accessibilityLabel="APR percentage"
-                  style={[detailInlineInputStyle, { width: 74, minWidth: 0, flexGrow: 0, flexShrink: 1 }]}
-                  keyboardType="decimal-pad"
-                  value={detailDraft.apr}
-                  onFocus={() => setDetailFocusedField('apr')}
-                  onBlur={() => setDetailFocusedField(current => current === 'apr' ? null : current)}
-                  onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, apr: acceptAprEdit(prev.apr, value) })); }}
-                  placeholder="0.00"
-                  placeholderTextColor={palette.muted}
-                />
-                <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>%</Text>
-              </View>
+            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+              <FormField
+                label="APR"
+                required
+                suffix="%"
+                editable={canEdit}
+                accessibilityLabel="APR percentage"
+                keyboardType="decimal-pad"
+                value={detailDraft.apr}
+                onFocus={() => setDetailFocusedField('apr')}
+                onBlur={() => setDetailFocusedField(current => current === 'apr' ? null : current)}
+                onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, apr: acceptAprEdit(prev.apr, value) })); }}
+                placeholder="0.00"
+              />
             </View>
 
             <View style={[{ paddingVertical: 10, gap: 8 }, detailRowBorderStyle]}>
@@ -2741,7 +2732,7 @@ export const DebtScreen = memo(function DebtScreen({
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={parsedDetailDueDay ? `Due day: Day ${parsedDetailDueDay}` : 'Due day: Choose day'}
+              accessibilityLabel={parsedDetailDueDay ? `Due date: ${formatDayOrdinal(parsedDetailDueDay)}` : 'Due date: Choose date'}
               disabled={!canEdit}
               onPress={() => {
                 if (!canEdit) return;
@@ -2750,10 +2741,10 @@ export const DebtScreen = memo(function DebtScreen({
               }}
               style={[detailRowStyle, detailRowBorderStyle]}
             >
-              <Text style={[ui.text, { color: palette.muted }]}>Due day</Text>
+              <Text style={[ui.text, { color: palette.muted }]}>Due date</Text>
               <View style={[detailPillStyle, { minWidth: 116 }]}>
                 <Text style={[ui.text, { color: parsedDetailDueDay ? palette.text : palette.brand, fontWeight: '600' }]}>
-                  {parsedDetailDueDay ? `Day ${parsedDetailDueDay}` : canEdit ? 'Choose day' : 'Not set'}
+                  {parsedDetailDueDay ? formatDayOrdinal(parsedDetailDueDay) : canEdit ? 'Choose date' : 'Not set'}
                 </Text>
                 {canEdit ? <AppIcon name="calendar" size={16} color={palette.brand} /> : null}
               </View>
@@ -3100,44 +3091,41 @@ export const DebtScreen = memo(function DebtScreen({
 
           {(selected.category === 'Mortgage' || selected.category === 'Auto loan') ? (() => {
             const budgetCategoryLabel = selected.category === 'Mortgage' ? 'Home' : 'Auto';
-            const escrow = selected.category === 'Mortgage' ? selectedEscrow : undefined;
+            const archived = isArchivedDebt(selected);
+            const zeroBalance = !archived && selected.balance <= 0;
+            const linkedBillUnavailable = !selectedLinkedBill && selectedPairing?.status === 'linked';
+            const linkedBillDivergent = Boolean(
+              selectedLinkedBill && (
+                Math.abs(moneyToMajor(selectedLinkedBill.amount) - selected.minimumPayment) > 0.005 ||
+                (selected.dueDay !== null && selectedLinkedBill.dueDay !== selected.dueDay)
+              ),
+            );
+            if (!archived && !zeroBalance && !linkedBillUnavailable && !linkedBillDivergent) {
+              return null;
+            }
             return (
               <Card>
-                <Text style={ui.heading}>Budget commitment</Text>
-                {isArchivedDebt(selected) ? (
+                <Text style={ui.heading}>
+                  {linkedBillDivergent || linkedBillUnavailable ? 'Action needed' : 'Budget status'}
+                </Text>
+                {archived ? (
                   <Text style={ui.small}>
-                    This paid-off account is archived with its history retained. It is excluded from active monthly Budget totals and upcoming schedules.
+                    Paid off and archived. Excluded from active Budget totals and upcoming schedules.
                   </Text>
-                ) : selected.balance <= 0 ? (
+                ) : zeroBalance ? (
                   <Text style={ui.small}>
                     Excluded from Budget ({budgetCategoryLabel}) while the balance is {formatCurrency(0, currencySymbol)}.
                   </Text>
-                ) : (
-                  <>
-                    <Text style={ui.text}>
-                      {`${budgetCategoryLabel} · ${formatCurrency(selected.minimumPayment, currencySymbol)} / month${selected.dueDay !== null ? ` · due day ${selected.dueDay}` : ''}`}
-                    </Text>
-                    <Text style={ui.small}>
-                      {selected.category === 'Mortgage' && escrow !== undefined
-                        ? `Synced automatically between Accounts and Budget. Includes ${formatCurrency(escrow, currencySymbol)} escrow; mortgage principal and interest payoff are tracked separately.`
-                        : 'Synced automatically between Accounts and Budget. Editing here updates the same obligation in Budget and Scheduled.'}
-                    </Text>
-                  </>
-                )}
-                {selectedLinkedBill ? (
-                  <>
-                    <Text style={ui.small}>
-                      {`Legacy linked bill: ${selectedLinkedBill.name} · ${formatCurrency(moneyToMajor(selectedLinkedBill.amount), currencySymbol)} / month · due day ${selectedLinkedBill.dueDay}`}
-                    </Text>
-
-                  </>
-                ) : selectedPairing?.status === 'linked' ? (
-                  <>
-                    <Text style={ui.small}>
-                      {`Legacy link to ${selectedPairing.billId}, which is unavailable or incompatible. It is not applied to Budget totals or reminders.`}
-                    </Text>
-
-                  </>
+                ) : null}
+                {linkedBillDivergent && selectedLinkedBill ? (
+                  <Text style={ui.small}>
+                    {`A separate recurring bill (${selectedLinkedBill.name}) has a different payment (${formatCurrency(moneyToMajor(selectedLinkedBill.amount), currencySymbol)}) or due date (${formatDayOrdinal(selectedLinkedBill.dueDay)}). Review it on Home so Budget and reminders match.`}
+                  </Text>
+                ) : null}
+                {linkedBillUnavailable ? (
+                  <Text style={ui.small}>
+                    A previously connected recurring bill is missing or incompatible. Review it on Home if your Budget or reminders look off.
+                  </Text>
                 ) : null}
               </Card>
             );
@@ -3235,7 +3223,7 @@ export const DebtScreen = memo(function DebtScreen({
       <DueDayPickerModal
         visible={showDetailDuePicker}
         value={detailDraft.dueDay.trim() ? Number(detailDraft.dueDay.trim()) : null}
-        title="Select due day"
+        title="Select due date"
         subtitle="Monthly payment due date"
         allowClear
         onSelect={day => updateDetailDraft(prev => ({ ...prev, dueDay: day === null ? '' : String(day) }))}
