@@ -18,6 +18,7 @@ export type ObligationDueDateEdit = Readonly<{
   cycleMove?: ObligationCycleMove;
   protectedDueDays?: Readonly<Record<string, number>>;
   restoreSuppressedCycle?: Readonly<{ month: string; dueDay: number }>;
+  monthlyBillAmountEdit?: Readonly<{ includeCurrentCycle: boolean; protectedFutureMonths: readonly string[] }>;
 }>;
 
 type ScheduleEdit = {
@@ -49,6 +50,51 @@ function legacySchedule(params: ScheduleEdit, historicalDueDay: number): Obligat
   };
 }
 
+function applyMonthlyBillAmountEdit(schedule: ObligationSchedule, params: ScheduleEdit): ObligationSchedule {
+  const { today, amount, legacyAmount, monthlyBillAmountEdit } = params;
+  const month = today.slice(0, 7);
+  const current = getObligationCycle(schedule, month);
+  const canUpdateCurrent = monthlyBillAmountEdit?.includeCurrentCycle && current &&
+    !current.acknowledgedPaid && current.dueDate >= today &&
+    current.amount.currency === legacyAmount?.currency && current.amount.minorUnits === legacyAmount?.minorUnits;
+  const first = schedule.terms[0];
+  const nextMonth = getNextMonthString(month);
+  const startMonth = canUpdateCurrent ? month : first.effectiveMonth > nextMonth ? first.effectiveMonth : nextMonth;
+  // Existing later terms have no provenance to distinguish a scheduled change
+  // from an earlier edit. Keep those boundaries and their amounts intact.
+  const futureTerm = schedule.terms.find((term, index) => term.effectiveMonth > month && (
+    index > 0 || term.dueDay !== params.legacyDueDay ||
+    term.amount.currency !== legacyAmount?.currency || term.amount.minorUnits !== legacyAmount?.minorUnits
+  ));
+  const boundary = futureTerm?.effectiveMonth;
+  if (boundary && startMonth >= boundary) return schedule;
+
+  const startTerm = schedule.terms.filter(term => term.effectiveMonth <= startMonth).at(-1)!;
+  if (startTerm.amount.currency !== amount.currency) throw new RangeError('Obligation amount currency cannot change');
+  if (startTerm.amount.minorUnits === amount.minorUnits) return schedule;
+
+  const protectedMonths = new Set(monthlyBillAmountEdit?.protectedFutureMonths ?? []);
+  const transitions = new Set([startMonth]);
+  for (const protectedMonth of protectedMonths) {
+    if (protectedMonth < startMonth || (boundary && protectedMonth >= boundary)) continue;
+    transitions.add(protectedMonth);
+    const after = getNextMonthString(protectedMonth);
+    if (!boundary || after < boundary) transitions.add(after);
+  }
+  const terms = schedule.terms.filter(term => term.effectiveMonth < startMonth);
+  for (const effectiveMonth of [...transitions].sort()) {
+    const nextAmount = protectedMonths.has(effectiveMonth) ? startTerm.amount : amount;
+    const previous = terms.at(-1);
+    if (effectiveMonth === startMonth || previous?.amount.minorUnits !== nextAmount.minorUnits) {
+      terms.push({ ...startTerm, effectiveMonth, amount: nextAmount });
+    }
+  }
+  terms.push(...schedule.terms.filter(term => term.effectiveMonth > startMonth));
+  const updated = { ...schedule, terms };
+  validateObligationSchedule(updated);
+  return updated;
+}
+
 /** Prepare an editor schedule while anchoring first-time tracking on today. */
 export function prepareObligationEditorSchedule(params: ScheduleEdit): ObligationSchedule {
   const { today, dueDay, amount, cycleMove, protectedDueDays, restoreSuppressedCycle } = params;
@@ -58,6 +104,9 @@ export function prepareObligationEditorSchedule(params: ScheduleEdit): Obligatio
   }
   const schedule = params.existing ?? legacySchedule(params, params.legacyDueDay!);
   validateObligationSchedule(schedule);
+  if (params.kind === 'bill' && !params.isNew && params.dueDay === params.legacyDueDay && params.monthlyBillAmountEdit) {
+    return applyMonthlyBillAmountEdit(schedule, params);
+  }
   const latest = schedule.terms[schedule.terms.length - 1];
   const todayMonth = today.slice(0, 7);
   const nextMonth = getNextMonthString(todayMonth);

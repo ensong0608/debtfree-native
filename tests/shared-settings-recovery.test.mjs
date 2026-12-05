@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createDefaultOnboardingData } from '../src/onboarding-domain.ts';
 import { updateMonthlySpendingLimit } from '../src/finance/budget.ts';
 import { settingsFailureSnapshot } from '../src/settings-contract.ts';
+import { initializeObligationSchedule, obligationScheduleKey } from '../src/finance/obligation-schedule.ts';
+import { makeMoney } from '../src/finance/money.ts';
 
 // Exercise the real persistence implementation with only native/network adapters
 // replaced. No Supabase connection or device storage is used.
@@ -21,6 +23,9 @@ const nativeMocks = new Map([
 ]);
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.endsWith('/src/finance/obligation-editor.ts') && specifier === 'react-native') {
+      return { url: `data:text/javascript,${encodeURIComponent('export const Alert = {};')}`, shortCircuit: true };
+    }
     if (context.parentURL?.endsWith('/src/onboarding-storage.ts') && nativeMocks.has(specifier)) {
       return { url: `data:text/javascript,${encodeURIComponent(nativeMocks.get(specifier))}`, shortCircuit: true };
     }
@@ -33,6 +38,7 @@ registerHooks({
 });
 const require = createRequire(import.meta.url);
 const { loadUserOnboardingData, saveUserOnboardingData, saveUserOnboardingSettingsPatch, FinancialSettingsConflictError, FinancialSettingsUncertainError, HouseholdDataUnavailableError } = require('../src/onboarding-storage.ts');
+const { saveObligationEditorSchedule } = require('../src/finance/obligation-editor.ts');
 
 const session = { user: { id: 'alice' }, access_token: 'fixture' };
 function baseData() {
@@ -84,6 +90,33 @@ test('member strategy patch writes shared settings only and never touches the pe
   assert.equal(saved.settingsRevision, 4);
   assert.deepEqual(fixture.writes.map(write => write.name), ['debtfree_save_household_settings']);
   assert.equal(fixture.profile.householdId, 'personal-original');
+});
+
+test('obligation schedule save followed immediately by an irregular settings patch preserves both writes', async () => {
+  const key = obligationScheduleKey('bill', 'hoa');
+  const original = baseData();
+  original.obligationSchedules = { [key]: initializeObligationSchedule({ today: '2026-12-04', dueDay: 15, amount: makeMoney('USD', 18500) }) };
+  original.variableCategoryCaps = { groceries: 500 };
+  original.recurringBillCategoryLabelByBillId = { other: 'Electricity' };
+  original.irregularBillScheduleByBillId = { other: { frequency: 'annual', nextDueDate: '2027-03-01' } };
+  let latestOnboardingRef = { current: original };
+
+  latestOnboardingRef.current = await saveObligationEditorSchedule({
+    current: latestOnboardingRef.current, key,
+    schedule: initializeObligationSchedule({ today: '2026-12-04', dueDay: 15, amount: makeMoney('USD', 19100) }),
+    session,
+  });
+  latestOnboardingRef.current = await saveUserOnboardingSettingsPatch(latestOnboardingRef.current, {
+    irregularBillScheduleByBillId: { ...latestOnboardingRef.current.irregularBillScheduleByBillId, hoa: { frequency: 'quarterly', nextDueDate: '2026-12-15' } },
+  }, session);
+
+  assert.equal(latestOnboardingRef.current.obligationSchedules[key].terms[0].amount.minorUnits, 19100);
+  assert.deepEqual(latestOnboardingRef.current.obligationSchedules[key].terms[0].effectiveMonth, '2026-12');
+  assert.deepEqual(latestOnboardingRef.current.irregularBillScheduleByBillId.hoa, { frequency: 'quarterly', nextDueDate: '2026-12-15' });
+  assert.deepEqual(latestOnboardingRef.current.variableCategoryCaps, { groceries: 500 });
+  assert.deepEqual(latestOnboardingRef.current.recurringBillCategoryLabelByBillId, { other: 'Electricity' });
+  assert.deepEqual(latestOnboardingRef.current.irregularBillScheduleByBillId.other, { frequency: 'annual', nextDueDate: '2027-03-01' });
+  assert.equal(fixture.writes.filter(write => write.name === 'debtfree_save_household_settings').length, 2);
 });
 
 test('Groceries and Shopping save and reload independently alongside an existing Everyday spending limit', async () => {

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { initializeObligationSchedule as init, updateObligationSchedule as update, getObligationCycle as cycle, validateObligationSchedule, obligationScheduleKey } from '../src/finance/obligation-schedule.ts';
 import { prepareObligationEditorSchedule } from '../src/finance/obligation-editor-domain.ts';
+import { buildForecastPaydayWindows } from '../src/finance/forecast.ts';
 import { calculateOverdueObligations, getScheduledObligationRows } from '../src/finance/payment-matching.ts';
 import { findFutureRecurringBillTransactions, generateRecurringBillTransaction, processRecurringBills } from '../src/finance/recurring-bills.ts';
 
@@ -123,6 +124,98 @@ test('future terms can be revised without rewriting an effective cycle', () => {
 const editSchedule = (existing, params = {}) => prepareObligationEditorSchedule({
   kind:'bill', id:'a', today:'2026-11-20', dueDay:6, amount:money(2000), createdAt:'2026-11-01T00:00:00Z', isNew:false, existing, ...params,
 });
+
+const hoa = { ...bill, id: 'hoa', name: 'Oak Ridge', category: 'housing', paymentMethod: 'debit', creditAccountId: undefined,
+  dueDay: 15, amount: money(18500), createdAt: '2026-12-04T00:00:00Z', autoPost: false };
+const hoaKey = obligationScheduleKey('bill', hoa.id);
+const hoaEdit = { kind: 'bill', id: hoa.id, today: '2026-12-04', dueDay: hoa.dueDay, timeZone: 'America/Los_Angeles',
+  amount: money(19100), legacyAmount: hoa.amount, legacyDueDay: hoa.dueDay, createdAt: hoa.createdAt, isNew: false };
+
+async function saveTestHoaAmount(schedule, transactions = [], today = hoaEdit.today, billOverride = hoa) {
+  const edit = await chooseObligationDueDateEdit({
+    current: { householdTimeZone: 'America/Los_Angeles', obligationSchedules: { [hoaKey]: schedule } },
+    bill: billOverride, today, dueDay: billOverride.dueDay, currencyCode: 'USD', transactions, recurringBills: [billOverride],
+    amountOnlyMonthlyBillEdit: true,
+  });
+  return prepareObligationEditorSchedule({ ...hoaEdit, today, existing: schedule, ...edit });
+}
+
+test('amount-only HOA edit replaces the upcoming unpaid Forecast amount and survives settings reload', async () => {
+  const original = init({ today: '2026-12-04', dueDay: hoa.dueDay, amount: hoa.amount });
+  const forecast = schedule => buildForecastPaydayWindows({
+    todayDate: hoaEdit.today, horizonDays: 30, primaryIncomeAmount: 0, recurringBills: [{ ...hoa, amount: hoaEdit.amount }],
+    debts: [], transactions: [], currencyCode: 'USD', obligationSchedules: { [hoaKey]: schedule },
+  }).windows.flatMap(window => window.bills)
+    .filter(row => row.id === hoa.id && row.date === '2026-12-15')
+    .map(row => [row.date, row.label, row.amount]);
+  const priorBehavior = prepareObligationEditorSchedule({ ...hoaEdit, existing: original });
+  assert.deepEqual(forecast(priorBehavior), [['2026-12-15', 'Oak Ridge', 185]]);
+
+  for (const createdAt of ['2026-12-05T01:25:00.000Z', '2026-12-04T20:00:00.000Z']) {
+    const edited = await saveTestHoaAmount(original, [], hoaEdit.today, { ...hoa, createdAt });
+    assert.equal(edited.firstDueDate, original.firstDueDate);
+    assert.deepEqual(forecast(edited), [['2026-12-15', 'Oak Ridge', 191]]);
+    assert.deepEqual(forecast(JSON.parse(JSON.stringify(edited))), [['2026-12-15', 'Oak Ridge', 191]]);
+    assert.equal(cycle(edited, '2026-12').amount.minorUnits, 19100);
+    assert.equal(cycle(edited, '2027-01').amount.minorUnits, 19100);
+  }
+});
+
+test('amount-only edit protects confirmed or pending occurrences outside the row window', async () => {
+  const original = init({ today: '2026-12-04', dueDay: hoa.dueDay, amount: hoa.amount });
+  const createdAt = '2026-12-05T01:25:00.000Z';
+  for (const cycleDate of ['2026-12-15', '2028-02-15']) {
+    const payment = { id: `payment:hoa:${cycleDate}`, accountId: null, date: '2026-12-04', appliesToDate: cycleDate,
+      amount: money(18500), payee: hoa.name, category: 'debit_bill', memo: '[bill:hoa]', source: 'manual',
+      createdAt: '2026-12-04T20:00:00Z', deletedAt: null, reconciled: false };
+    for (const tx of [payment, { ...payment, isPending: true }]) {
+      const edited = await saveTestHoaAmount(original, [tx], hoaEdit.today, { ...hoa, createdAt });
+      assert.equal(cycle(edited, '2027-01').amount.minorUnits, 19100);
+      assert.equal(cycle(edited, cycleDate.slice(0, 7)).amount.minorUnits, 18500);
+      assert.deepEqual(cycle(edited, '2026-12').amount.minorUnits, cycleDate === '2026-12-15' ? 18500 : 19100);
+    }
+  }
+});
+
+test('amount-only edits keep acknowledged, matched, pending, suppressed, and overdue current cycles', async () => {
+  const original = init({ today: '2026-12-04', dueDay: hoa.dueDay, amount: hoa.amount });
+  const payment = { id: 'paid-hoa', accountId: null, date: '2026-12-05', appliesToDate: '2026-12-15', amount: money(2500),
+    payee: hoa.name, category: 'debit_bill', memo: '[bill:hoa]', source: 'manual', createdAt: '2026-12-05T00:00:00Z',
+    deletedAt: null, reconciled: false };
+  for (const [schedule, transactions, today] of [
+    [{ ...original, acknowledgedPaidCycles: ['2026-12'] }, [], hoaEdit.today],
+    [original, [payment], hoaEdit.today],
+    [original, [{ ...payment, isPending: true }], hoaEdit.today],
+    [{ ...original, cycleDueDayOverrides: { '2026-12': null } }, [], hoaEdit.today],
+    [original, [], '2026-12-16'],
+  ]) {
+    const edited = await saveTestHoaAmount(schedule, transactions, today);
+    assert.deepEqual(cycle(edited, '2026-12'), cycle(schedule, '2026-12'));
+    assert.deepEqual(edited.cycleDueDayOverrides, schedule.cycleDueDayOverrides);
+    assert.equal(cycle(edited, '2027-01').amount.minorUnits, 19100);
+  }
+});
+
+test('the current amount can change without rewriting earlier terms, date overrides, or future protected amounts', async () => {
+  const earlier = init({ today: '2026-11-01', dueDay: hoa.dueDay, amount: hoa.amount });
+  const futureTerms = update(earlier, { effectiveMonth: '2027-02', dueDay: 20, amount: money(21000) }, '2026-11-05');
+  const original = { ...futureTerms, cycleDueDayOverrides: { '2026-12': 17 } };
+  const advance = { id: 'advance-hoa', accountId: null, date: '2026-12-05', appliesToDate: '2027-01-15',
+    amount: money(18500), payee: hoa.name, category: 'debit_bill', memo: '[bill:hoa]', source: 'manual',
+    createdAt: '2026-12-05T00:00:00Z', deletedAt: null, reconciled: false };
+  const edited = await saveTestHoaAmount(original, [advance]);
+  assert.deepEqual(cycle(edited, '2026-11'), cycle(original, '2026-11'));
+  assert.equal(cycle(edited, '2026-12').dueDate, '2026-12-17');
+  assert.equal(cycle(edited, '2026-12').amount.minorUnits, 19100);
+  assert.deepEqual(edited.cycleDueDayOverrides, original.cycleDueDayOverrides);
+  assert.deepEqual(cycle(edited, '2027-01'), cycle(original, '2027-01'));
+  assert.deepEqual(cycle(edited, '2027-02'), cycle(original, '2027-02'));
+
+  const noFutureTerms = await saveTestHoaAmount(earlier, [advance]);
+  assert.equal(cycle(noFutureTerms, '2027-01').amount.minorUnits, 18500);
+  assert.equal(cycle(noFutureTerms, '2027-02').amount.minorUnits, 19100);
+});
+
 test('confirmed same-cycle date change overrides only that cycle and updates future terms', () => {
   const original = init({today:'2026-11-20', dueDay:25, amount:money(2000)});
   const changed = editSchedule(original, { dueDay:22, cycleMove:{fromMonth:'2026-11', toDate:'2026-11-22'} });

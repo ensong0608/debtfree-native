@@ -209,6 +209,7 @@ export type UnifiedAccountEditorModalProps = {
   visible: boolean;
   initialFilter: AccountsCategoryFilter;
   initialAccountType?: UnifiedAccountType;
+  lockAccountType?: boolean;
   activeDebtCount: number;
   trackingMode?: TrackingMode;
   currencyCode: string;
@@ -226,6 +227,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
   visible,
   initialFilter,
   initialAccountType,
+  lockAccountType = false,
   activeDebtCount,
   trackingMode = 'all',
   currencyCode,
@@ -457,11 +459,14 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
   };
 
   const displayedError = localError || externalError;
+  const requestClose = () => {
+    if (!lockAccountType || !actionBusyRef.current) onClose();
+  };
 
   return (
     <SheetModal
       visible={visible}
-      onClose={onClose}
+      onClose={requestClose}
       contentSized
       closeLabel="Close add account"
       footer={(
@@ -498,14 +503,14 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
           title={initialAccountType ? `Add ${selectedTypeMeta.label}` : 'Add Account'}
           subtitle={currencyCode}
           closeLabel="Close add account"
-          onClose={onClose}
+          onClose={requestClose}
         />
 
         <View style={groupedCardStyle}>
           <View style={[rowStyle, rowBorderStyle, { minHeight: 44 }]}>
             <Text style={[ui.heading, { fontSize: 15 }]}>Account details</Text>
           </View>
-          <Pressable
+          {!lockAccountType ? <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Account type: ${selectedTypeMeta.label}`}
             onPress={() => {
@@ -519,7 +524,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
               <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>{selectedTypeMeta.label}</Text>
               <AppIcon name="chevronDown" size={16} color={palette.brand} />
             </View>
-          </Pressable>
+          </Pressable> : null}
           <View style={{ paddingVertical: 10 }}>
             <AccountNameField
               label="Account name"

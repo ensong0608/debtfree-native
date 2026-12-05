@@ -12,7 +12,7 @@ import { extractBillIdFromTxId, extractBillIdsFromMemo, getTransactionCycleDate 
 // @ts-ignore TS5097
 import { linkedDebtByBillId, type LoanBillPairingMap, unifiedLoanBudgetCategory, unifiedLoanRuntime } from './loan-bill-pairing.ts';
 // @ts-ignore TS5097
-import { type DebtItem } from '../onboarding-domain.ts';
+import { type DebtItem, type IrregularBillSchedule } from '../onboarding-domain.ts';
 // @ts-ignore TS5097
 import { currentHouseholdMonth } from './calendar.ts';
 
@@ -361,7 +361,7 @@ const BASE_BILL_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   other_bill: 'Other Bills',
 };
 
-function resolveRecurringBillBudgetCategory(
+export function resolveRecurringBillBudgetCategory(
   bill: Pick<RecurringBill, 'id' | 'category'>,
   customCategoryLabelsByBillId?: Readonly<Record<string, string>>,
 ): { categoryKey: string; label: string } {
@@ -378,6 +378,27 @@ function resolveRecurringBillBudgetCategory(
   }
   const key = BASE_BILL_CATEGORY_LABELS[bill.category] ? bill.category : 'other_bill';
   return { categoryKey: key, label: BASE_BILL_CATEGORY_LABELS[key] };
+}
+
+export function getHousingBillBudgetSubtype(
+  bill: Pick<RecurringBill, 'category' | 'name'>,
+  savedLabel?: string,
+): 'HOA' | 'Rent' | undefined {
+  if (bill.category !== 'housing') return undefined;
+  if (savedLabel === 'HOA' || savedLabel === 'Rent') return savedLabel;
+  // Older housing bills have no subtype setting. Recognize only an explicit name prefix for display.
+  if (/^HOA(?=$|[\s:·–—-])/i.test(bill.name.trim())) return 'HOA';
+  if (/^Rent(?=$|[\s:·–—-])/i.test(bill.name.trim())) return 'Rent';
+  return undefined;
+}
+
+export function formatBudgetSubtypeLabel(subtype: string | undefined, name: string): string {
+  if (!subtype) return name;
+  const normalizedName = name.trim().toLowerCase();
+  const prefix = subtype.toLowerCase();
+  return normalizedName.startsWith(prefix) && /^(?:$|[\s:·–—-])/.test(normalizedName.slice(prefix.length))
+    ? name
+    : `${subtype} · ${name}`;
 }
 
 /** Group active recurring bills, unified loans, and the debt plan by budget category. */
@@ -892,6 +913,28 @@ export function summarizeAnnualCardFeesMonthly(
 
 export type SupportedBillFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
 export type BillFrequency = SupportedBillFrequency | (string & {});
+
+export function nextIrregularBillSchedules(
+  previousSchedules: Readonly<Record<string, IrregularBillSchedule>>,
+  billId: string,
+  frequency: IrregularBillSchedule['frequency'],
+  nextDueDate?: string,
+): { schedules: Record<string, IrregularBillSchedule>; changed: boolean } {
+  const schedules = { ...previousSchedules };
+  const previous = previousSchedules[billId];
+  if (frequency === 'monthly') {
+    if (!previous) return { schedules, changed: false };
+    delete schedules[billId];
+  } else {
+    const nextSchedule: IrregularBillSchedule = { frequency };
+    if (nextDueDate) nextSchedule.nextDueDate = nextDueDate as IrregularBillSchedule['nextDueDate'];
+    if (previous?.frequency === nextSchedule.frequency && previous.nextDueDate === nextSchedule.nextDueDate) {
+      return { schedules, changed: false };
+    }
+    schedules[billId] = nextSchedule;
+  }
+  return { schedules, changed: true };
+}
 
 export const SUPPORTED_BILL_FREQUENCIES: readonly Readonly<{ value: SupportedBillFrequency; label: string }>[] = [
   { value: 'monthly', label: 'Monthly' },

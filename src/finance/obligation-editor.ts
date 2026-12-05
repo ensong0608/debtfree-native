@@ -2,11 +2,14 @@ import type { Session } from '@supabase/supabase-js';
 import { Alert } from 'react-native';
 import type { DebtItem, UserOnboardingData } from '../onboarding-domain';
 import { FinancialSettingsConflictError, loadUserOnboardingData, saveUserOnboardingData } from '../onboarding-storage';
-import { getNextMonthString, type DateOnly } from './calendar';
+import { getNextMonthString, householdDate, type DateOnly } from './calendar';
 import { makeMoney, moneyFromMajor } from './money';
 import type { LedgerTransaction } from './ledger';
 import { historicalBillIdsByDebtId } from './loan-bill-pairing';
-import { getScheduledObligationRows, resolveEffectiveDebtSchedule, type ScheduledObligationRow } from './payment-matching';
+import {
+  extractBillIdFromTxId, extractBillIdsFromMemo, getScheduledObligationRows, getTransactionCycleDate,
+  resolveEffectiveDebtSchedule, type ScheduledObligationRow,
+} from './payment-matching';
 import { resolveRecurringBillDate, type RecurringBill } from './recurring-bills';
 import { prepareObligationEditorSchedule, type ObligationDueDateEdit } from './obligation-editor-domain';
 import {
@@ -91,6 +94,7 @@ export async function chooseObligationDueDateEdit(params: {
   currencyCode: string;
   transactions: readonly LedgerTransaction[];
   recurringBills: readonly RecurringBill[];
+  amountOnlyMonthlyBillEdit?: boolean;
 } & ({ bill: RecurringBill } | { debt: DebtItem })): Promise<ObligationDueDateEdit> {
   const { current, today, dueDay, currencyCode, transactions, recurringBills } = params;
   const bill = 'bill' in params ? params.bill : undefined;
@@ -105,6 +109,17 @@ export async function chooseObligationDueDateEdit(params: {
     ? current.obligationSchedules?.[`bill:${bill.id}`]
     : debt && resolveEffectiveDebtSchedule(current.obligationSchedules, debt.id, billIds);
   const applicableBills = bill ? [bill] : recurringBills.filter(item => billIds.includes(item.id));
+  const scheduledBills = applicableBills.map(item => {
+    let createdDate = today;
+    try {
+      const createdAt = new Date(item.createdAt);
+      if (Number.isFinite(createdAt.getTime())) {
+        createdDate = householdDate(createdAt, current.householdTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      }
+    } catch { /* Treat invalid legacy timestamps as today. */ }
+    if (createdDate > today) createdDate = today;
+    return { ...item, createdAt: `${createdDate}T00:00:00.000Z` };
+  });
   const legacyBill = applicableBills[0];
   const legacyDueDay = legacyBill?.dueDay ?? debt?.dueDay;
   if (!persisted && legacyDueDay == null) return {};
@@ -117,7 +132,7 @@ export async function chooseObligationDueDateEdit(params: {
   const lastTerm = schedule?.terms.at(-1);
   const rows = getScheduledObligationRows({
     debts: debt ? [debt] : [],
-    recurringBills: applicableBills,
+    recurringBills: scheduledBills,
     transactions,
     asOfDate: today,
     currencyCode,
@@ -127,6 +142,25 @@ export async function chooseObligationDueDateEdit(params: {
   const relevant = rows.filter(row => bill ? row.bill?.id === bill.id : row.debt?.id === debt?.id);
   const hasActivity = (row: ScheduledObligationRow) =>
     row.state.status !== 'unpaid' || row.state.withPendingMatch.matchedTransactions.length > 0;
+  if (bill && params.amountOnlyMonthlyBillEdit && dueDay === bill.dueDay) {
+    const currentCycle = relevant.find(row => row.dueCycleMonth === month);
+    // Explicitly linked advance payments can be recorded beyond the rows' look-ahead window.
+    const linkedFutureMonths = transactions
+      .filter(tx => tx.deletedAt === null && (extractBillIdFromTxId(tx.id) === bill.id || extractBillIdsFromMemo(tx.memo).has(bill.id)))
+      .map(tx => (getTransactionCycleDate(tx) ?? tx.date).slice(0, 7))
+      .filter(cycle => cycle > month);
+    const protectedFutureMonths = [
+      ...relevant.filter(row => row.dueCycleMonth > month && hasActivity(row)).map(row => row.dueCycleMonth),
+      ...schedule.acknowledgedPaidCycles.filter(cycle => cycle > month),
+      ...linkedFutureMonths,
+    ];
+    return {
+      monthlyBillAmountEdit: {
+        includeCurrentCycle: Boolean(currentCycle && currentCycle.dueDate >= today && !hasActivity(currentCycle)),
+        protectedFutureMonths,
+      },
+    };
+  }
   const protectedDueDays = Object.fromEntries(relevant
     .filter(row => row.dueCycleMonth > month && hasActivity(row) &&
       row.dueDate !== resolveRecurringBillDate(row.dueCycleMonth, dueDay))

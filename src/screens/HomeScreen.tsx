@@ -295,7 +295,6 @@ export function HomeScreen({
   onReconcileDebt,
   onAddRecurringBill,
   onDeleteRecurringBill,
-  onSaveObligationSchedule,
   onUpsertCashAccount,
   onDeleteCashAccount,
   onReconcileCashAccount,
@@ -1532,6 +1531,28 @@ export function HomeScreen({
     } finally { savingRef.current = false; setSaving(false); }
   }, [requireConfirmedSettings, session, onUpdateOnboardingData, markSettingsUncertain]);
 
+  const handleSaveObligationSchedule = useCallback(async (key: ObligationScheduleKey, schedule: ObligationSchedule) => {
+    requireConfirmedSettings();
+    if (savingRef.current) throw new Error('Another settings change is saving. Try again shortly.');
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const saved = await saveObligationEditorSchedule({ current: latestOnboardingRef.current, key, schedule, session });
+      latestOnboardingRef.current = saved;
+      onUpdateOnboardingData(saved);
+    } catch (error) {
+      const outcome = settingsFailureSnapshot(error, latestOnboardingRef.current);
+      if (outcome.uncertain) markSettingsUncertain();
+      const reconciled = outcome.data;
+      latestOnboardingRef.current = reconciled;
+      onUpdateOnboardingData(reconciled);
+      throw error;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, [requireConfirmedSettings, session, onUpdateOnboardingData, markSettingsUncertain]);
+
   const handleSavePromoTerms = useCallback(async (debtId: string, terms: PromoRateTerms | null) => {
     const promoTermsByDebtId = { ...latestOnboardingRef.current.promoTermsByDebtId };
     if (terms) promoTermsByDebtId[debtId] = terms; else delete promoTermsByDebtId[debtId];
@@ -2016,7 +2037,7 @@ export function HomeScreen({
       onAddRecurringBill={onAddRecurringBill}
       onDeleteRecurringBill={onDeleteRecurringBill}
       onOpenStrategy={() => navigate('debt', 'Strategy')}
-      onSaveObligationSchedule={onSaveObligationSchedule}
+      onSaveObligationSchedule={handleSaveObligationSchedule}
       onEditDebt={debtId => navigate('debt', debtId)}
       onOpenLoanDetails={debtId => navigate('debt', `detail:${debtId}`)}
       onStartNewAccount={startNewAccountDraft}
@@ -2055,7 +2076,7 @@ export function HomeScreen({
     canEdit,
     onAddRecurringBill,
     onDeleteRecurringBill,
-    onSaveObligationSchedule,
+    handleSaveObligationSchedule,
     startNewAccountDraft,
     handleSaveNewDebt,
     onUpsertCashAccount,
