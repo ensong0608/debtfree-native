@@ -15,7 +15,11 @@ import {
   calculateCategoryBreakdown,
   calculateMonthlyCashflow,
   formatBillFrequencyLabel,
+  formatBudgetSubtypeLabel,
+  getHousingBillBudgetSubtype,
+  nextIrregularBillSchedules,
   isSupportedBillFrequency,
+  resolveRecurringBillBudgetCategory,
   selectDebtPlanBreakdown,
   summarizeMonthlyExpenses,
   SUPPORTED_BILL_FREQUENCIES,
@@ -27,6 +31,131 @@ import { makeMoney, moneyFromMajor, moneyToMajor } from '../src/finance/money.ts
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const readSrc = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+test('ending a recurring item uses one sheet and preserves outcome routing', () => {
+  const source = readSrc('src/screens/BudgetScreen.tsx');
+  const confirmStart = source.indexOf('title="End recurring item and remove future entries?"');
+  const confirmEnd = source.indexOf('title="Remove income source?"', confirmStart);
+  assert.ok(confirmStart >= 0 && confirmEnd > confirmStart);
+  const confirm = source.slice(confirmStart, confirmEnd);
+
+  assert.match(confirm, /onDeleteRecurringBill\(target\.bill\.id, target\.snapshotToken\)/);
+  assert.match(confirm, /status === 'pending'\) \{\s*setEndBillResult\(\{\s*title: 'Removal pending confirmation',\s*summary: outcome\.message \?\? 'Server confirmation is still pending\.',\s*tone: 'warning'/);
+  assert.match(confirm, /status === 'partial'\) \{\s*setEndBillResult\(\{\s*title: 'Removal incomplete',\s*summary: outcome\.message \?\? `\$\{outcome\.deletedTransactions\} of \$\{outcome\.totalTransactions\} future ledger items were confirmed deleted\. Some work remains\.`,\s*tone: 'warning'/);
+  assert.match(confirm, /status === 'confirmed'\) \{\s*setEndBillResult\(\{\s*title: 'Recurring item ended',\s*summary: outcome\.message \?\? `\$\{outcome\.deletedTransactions\} future-cycle transaction\(s\) were confirmed deleted\. Recorded prepayments and their balance effects were preserved\.`,\s*tone: 'success'/);
+  assert.match(confirm, /if \(shouldDismissRecurringBillEditor\(outcome\)\) \{\s*setShowAddBillModal\(false\);\s*setEditingBill\(null\);/);
+  assert.match(confirm, /\.catch\(err => \{\s*setConfirmEndBill\(null\);\s*setAddBillError\(err instanceof Error \? err\.message : 'Unable to end this recurring item\.'\);/);
+  assert.match(source, /visible=\{showAddBillModal \|\| endBillResult !== null\}\s*onClose=\{endBillResult \? closeEndBillResult : closeBillModal\}/);
+  assert.match(source, /contentKey=\{endBillResult \? 'result' : 'editor'\}/);
+  assert.match(source, /footer=\{endBillResult \? undefined :/);
+  assert.match(source, /accessibilityLabel="Done"\s*onPress=\{closeEndBillResult\}/);
+});
+
+test('Budget + opens budget categories with Housing and Transportation submenus', () => {
+  const budget = readSrc('src/screens/BudgetScreen.tsx');
+  const account = readSrc('src/components/UnifiedAccountEditorModal.tsx');
+  const categoryStart = budget.indexOf('const addBudgetCategories:');
+  const housingStart = budget.indexOf('const housingBudgetCategories:', categoryStart);
+  const transportationStart = budget.indexOf('const transportationBudgetCategories:', housingStart);
+  const rowsEnd = budget.indexOf('const budgetAddRows', transportationStart);
+  assert.ok(categoryStart >= 0 && housingStart > categoryStart && transportationStart > housingStart && rowsEnd > transportationStart);
+  const labels = rows => [...rows.matchAll(/label: '([^']+)'/g)].map(match => match[1]);
+  const categories = budget.slice(categoryStart, housingStart);
+  const housing = budget.slice(housingStart, transportationStart);
+  const transportation = budget.slice(transportationStart, rowsEnd);
+
+  assert.deepEqual(labels(categories), ['Housing', 'Transportation', 'Utilities', 'Subscription', 'Insurance', 'Other', 'Income']);
+  assert.deepEqual(labels(housing), ['Mortgage Loan', 'HOA', 'Rent']);
+  assert.deepEqual(labels(transportation), ['Auto Loan', 'Gas / EV charging', 'Maintenance & repairs', 'Registration']);
+  assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'[^\n]+setBudgetAddPage\('categories'\)/);
+  assert.match(budget, /visible=\{budgetAddPage !== null && !showAddBillModal[^\n]*\}\s*onClose=\{closeBudgetAddPage\}/);
+  assert.match(budget, /title="Add Budget"/);
+  assert.match(budget, /accessibilityLabel="Back to Add Budget"\s*onPress=\{closeBudgetAddPage\}/);
+  assert.match(categories, /label: 'Other'[^\n]+kind: 'bill', category: 'other_bill', preset: 'custom'/);
+
+  assert.match(housing, /label: 'Mortgage Loan'[^\n]+accountType: 'Mortgage'[^\n]+available: canAddDebtAccount/);
+  assert.match(housing, /label: 'HOA'[^\n]+category: 'housing', preset: 'hoa'/);
+  assert.match(housing, /label: 'Rent'[^\n]+category: 'housing', preset: 'rent'/);
+  assert.match(transportation, /label: 'Auto Loan'[^\n]+accountType: 'Auto loan'[^\n]+available: canAddDebtAccount/);
+  assert.match(transportation, /label: 'Gas \/ EV charging'[^\n]+kind: 'limit', key: 'custom:gas \/ ev charging'/);
+  assert.match(transportation, /label: 'Maintenance & repairs'[^\n]+kind: 'limit', key: 'custom:maintenance & repairs'/);
+  assert.match(transportation, /label: 'Registration'[^\n]+kind: 'bill', category: 'other_bill', preset: 'registration'/);
+  assert.match(budget, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setNewAccountType\(accountType\);/);
+  assert.match(budget, /initialAccountType=\{newAccountType\}\s*lockAccountType/);
+  assert.match(account, /lockAccountType = false/);
+  assert.match(budget, /nameTrimmed = isCustomBudget \? customCategory : newBillName\.trim\(\)/);
+  assert.match(budget, /accessibilityLabel="Add savings goal"\s*onPress=\{\(\) => setGoalAddRequest\(\{ category: 'emergency_fund' \}\)\}/);
+});
+
+test('recurring bill cadence is guarded and spending, savings, and loans have no cadence selector', () => {
+  const budget = readSrc('src/screens/BudgetScreen.tsx');
+  const billStart = budget.indexOf('title={editedBillCategory ?');
+  const billEnd = budget.indexOf('</SheetModal>', billStart);
+  const capStart = budget.indexOf('visible={capKey !== null}');
+  const capEnd = budget.indexOf('</SheetModal>', capStart);
+  assert.ok(billStart >= 0 && billEnd > billStart && capStart >= 0 && capEnd > capStart);
+  const bill = budget.slice(billStart, billEnd);
+  const cap = budget.slice(capStart, capEnd);
+  assert.match(bill, /\{onSaveIrregularBillSchedules \? \([\s\S]*?>Frequency<[^]*?SUPPORTED_BILL_FREQUENCIES\.map/);
+  assert.match(bill, /accessibilityLabel="Show frequency options"\s*value=\{showBillFrequencyOptions\}\s*onValueChange=\{setShowBillFrequencyOptions\}/);
+  assert.match(bill, /\{showBillFrequencyOptions \? <View[^]*?SUPPORTED_BILL_FREQUENCIES\.map/);
+  assert.match(budget, /setShowBillFrequencyOptions\(false\);\s*setBillFrequency\(preset === 'registration' \? 'annual' : 'monthly'\)/);
+  assert.match(budget, /setShowBillFrequencyOptions\(true\);\s*setBillFrequency\(savedSchedule\?\.frequency \?\? 'monthly'\)/);
+  assert.match(bill, /Registration due date \*/);
+  assert.match(bill, /!isSupportedBillFrequency\(billFrequency\)/);
+  for (const editor of [cap, readSrc('src/components/SavingsGoalsSection.tsx'), readSrc('src/components/UnifiedAccountEditorModal.tsx')]) {
+    assert.doesNotMatch(editor, />Frequency<|SUPPORTED_BILL_FREQUENCIES/);
+  }
+  assert.match(bill, /placeholder=\{newBillCopy\?\.nameExample/);
+  assert.match(cap, /`\$\{selectedLimitCategory.label\} monthly limit`/);
+  assert.match(cap, /placeholder=\{selectedLimitCategory\?\.amountExample \?\? '0.00'\}/);
+  assert.match(budget, /key: 'custom:groceries', label: 'Groceries', amountExample: 'e\.g\. 500\.00'/);
+  assert.match(budget, /key: 'custom:shopping', label: 'Shopping', amountExample: 'e\.g\. 200\.00'/);
+  for (const example of ['Electric bill', 'Streaming subscription', 'Car insurance']) {
+    assert.ok(budget.includes(`nameExample: 'e.g. ${example}'`));
+  }
+});
+
+test('Budget + closes parent sheets only on successful saves and opens the saved item group', () => {
+  const budget = readSrc('src/screens/BudgetScreen.tsx');
+  const account = readSrc('src/components/UnifiedAccountEditorModal.tsx');
+  assert.match(budget, /const completeBudgetAdd = \(categoryKey\?: string\) => \{\s*if \(budgetAddPage === null\) return;\s*setBudgetAddPage\(null\);\s*setBudgetSection\('Budget'\);\s*if \(categoryKey\) \{\s*setSpendingMonth\(null\);\s*setExpandedCategory\(categoryKey\);/);
+  assert.match(budget, /const saved = await onSaveNewDebt\(draft\);\s*if \(!saved\) return false;\s*completeBudgetAdd\(unifiedLoanBudgetCategory\(draft.category\) \?\? undefined\);/);
+  assert.match(budget, /onClose=\{\(\) => setNewAccountType\(null\)\}\s*onSaveNewDebt=\{saveBudgetAccount\}/);
+  assert.match(account, /const ok = await onSaveNewDebt\(draft\);\s*if \(ok\) \{\s*onClose\(\);/);
+  assert.match(budget, /if \(!billWriteConfirmed && budgetAddPage !== null\) \{\s*setAddBillError\(pairingCleanupWarning\);\s*return;\s*\}\s*completeBudgetAdd\(resolveRecurringBillBudgetCategory\(newBill, categoryLabels\).categoryKey\);/);
+  assert.match(budget, /completeBudgetAdd\(\);\s*setCapKey\(null\);\s*\} catch/);
+  assert.match(budget, /completeBudgetAdd\(\);\s*draftIncomeIdRef.current = null;\s*setShowIncomeModal\(false\);\s*\} catch/);
+  assert.match(budget, /incomeEditorId === 'new' \? \(draftIncomeIdRef.current \?\?= Crypto.randomUUID\(\)\)/);
+  assert.match(budget, /incomeEditorId === 'new' && !existingSource\s*\? \[\.\.\.data.additionalIncomes, source\]/);
+});
+
+test('HOA keeps its name and housing allocation while Auto Loan keeps one transportation payment', () => {
+  const hoa = { id: 'hoa-1', name: 'Oak Ridge', category: 'housing', amount: makeMoney('USD', 8500), active: true };
+  const custom = { ...hoa, id: 'other-1', name: 'Club', category: 'other_bill', amount: makeMoney('USD', 3500) };
+  const settings = JSON.parse(JSON.stringify({
+    ...createDefaultOnboardingData('owner-1'),
+    recurringBillCategoryLabelByBillId: { [hoa.id]: 'HOA', [custom.id]: 'Neighborhood club' },
+  }));
+  validateStoredAmounts(settings);
+  const labels = settings.recurringBillCategoryLabelByBillId;
+  const subtype = getHousingBillBudgetSubtype(hoa, labels[hoa.id]);
+  assert.equal(`Edit ${subtype} Budget`, 'Edit HOA Budget');
+  assert.equal(formatBudgetSubtypeLabel(subtype, hoa.name), 'HOA · Oak Ridge');
+  assert.equal(formatBudgetSubtypeLabel(getHousingBillBudgetSubtype({ ...hoa, name: 'HOA · Oak Ridge' }), 'HOA · Oak Ridge'), 'HOA · Oak Ridge');
+  assert.equal(getHousingBillBudgetSubtype({ ...custom, name: 'HOA Club' }, 'HOA'), undefined);
+  assert.equal(resolveRecurringBillBudgetCategory(hoa, labels).categoryKey, 'housing');
+  assert.equal(resolveRecurringBillBudgetCategory(custom, labels).categoryKey, 'custom:neighborhood club');
+  const rows = calculateCategoryBreakdown({
+    recurringBills: [hoa, custom], customCategoryLabelsByBillId: labels,
+    unifiedLoans: [{ id: 'auto-1', category: 'Auto loan', balance: 12000, minimumPayment: 410 }],
+    monthlyIncome: 2500, monthlyDebtPlanPayment: 0, currencyCode: 'USD',
+  });
+  assert.deepEqual(rows.filter(row => row.count > 0 && row.amount > 0).map(row => [row.categoryKey, row.amount, row.count]), [
+    ['housing', 85, 1], ['custom:neighborhood club', 35, 1], ['custom:transportation', 410, 1],
+  ]);
+  assert.equal(formatBudgetSubtypeLabel('Auto Loan', 'Civic'), 'Auto Loan · Civic');
+});
 
 test('ordinals format all key day-of-month edge cases and monthly summaries', () => {
   const expected = {
@@ -218,14 +347,56 @@ test('Recurring bill cadences expose exact 4 options, compute reserves cleanly, 
   assert.equal(allForecastBills[0].amount, 120);
 });
 
+test('monthly amount-only edits skip an unchanged irregular schedule write', () => {
+  const monthlyOnly = { other: { frequency: 'annual' } };
+  const monthlyResult = nextIrregularBillSchedules(monthlyOnly, 'hoa', 'monthly');
+  assert.equal(monthlyResult.changed, false);
+  assert.deepEqual(monthlyResult.schedules, monthlyOnly);
+
+  const schedules = { hoa: { frequency: 'quarterly', nextDueDate: '2026-12-15' }, other: { frequency: 'annual' } };
+  const result = nextIrregularBillSchedules(schedules, 'hoa', 'quarterly', '2026-12-15');
+  assert.equal(result.changed, false);
+  assert.deepEqual(result.schedules, schedules);
+});
+
+test('irregular schedule frequency and date edits preserve other bills', () => {
+  const otherSchedule = { frequency: 'annual', nextDueDate: '2027-03-01' };
+  const previous = { hoa: { frequency: 'monthly' }, other: otherSchedule };
+  const quarterly = nextIrregularBillSchedules(previous, 'hoa', 'quarterly', '2026-12-15');
+  assert.equal(quarterly.changed, true);
+  assert.deepEqual(quarterly.schedules.hoa, { frequency: 'quarterly', nextDueDate: '2026-12-15' });
+  assert.equal(quarterly.schedules.other, otherSchedule);
+
+  const unchanged = nextIrregularBillSchedules(quarterly.schedules, 'hoa', 'quarterly', '2026-12-15');
+  assert.equal(unchanged.changed, false);
+
+  const monthly = nextIrregularBillSchedules(quarterly.schedules, 'hoa', 'monthly');
+  assert.equal(monthly.changed, true);
+  assert.equal(Object.hasOwn(monthly.schedules, 'hoa'), false);
+  assert.equal(monthly.schedules.other, otherSchedule);
+});
+
+test('schedule saves advance the shared settings ref before a following settings patch', () => {
+  const budgetSrc = readSrc('src/screens/BudgetScreen.tsx');
+  const homeSrc = readSrc('src/screens/HomeScreen.tsx');
+  assert.match(budgetSrc, /const result = nextIrregularBillSchedules\([\s\S]*?if \(result\.changed\) await onSaveIrregularBillSchedules\(result\.schedules\);/);
+
+  const saveHandler = homeSrc.match(/const handleSaveObligationSchedule = useCallback\(async[\s\S]*?\n  \}, \[requireConfirmedSettings, session, onUpdateOnboardingData, markSettingsUncertain\]\);/);
+  assert.ok(saveHandler, 'HomeScreen owns the schedule save callback');
+  assert.match(saveHandler[0], /current: latestOnboardingRef\.current/);
+  assert.match(saveHandler[0], /latestOnboardingRef\.current = saved;\s*onUpdateOnboardingData\(saved\)/);
+  assert.match(homeSrc, /onSaveObligationSchedule=\{handleSaveObligationSchedule\}/);
+});
+
 test('UI contracts: Home/Auto read-only sheets, Due date labels, Budget spending limits, Planned income, and Accounts cleanup', () => {
   const budgetSrc = readSrc('src/screens/BudgetScreen.tsx');
   const debtSrc = readSrc('src/screens/DebtScreen.tsx');
   const pickerSrc = readSrc('src/components/DatePickerModal.tsx');
 
   // 1. Home & Auto read-only sheets + Edit Details -> Accounts -> loan -> Detail
-  assert.match(budgetSrc, /Edit Home Budget/);
-  assert.match(budgetSrc, /Edit Auto Budget/);
+  assert.match(budgetSrc, /Edit Mortgage Loan Budget/);
+  assert.match(budgetSrc, /Edit Auto Loan Budget/);
+  assert.match(budgetSrc, /item.categoryKey === 'custom:transportation' \? 'Transportation'/);
   assert.match(budgetSrc, /Mort\. Payment/);
   assert.match(budgetSrc, /Monthly payment/);
   assert.match(budgetSrc, /Edit Details →/);
@@ -236,16 +407,7 @@ test('UI contracts: Home/Auto read-only sheets, Due date labels, Budget spending
   assert.match(pickerSrc, /formatDayOrdinal/);
   assert.match(budgetSrc, /Due date \*/);
 
-  // 3. Explicit Add paths on Budget only & Spending limits housed in Budget
-  assert.match(budgetSrc, /Add recurring bill/);
-  const budgetAddStart = budgetSrc.indexOf('title="Add to Budget"');
-  const budgetAddSheet = budgetSrc.slice(budgetAddStart, budgetSrc.indexOf('</SheetModal>', budgetAddStart));
-  assert.equal([...budgetAddSheet.matchAll(/accessibilityLabel="Add (?:[^"\n]+ )?account"/gi)].length, 1);
-  assert.match(budgetAddSheet, /\{onSaveNewDebt \? \([\s\S]*?accessibilityLabel="Add Account"/);
-  assert.match(budgetAddSheet, /if \(onStartNewAccount\?\.\(\) === false\) return;\s*setShowBudgetAddSheet\(false\);\s*setShowNewAccount\(true\);/);
-  const budgetAccountEditor = budgetSrc.match(/\{showNewAccount \? \(\s*<UnifiedAccountEditorModal[\s\S]*?\/>/)?.[0] ?? '';
-  assert.match(budgetAccountEditor, /initialFilter="All"/);
-  assert.match(budgetAccountEditor, /onClose=\{\(\) => setShowNewAccount\(false\)\}/);
+  // 3. Spending limits and the payoff plan stay in Budget.
   assert.match(budgetSrc, /id: 'spending-limits'/);
   assert.match(budgetSrc, /Edit payoff plan →/);
   assert.match(budgetSrc, /Not included in plan/);

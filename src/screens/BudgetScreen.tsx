@@ -12,7 +12,7 @@ import { SelectDropdown, type DropdownOption } from '../components/SelectDropdow
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { DEFAULT_TAB_UI_PREFERENCES, useBudgetUiPreferences, useSetTabUiPreferences, type TabUiPreferences } from '../components/TabShellContext';
-import { UnifiedAccountEditorModal, type UnifiedAccountEditorModalProps } from '../components/UnifiedAccountEditorModal';
+import { UnifiedAccountEditorModal, type UnifiedAccountEditorModalProps, type UnifiedAccountType } from '../components/UnifiedAccountEditorModal';
 import { SavingsGoalsSection } from '../components/SavingsGoalsSection';
 import { EditableCardStack } from '../components/EditableCardStack';
 import { scopedCardLayoutOwnerKey } from '../components/card-layout';
@@ -21,7 +21,7 @@ import { loadIncomeExplicitZero, saveIncomeExplicitZero, subscribeIncomeExplicit
 import {
   checkEntryPriceHike,
 } from '../finance/phase-c';
-import type { CashAccount, SavingsGoal } from '../finance/cash-accounts';
+import type { CashAccount, SavingsGoal, SavingsGoalCategory } from '../finance/cash-accounts';
 import {
   calculateMonthIncomeForSource,
   calculateTotalMonthlyIncomeForMonth,
@@ -49,8 +49,12 @@ import {
   calculateMonthlyCategoryRollovers,
   calculateSafeToSpendSummary,
   formatBillFrequencyLabel,
+  nextIrregularBillSchedules,
+  formatBudgetSubtypeLabel,
+  getHousingBillBudgetSubtype,
   isSupportedBillFrequency,
   resolveCategoryRolloverSetting,
+  resolveRecurringBillBudgetCategory,
   selectDebtPlanBreakdown,
   summarizeExpenseDebtPayments,
   summarizeMonthlyExpenses,
@@ -59,6 +63,7 @@ import {
   resolveSafeToSpendDisplay,
   selectBudgetItemsForMonth,
   summarizeAnnualCardFeesMonthly,
+  updateMonthlySpendingLimit,
 } from '../finance/budget';
 import { formatDayOrdinal, formatDueDateSummary, formatDueDayOfMonth } from '../finance/ordinals';
 import { FormField } from '../components/FormField';
@@ -134,12 +139,43 @@ const BILL_CATEGORIES: readonly DropdownOption<RecurringBillCategory>[] = [
   { value: 'other_bill', label: 'Other', subtitle: 'Name a reusable spending category', icon: 'calendar' },
 ];
 
-const SPENDING_LIMIT_CATEGORIES: readonly Readonly<{ key: string; label: string }>[] = [
+type NewBillFormCopy = { title: string; nameLabel?: string; nameExample?: string; amountExample?: string };
+const NEW_BILL_COPY: Record<RecurringBillCategory, NewBillFormCopy> = {
+  housing: { title: 'Add home bill', nameLabel: 'Bill name', nameExample: 'e.g. HOA dues' },
+  utilities: { title: 'Add utility bill', nameLabel: 'Utility name', nameExample: 'e.g. Electric bill' },
+  subscription: { title: 'Add subscription', nameLabel: 'Subscription name', nameExample: 'e.g. Streaming subscription' },
+  insurance: { title: 'Add insurance bill', nameLabel: 'Policy name', nameExample: 'e.g. Car insurance' },
+  other_bill: { title: 'Add custom bill', nameLabel: 'Bill name', nameExample: 'e.g. Daycare' },
+};
+
+type BudgetBillPreset = 'hoa' | 'rent' | 'registration' | 'custom';
+const BUDGET_BILL_PRESET_COPY: Record<BudgetBillPreset, NewBillFormCopy> = {
+  hoa: { title: 'Add HOA dues', nameLabel: 'HOA name', nameExample: 'e.g. Oak Grove HOA', amountExample: 'e.g. 185.00' },
+  rent: { title: 'Add rent', nameLabel: 'Rent name', nameExample: 'e.g. Apartment rent', amountExample: 'e.g. 1,450.00' },
+  registration: { title: 'Add vehicle registration', nameLabel: 'Registration name', nameExample: 'e.g. Civic registration', amountExample: 'e.g. 180.00' },
+  custom: { title: 'Add custom budget', amountExample: 'e.g. 120.00' },
+};
+type BudgetAddPage = 'categories' | 'housing' | 'transportation';
+type BudgetAddAction =
+  | { kind: 'account'; accountType: 'Mortgage' | 'Auto loan' }
+  | { kind: 'bill'; category: RecurringBillCategory; preset?: BudgetBillPreset }
+  | { kind: 'limit'; key: string }
+  | { kind: 'page'; page: BudgetAddPage }
+  | { kind: 'income' };
+type BudgetAddRow = { label: string; icon: AppIconName; action: BudgetAddAction; available?: boolean };
+
+const SPENDING_LIMIT_CATEGORIES: readonly Readonly<{
+  key: string; label: string; amountExample?: string; title?: string; rolloverByDefault?: boolean;
+}>[] = [
   { key: 'purchases', label: 'Everyday spending' },
+  { key: 'custom:groceries', label: 'Groceries', amountExample: 'e.g. 500.00' },
+  { key: 'custom:shopping', label: 'Shopping', amountExample: 'e.g. 200.00' },
   { key: 'utilities', label: 'Utilities' },
   { key: 'subscription', label: 'Subscriptions' },
   { key: 'insurance', label: 'Insurance' },
   { key: 'other_bill', label: 'Other Bills' },
+  { key: 'custom:gas / ev charging', label: 'Gas / EV charging', amountExample: 'e.g. 120.00' },
+  { key: 'custom:maintenance & repairs', label: 'Maintenance & repairs', amountExample: 'e.g. 75.00', title: 'Maintenance & repairs monthly reserve', rolloverByDefault: true },
 ];
 
 const SHORT_MONTH_YEAR_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
@@ -305,12 +341,14 @@ function BudgetScreenInner({
   const [capError, setCapError] = useState('');
   const [capBusy, setCapBusy] = useState(false);
   const [billFrequency, setBillFrequency] = useState<IrregularBillSchedule['frequency']>('monthly');
+  const [showBillFrequencyOptions, setShowBillFrequencyOptions] = useState(false);
+  const [budgetBillPreset, setBudgetBillPreset] = useState<BudgetBillPreset>();
   const [billNextDueDate, setBillNextDueDate] = useState('');
   const [showBillNextDuePicker, setShowBillNextDuePicker] = useState(false);
-  const [goalAddTrigger, setGoalAddTrigger] = useState(0);
+  const [goalAddRequest, setGoalAddRequest] = useState<{ category: SavingsGoalCategory }>();
   const [budgetLoanSheet, setBudgetLoanSheet] = useState<DebtItem | null>(null);
-  const [showBudgetAddSheet, setShowBudgetAddSheet] = useState(false);
-  const [showNewAccount, setShowNewAccount] = useState(false);
+  const [budgetAddPage, setBudgetAddPage] = useState<BudgetAddPage | null>(null);
+  const [newAccountType, setNewAccountType] = useState<UnifiedAccountType | null>(null);
 
   // New Recurring Bill Form State
   const [newBillName, setNewBillName] = useState('');
@@ -328,13 +366,19 @@ function BudgetScreenInner({
   const draftBillIdRef = useRef<string | null>(null);
   const draftBillPaidTodayRef = useRef<Record<string, boolean>>({});
   const billSaveBusyRef = useRef(false);
+  const budgetSettingsSaveBusyRef = useRef(false);
+  const draftIncomeIdRef = useRef<string | null>(null);
 
   const [addBillError, setAddBillError] = useState('');
   const [confirmEndBill, setConfirmEndBill] = useState<{ bill: RecurringBill; snapshotToken: string; message: string } | null>(null);
+  const [endBillResult, setEndBillResult] = useState<{ title: string; summary: string; tone: 'success' | 'warning' } | null>(null);
   const [endingBillBusy, setEndingBillBusy] = useState(false);
   const [confirmRemoveIncome, setConfirmRemoveIncome] = useState(false);
+  const isCustomBudget = !editingBill && budgetBillPreset === 'custom';
+  const registrationDateRequired = !editingBill && budgetBillPreset === 'registration' && billFrequency !== 'monthly';
 
   const closeBillModal = () => {
+    if (billSaveBusyRef.current) return;
     setShowAddBillModal(false);
     setEditingBill(null);
     setShowBillCategoryPicker(false);
@@ -342,6 +386,24 @@ function BudgetScreenInner({
     setShowBillNextDuePicker(false);
     draftBillIdRef.current = null;
     draftBillPaidTodayRef.current = {};
+  };
+
+  const closeEndBillResult = () => setEndBillResult(null);
+  const closeIncomeEditor = () => {
+    if (!incomeBusy && !budgetSettingsSaveBusyRef.current) setShowIncomeModal(false);
+  };
+  const closeSpendingLimit = () => {
+    if (!budgetSettingsSaveBusyRef.current) setCapKey(null);
+  };
+
+  const completeBudgetAdd = (categoryKey?: string) => {
+    if (budgetAddPage === null) return;
+    setBudgetAddPage(null);
+    setBudgetSection('Budget');
+    if (categoryKey) {
+      setSpendingMonth(null);
+      setExpandedCategory(categoryKey);
+    }
   };
 
   const incomes = useMemo(() => [
@@ -560,13 +622,15 @@ function BudgetScreenInner({
     [budgetDebtAccounts],
   );
   const reusableCustomCategoryLabels = useMemo(
-    () => ['Auto', ...Object.values(data.recurringBillCategoryLabelByBillId ?? {})].reduce<string[]>((labels, value) => {
+    () => ['Auto', ...Object.entries(data.recurringBillCategoryLabelByBillId ?? {})
+      .filter(([id, label]) => allBillById.get(id)?.category !== 'housing' || (label !== 'HOA' && label !== 'Rent'))
+      .map(([, label]) => label)].reduce<string[]>((labels, value) => {
       const trimmed = value.trim();
       const label = trimmed.toLocaleLowerCase() === 'transportation' ? 'Auto' : trimmed;
       if (label && !labels.some(existing => existing.toLocaleLowerCase() === label.toLocaleLowerCase())) labels.push(label);
       return labels;
     }, []),
-    [data.recurringBillCategoryLabelByBillId],
+    [allBillById, data.recurringBillCategoryLabelByBillId],
   );
 
   const displayBreakdown = useMemo(
@@ -626,8 +690,8 @@ function BudgetScreenInner({
     () => budgetGoals.filter(g => g.active).reduce((sum, g) => sum + Math.max(0, g.monthlyContributionTarget), 0),
     [budgetGoals],
   );
-  const showBudgetGoals = trackingMode !== 'debt' && budgetGoals.length > 0
-    && onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction;
+  const canAddBudgetGoal = trackingMode !== 'debt' && onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction;
+  const showBudgetGoals = canAddBudgetGoal && (budgetGoals.length > 0 || canEdit);
 
   const safeToSpendSummary = useMemo(
     () => calculateSafeToSpendSummary({
@@ -654,6 +718,7 @@ function BudgetScreenInner({
 
   const openIncomeEditor = (id: string | null = null) => {
     if (!canEdit) return;
+    draftIncomeIdRef.current = null;
     setIncomeEditorId(id ?? 'new');
     if (id === 'primary') {
       setIncomeName(data.primaryIncomeName ?? 'Income');
@@ -680,7 +745,7 @@ function BudgetScreenInner({
   };
 
   const saveIncome = async () => {
-    if (!canEdit) return;
+    if (!canEdit || incomeBusy || budgetSettingsSaveBusyRef.current) return;
     const allowZero = incomeEditorId === 'primary';
     const amount = parseMoneyInput(incomeAmount, currencyCode);
     if (amount === null || (allowZero ? amount < 0 : amount <= 0)) {
@@ -708,6 +773,7 @@ function BudgetScreenInner({
     const semiMonthlyDays = semiMonthlyDaysValid
       ? normalizeSemiMonthlyDays([Number(incomeSemiMonthlyDay1), Number(incomeSemiMonthlyDay2)])
       : normalizeSemiMonthlyDays();
+    budgetSettingsSaveBusyRef.current = true;
     setIncomeBusy(true);
     setAddBillError('');
     try {
@@ -728,21 +794,25 @@ function BudgetScreenInner({
           throw error;
         }
       } else {
-        const existingSource = incomeEditorId === 'new' ? undefined : data.additionalIncomes.find(item => item.id === incomeEditorId);
-        const source: AdditionalIncomeSource = { ...existingSource, id: incomeEditorId === 'new' ? Crypto.randomUUID() : incomeEditorId!,
+        const sourceId = incomeEditorId === 'new' ? (draftIncomeIdRef.current ??= Crypto.randomUUID()) : incomeEditorId!;
+        const existingSource = data.additionalIncomes.find(item => item.id === sourceId);
+        const source: AdditionalIncomeSource = { ...existingSource, id: sourceId,
           name: incomeName.trim(), amount, frequency: incomeFrequency,
           monthlyAmount: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode),
           grossAmount: grossAmount ?? undefined, paydayDate, semiMonthlyDays };
-        const additionalIncomes = incomeEditorId === 'new'
+        const additionalIncomes = incomeEditorId === 'new' && !existingSource
           ? [...data.additionalIncomes, source]
           : data.additionalIncomes.map(item => item.id === source.id ? source : item);
         await onSaveIncome({ primaryIncomeAmount: data.primaryIncomeAmount, primaryPayFrequency: data.primaryPayFrequency,
           primaryMonthlyIncome: data.primaryMonthlyIncome, primaryPaydayDate: data.primaryPaydayDate,
           primarySemiMonthlyDays: data.primarySemiMonthlyDays, additionalIncomes });
       }
+      if (budgetAddPage !== null) setIncomeExpanded(true);
+      completeBudgetAdd();
+      draftIncomeIdRef.current = null;
       setShowIncomeModal(false);
     } catch (error) { setAddBillError(error instanceof Error ? error.message : 'Unable to save income.'); }
-    finally { setIncomeBusy(false); }
+    finally { budgetSettingsSaveBusyRef.current = false; setIncomeBusy(false); }
   };
 
   const removeIncome = async () => {
@@ -775,6 +845,8 @@ function BudgetScreenInner({
     }
     if (!canEdit) return;
     const savedSchedule = data.irregularBillScheduleByBillId?.[bill.id];
+    setBudgetBillPreset(undefined);
+    setShowBillFrequencyOptions(true);
     setBillFrequency(savedSchedule?.frequency ?? 'monthly');
     setBillNextDueDate(savedSchedule?.nextDueDate ?? '');
     setEditingBill(bill);
@@ -783,7 +855,7 @@ function BudgetScreenInner({
     setNewBillName(bill.name);
     setNewBillAmount(formatEditableMoney(moneyToMajor(bill.amount), currencyCode));
     setNewBillCategory(bill.category);
-    setNewBillCustomCategory(data.recurringBillCategoryLabelByBillId?.[bill.id] ?? '');
+    setNewBillCustomCategory(bill.category === 'other_bill' ? data.recurringBillCategoryLabelByBillId?.[bill.id] ?? '' : '');
     setNewBillDueDay(String(bill.dueDay));
     setNewBillPaymentMethod(bill.paymentMethod);
     setNewBillCreditAccountId(bill.creditAccountId ?? '');
@@ -837,7 +909,9 @@ function BudgetScreenInner({
     if (editingBill && Object.values(data.loanBillPairingByDebtId ?? {}).some(relation => relation?.status === 'linked' && relation.billId === editingBill.id)) { setAddBillError('Edit this loan from Accounts so its history and schedule stay together.'); return; }
     if (!canEdit || billSaveBusyRef.current) return;
     setAddBillError('');
-    const nameTrimmed = newBillName.trim();
+    const customCategory = newBillCustomCategory.trim();
+    if (isCustomBudget && !customCategory) { setAddBillError('Please enter a custom category name.'); return; }
+    const nameTrimmed = isCustomBudget ? customCategory : newBillName.trim();
     if (!nameTrimmed) {
       setAddBillError('Please enter a bill name.');
       return;
@@ -853,7 +927,11 @@ function BudgetScreenInner({
       return;
     }
 
-    const dayNum = Number(newBillDueDay);
+    if (registrationDateRequired && (!isValidDateOnlyInput(billNextDueDate) || billNextDueDate < todayStr)) {
+      setAddBillError('Choose the next registration due date.');
+      return;
+    }
+    const dayNum = Number(registrationDateRequired ? billNextDueDate.slice(-2) : newBillDueDay);
     if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) {
       setAddBillError('Due date must be between 1 and 31.');
       return;
@@ -889,7 +967,7 @@ function BudgetScreenInner({
       const priorSchedule = data.obligationSchedules?.[key];
       let paidToday = draftBillPaidTodayRef.current[newBill.id] ?? false;
       if (!editingBill && !priorSchedule && draftBillPaidTodayRef.current[newBill.id] === undefined &&
-          obligationFirstDueDate(dayNum, today, currencyCode) === today) {
+          (registrationDateRequired ? billNextDueDate : obligationFirstDueDate(dayNum, today, currencyCode)) === today) {
         const answer = await confirmObligationPaidToday();
         if (answer === null) return;
         paidToday = answer;
@@ -897,6 +975,10 @@ function BudgetScreenInner({
       }
       const dateEdit = editingBill ? await chooseObligationDueDateEdit({
         current: data, today, dueDay: dayNum, currencyCode, transactions, recurringBills, bill: editingBill,
+        amountOnlyMonthlyBillEdit: dayNum === editingBill.dueDay && parsedAmt !== editingBill.amount.minorUnits &&
+          newBill.category === editingBill.category && newBill.paymentMethod === editingBill.paymentMethod &&
+          (newBill.creditAccountId ?? null) === (editingBill.creditAccountId ?? null) &&
+          billFrequency === 'monthly' && (data.irregularBillScheduleByBillId?.[editingBill.id]?.frequency ?? 'monthly') === 'monthly',
       }) : undefined;
       const schedule = prepareObligationEditorSchedule({
         kind: 'bill', id: newBill.id, today, timeZone: effectiveTimeZone,
@@ -912,8 +994,13 @@ function BudgetScreenInner({
       const billResult = await onAddRecurringBill(newBill);
       billWriteConfirmed = billResult === undefined || billResult.outcome === 'confirmed';
       const categoryLabels = { ...(data.recurringBillCategoryLabelByBillId ?? {}) };
-      const customLabel = newBill.category === 'other_bill' ? newBillCustomCategory.trim() : '';
-      if (customLabel) categoryLabels[newBill.id] = customLabel;
+      const housingLabel = editingBill?.category === 'housing'
+        ? categoryLabels[newBill.id] ?? getHousingBillBudgetSubtype(editingBill)
+        : !editingBill && budgetBillPreset === 'hoa' ? 'HOA'
+          : !editingBill && budgetBillPreset === 'rent' ? 'Rent' : undefined;
+      const categoryLabel = newBill.category === 'housing' ? housingLabel
+        : newBill.category === 'other_bill' ? customCategory : undefined;
+      if (categoryLabel) categoryLabels[newBill.id] = categoryLabel;
       else delete categoryLabels[newBill.id];
       if (JSON.stringify(categoryLabels) !== JSON.stringify(data.recurringBillCategoryLabelByBillId ?? {})) {
         await onSaveRecurringBillCategoryLabels(categoryLabels);
@@ -936,24 +1023,20 @@ function BudgetScreenInner({
       }
       if (!billWriteConfirmed) pairingCleanupWarning = 'The bill change is awaiting server confirmation. Its loan/bill link and schedule were preserved until that confirmation arrives.';
       if (onSaveIrregularBillSchedules) {
-        const schedules = { ...(data.irregularBillScheduleByBillId ?? {}) };
-        if (billFrequency === 'monthly') {
-          delete schedules[newBill.id];
-        } else {
-          const nextDueTrimmed = billNextDueDate.trim();
-          const nextSchedule: IrregularBillSchedule = {
-            ...schedules[newBill.id],
-            frequency: billFrequency,
-          };
-          if (nextDueTrimmed && isValidDateOnlyInput(nextDueTrimmed)) {
-            nextSchedule.nextDueDate = parseDateOnly(nextDueTrimmed);
-          } else {
-            delete nextSchedule.nextDueDate;
-          }
-          schedules[newBill.id] = nextSchedule;
-        }
-        await onSaveIrregularBillSchedules(schedules);
+        const nextDueTrimmed = billNextDueDate.trim();
+        const nextDueDate = nextDueTrimmed && isValidDateOnlyInput(nextDueTrimmed)
+          ? parseDateOnly(nextDueTrimmed)
+          : undefined;
+        const result = nextIrregularBillSchedules(
+          data.irregularBillScheduleByBillId ?? {}, newBill.id, billFrequency, nextDueDate,
+        );
+        if (result.changed) await onSaveIrregularBillSchedules(result.schedules);
       }
+      if (!billWriteConfirmed && budgetAddPage !== null) {
+        setAddBillError(pairingCleanupWarning);
+        return;
+      }
+      completeBudgetAdd(resolveRecurringBillBudgetCategory(newBill, categoryLabels).categoryKey);
       setNewBillName('');
       setNewBillAmount('');
       setNewBillCustomCategory('');
@@ -1457,25 +1540,127 @@ function BudgetScreenInner({
     );
   };
 
-  const openNewBillModal = () => {
-        setEditingBill(null);
-        setBillFrequency('monthly');
-        setBillNextDueDate('');
-        setShowBillNextDuePicker(false);
-        draftBillIdRef.current = Crypto.randomUUID();
-        draftBillPaidTodayRef.current = {};
-        setNewBillName('');
-        setNewBillAmount('');
-        setNewBillCustomCategory('');
-        setNewBillDueDay('15');
-        setNewBillCategory(null);
-        setNewBillPaymentMethod('debit');
-        setNewBillCreditAccountId(creditCards[0]?.id ?? '');
-        setAddBillError('');
-        setShowBillCategoryPicker(false);
-        setShowBillDuePicker(false);
-        setShowAddBillModal(true);
+  const openNewBillModal = (category: RecurringBillCategory, preset?: BudgetBillPreset) => {
+    setEditingBill(null);
+    setBudgetBillPreset(preset);
+    setShowBillFrequencyOptions(false);
+    setBillFrequency(preset === 'registration' ? 'annual' : 'monthly');
+    setBillNextDueDate('');
+    setShowBillNextDuePicker(false);
+    draftBillIdRef.current = Crypto.randomUUID();
+    draftBillPaidTodayRef.current = {};
+    setNewBillName('');
+    setNewBillAmount('');
+    setNewBillCustomCategory(preset === 'registration' ? 'Registration' : '');
+    setNewBillDueDay('15');
+    setNewBillCategory(category);
+    setNewBillPaymentMethod('debit');
+    setNewBillCreditAccountId(creditCards[0]?.id ?? '');
+    setAddBillError('');
+    setShowBillCategoryPicker(false);
+    setShowBillDuePicker(false);
+    setShowAddBillModal(true);
   };
+
+  const selectedLimitCategory = SPENDING_LIMIT_CATEGORIES.find(option => option.key === capKey);
+
+  const openLimitEditor = (key: string) => {
+    const existing = data.variableCategoryCaps?.[key] ?? 0;
+    setCapKey(key);
+    setCapAmount(existing > 0 ? String(existing) : '');
+    const savedRollover = data.variableCategoryRollovers?.[key];
+    const defaultRollover = SPENDING_LIMIT_CATEGORIES.find(option => option.key === key)?.rolloverByDefault;
+    setCapRollover(existing <= 0 && savedRollover === undefined && defaultRollover === true
+      ? true : resolveCategoryRolloverSetting(savedRollover).enabled);
+    setCapError('');
+  };
+
+  const saveSpendingLimit = async () => {
+    if (!canEdit || !capKey || capBusy || budgetSettingsSaveBusyRef.current || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return;
+    const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0;
+    if (amount == null || !Number.isFinite(amount) || amount < 0) {
+      setCapError('Enter a valid amount.');
+      return;
+    }
+    budgetSettingsSaveBusyRef.current = true;
+    setCapBusy(true);
+    try {
+      const settings = updateMonthlySpendingLimit({
+        categoryKey: capKey,
+        amount,
+        rolloverEnabled: capRollover,
+        month: spendingMonth,
+        variableCategoryCaps: data.variableCategoryCaps,
+        variableCategoryRollovers: data.variableCategoryRollovers,
+      });
+      if (onSaveVariableCategoryCapSettings) {
+        await onSaveVariableCategoryCapSettings(settings);
+      } else {
+        if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(settings.variableCategoryCaps);
+        if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(settings.variableCategoryRollovers);
+      }
+      completeBudgetAdd();
+      setCapKey(null);
+    } catch (error) {
+      setCapError(error instanceof Error ? error.message : 'Unable to save spending limit.');
+    } finally {
+      budgetSettingsSaveBusyRef.current = false;
+      setCapBusy(false);
+    }
+  };
+
+  const openBudgetAccount = (accountType: 'Mortgage' | 'Auto loan') => {
+    if (onStartNewAccount?.() === false) return;
+    setNewAccountType(accountType);
+  };
+
+  const saveBudgetAccount: NonNullable<UnifiedAccountEditorModalProps['onSaveNewDebt']> = async draft => {
+    if (!onSaveNewDebt) return false;
+    const saved = await onSaveNewDebt(draft);
+    if (!saved) return false;
+    completeBudgetAdd(unifiedLoanBudgetCategory(draft.category) ?? undefined);
+    return true;
+  };
+
+  const closeBudgetAddPage = () => {
+    setBudgetAddPage(budgetAddPage === 'categories' ? null : 'categories');
+  };
+
+  const handleBudgetAddAction = (action: BudgetAddAction) => {
+    switch (action.kind) {
+      case 'account': return openBudgetAccount(action.accountType);
+      case 'bill': return openNewBillModal(action.category, action.preset);
+      case 'limit': return openLimitEditor(action.key);
+      case 'page': return setBudgetAddPage(action.page);
+      case 'income': return openIncomeEditor();
+    }
+  };
+
+  const canAddDebtAccount = Boolean(onSaveNewDebt);
+  const canSetSpendingLimit = Boolean(onSaveVariableCategoryCaps || onSaveVariableCategoryCapSettings);
+  const addBudgetCategories: BudgetAddRow[] = [
+    { label: 'Housing', icon: 'homeLoan', action: { kind: 'page', page: 'housing' } },
+    { label: 'Transportation', icon: 'auto', action: { kind: 'page', page: 'transportation' } },
+    { label: 'Utilities', icon: 'bolt', action: { kind: 'bill', category: 'utilities' } },
+    { label: 'Subscription', icon: 'calendar', action: { kind: 'bill', category: 'subscription' } },
+    { label: 'Insurance', icon: 'shield', action: { kind: 'bill', category: 'insurance' } },
+    { label: 'Other', icon: 'grid', action: { kind: 'bill', category: 'other_bill', preset: 'custom' } },
+    { label: 'Income', icon: 'cash', action: { kind: 'income' } },
+  ];
+  const housingBudgetCategories: BudgetAddRow[] = [
+    { label: 'Mortgage Loan', icon: 'homeLoan', action: { kind: 'account', accountType: 'Mortgage' }, available: canAddDebtAccount },
+    { label: 'HOA', icon: 'calendar', action: { kind: 'bill', category: 'housing', preset: 'hoa' } },
+    { label: 'Rent', icon: 'calendar', action: { kind: 'bill', category: 'housing', preset: 'rent' } },
+  ];
+  const transportationBudgetCategories: BudgetAddRow[] = [
+    { label: 'Auto Loan', icon: 'auto', action: { kind: 'account', accountType: 'Auto loan' }, available: canAddDebtAccount },
+    { label: 'Gas / EV charging', icon: 'bolt', action: { kind: 'limit', key: 'custom:gas / ev charging' }, available: canSetSpendingLimit },
+    { label: 'Maintenance & repairs', icon: 'budget', action: { kind: 'limit', key: 'custom:maintenance & repairs' }, available: canSetSpendingLimit },
+    { label: 'Registration', icon: 'calendar', action: { kind: 'bill', category: 'other_bill', preset: 'registration' }, available: Boolean(onSaveIrregularBillSchedules) },
+  ];
+  const budgetAddRows = (budgetAddPage === 'housing' ? housingBudgetCategories
+    : budgetAddPage === 'transportation' ? transportationBudgetCategories : addBudgetCategories)
+    .filter(row => row.available !== false);
 
   return (
     <FinancialScreen
@@ -1484,8 +1669,8 @@ function BudgetScreenInner({
       selected={budgetSection}
       onSelect={value => setBudgetSection(value === 'Expense' || value === 'Forecast' ? value : 'Budget')}
       onSettings={onSettings}
-      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !showBudgetAddSheet && !budgetLoanSheet && !showNewAccount ? () => setShowBudgetAddSheet(true) : undefined}
-      addLabel="Add to budget"
+      onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !endBillResult && !budgetAddPage && !budgetLoanSheet && !newAccountType && !capKey && !showIncomeModal ? () => setBudgetAddPage('categories') : undefined}
+      addLabel="Add Budget"
       renderSegment={segment => (segment === 'Forecast' ? (
         <ForecastTimeline
           forecast={forecast}
@@ -1694,6 +1879,8 @@ function BudgetScreenInner({
             {/* Row event handlers call save functions after a tap; they do not read refs during render. */}
             {displayBreakdown.filter(item => trackingMode !== 'assets' || (budgetCategoryKey(item.categoryKey) !== 'debt' && budgetCategoryKey(item.categoryKey) !== 'other_debt')).map((item, idx) => {
               const key = budgetCategoryKey(item.categoryKey);
+              const categoryLabel = item.categoryKey === 'housing' ? 'Housing'
+                : item.categoryKey === 'custom:transportation' ? 'Transportation' : item.label;
               const isDebt = key === 'debt';
               const isOtherDebt = key === 'other_debt';
               const isHousing = key === 'housing';
@@ -1702,20 +1889,9 @@ function BudgetScreenInner({
               const isSubscription = key === 'subscription';
               const isInsurance = key === 'insurance';
 
-              const customCategoryKey = item.categoryKey.startsWith('custom:') ? item.categoryKey.slice('custom:'.length) : null;
               const categoryBills = !isDebt && !isOtherDebt
-                ? activeRecurringBills.filter(bill => {
-                    if (!bill.active) return false;
-                    const label = data.recurringBillCategoryLabelByBillId?.[bill.id]?.trim();
-                    if (customCategoryKey !== null) {
-                      const lower = label?.toLocaleLowerCase();
-                      return bill.category === 'other_bill' && (
-                        lower === customCategoryKey ||
-                        (customCategoryKey === 'transportation' && lower === 'auto')
-                      );
-                    }
-                    return bill.category === item.categoryKey && !label;
-                  })
+                ? activeRecurringBills.filter(bill => bill.active &&
+                    resolveRecurringBillBudgetCategory(bill, data.recurringBillCategoryLabelByBillId).categoryKey === item.categoryKey)
                 : [];
               const matchingUnifiedLoans = !isDebt && !isOtherDebt
                 ? unifiedLoans.filter(loan => unifiedLoanBudgetCategory(loan.category) === item.categoryKey)
@@ -1745,7 +1921,7 @@ function BudgetScreenInner({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityState={{ expanded: expandedCategory === item.categoryKey }}
-                    accessibilityLabel={`${item.label}, ${expandedCategory === item.categoryKey ? 'hide' : 'show'} line items`}
+                    accessibilityLabel={`${categoryLabel}, ${expandedCategory === item.categoryKey ? 'hide' : 'show'} line items`}
                     onPress={() => setExpandedCategory(expandedCategory === item.categoryKey ? null : item.categoryKey)}
                     style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}
                   >
@@ -1755,7 +1931,7 @@ function BudgetScreenInner({
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'nowrap' }]}>
-                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} ellipsizeMode="tail" style={[ui.heading, { fontSize: 16, flexShrink: 1 }]}>{item.label}</Text>
+                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} ellipsizeMode="tail" style={[ui.heading, { fontSize: 16, flexShrink: 1 }]}>{categoryLabel}</Text>
                           <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: catColor + '18', flexShrink: 0 }}>
                             <Text numberOfLines={1} style={[ui.small, { color: catColor, fontWeight: '700', fontSize: 12 }]}>{budgetUnresolved ? 'N/A' : `${item.percentOfIncome}%`}</Text>
                           </View>
@@ -1780,7 +1956,7 @@ function BudgetScreenInner({
                   </Pressable>
 
                   <View
-                    accessibilityLabel={budgetUnresolved ? 'Percentage unavailable until loan review' : item.label + ': ' + item.percentOfIncome + '% of income'}
+                    accessibilityLabel={budgetUnresolved ? 'Percentage unavailable until loan review' : categoryLabel + ': ' + item.percentOfIncome + '% of income'}
                     style={{
                       height: 9,
                       borderRadius: 5,
@@ -1889,16 +2065,18 @@ function BudgetScreenInner({
                           {!matchingUnifiedLoans.length && !categoryBills.length ? (
                             <Text style={ui.small}>No active line items.</Text>
                           ) : null}
-                          {matchingUnifiedLoans.map(loan => (
+                          {matchingUnifiedLoans.map(loan => {
+                            const loanLabel = formatBudgetSubtypeLabel(loan.category === 'Mortgage' ? 'Mortgage Loan' : 'Auto Loan', loan.name);
+                            return (
                             <Pressable
                               key={`loan:${loan.id}`}
                               accessibilityRole="button"
-                              accessibilityLabel={`View ${loan.name} budget details`}
+                              accessibilityLabel={`View ${loanLabel} budget details`}
                               onPress={() => setBudgetLoanSheet(loan)}
                               style={[ui.row, ui.divider, { justifyContent: 'space-between', gap: 8 }]}
                             >
                               <View style={{ flex: 1 }}>
-                                <Text style={ui.text}>{loan.name}</Text>
+                                <Text style={ui.text}>{loanLabel}</Text>
                                 <Text style={ui.small}>
                                   {formatDueDateSummary(loan.dueDay)}
                                 </Text>
@@ -1909,8 +2087,11 @@ function BudgetScreenInner({
                                 <AppIcon name="chevronRight" size={15} color={palette.muted} />
                               </View>
                             </Pressable>
-                          ))}
+                            );
+                          })}
                           {categoryBills.map(bill => {
+                            const billSubtype = getHousingBillBudgetSubtype(bill, data.recurringBillCategoryLabelByBillId?.[bill.id]);
+                            const billLabel = formatBudgetSubtypeLabel(billSubtype, bill.name);
                             const billSchedule = data.irregularBillScheduleByBillId?.[bill.id];
                             const freq = billSchedule?.frequency ?? 'monthly';
                             const isIrregular = freq !== 'monthly';
@@ -1927,13 +2108,13 @@ function BudgetScreenInner({
                               <Pressable
                                 key={bill.id}
                                 accessibilityRole={canEdit ? 'button' : undefined}
-                                accessibilityLabel={canEdit ? `Edit ${bill.name}` : bill.name}
+                                accessibilityLabel={canEdit ? `Edit ${billLabel}` : billLabel}
                                 disabled={!canEdit}
                                 onPress={() => { if (canEdit) openBillEditor(bill); }}
                                 style={[ui.row, ui.divider, { justifyContent: 'space-between', gap: 8 }]}
                               >
                                 <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text style={ui.text}>{bill.name}</Text>
+                                  <Text style={ui.text}>{billLabel}</Text>
                                   <Text style={ui.small}>{subtitle}</Text>
                                   {paidObligations?.has(obligationScheduleKey('bill', bill.id)) ? <Text style={[ui.small, { color: posInkColor, fontWeight: '800' }]}>Paid</Text> : null}
                                 </View>
@@ -1960,17 +2141,35 @@ function BudgetScreenInner({
                 </View>
               );
             })}
-            {showBudgetGoals ? <SavingsGoalsSection
-              savingsGoals={budgetGoals}
-              cashAccounts={cashAccounts}
-              currencyCode={currencyCode}
-              currencySymbol={currencySymbol}
-              householdTimeZone={householdTimeZone}
-              canEdit={canEdit}
-              onUpsertSavingsGoal={onUpsertSavingsGoal}
-              onDeleteSavingsGoal={onDeleteSavingsGoal}
-              onRecordGoalTransaction={onRecordGoalTransaction}
-            /> : null}
+            {showBudgetGoals ? (
+              <>
+                <View style={[ui.row, { justifyContent: 'space-between', gap: 10, paddingHorizontal: 16, paddingVertical: 8 }]}>
+                  <Text accessibilityRole="header" style={ui.heading}>Savings Goals</Text>
+                  {canEdit ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Add savings goal"
+                      onPress={() => setGoalAddRequest({ category: 'emergency_fund' })}
+                      style={[ui.row, { gap: 4, minHeight: 44, paddingHorizontal: 8 }]}
+                    >
+                      <AppIcon name="plus" size={14} color={palette.brand} />
+                      <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>Add goal</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <SavingsGoalsSection
+                  savingsGoals={budgetGoals}
+                  cashAccounts={cashAccounts}
+                  currencyCode={currencyCode}
+                  currencySymbol={currencySymbol}
+                  householdTimeZone={householdTimeZone}
+                  canEdit={canEdit}
+                  onUpsertSavingsGoal={onUpsertSavingsGoal}
+                  onDeleteSavingsGoal={onDeleteSavingsGoal}
+                  onRecordGoalTransaction={onRecordGoalTransaction}
+                />
+              </>
+            ) : null}
             <InspireQuote slot="budgetFooter" color="#0B89A8" style={{ textAlign: 'center', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 }} />
           </Card>) },
             ...((canEdit && (onSaveVariableCategoryCaps || onSaveVariableCategoryCapSettings)) || Object.values(data.variableCategoryCaps ?? {}).some(v => v > 0) ? [{
@@ -1983,13 +2182,6 @@ function BudgetScreenInner({
                   const preset = SPENDING_LIMIT_CATEGORIES.find(item => item.key === key);
                   if (preset) return preset.label;
                   return key.startsWith('custom:') ? key.slice('custom:'.length) : key;
-                };
-                const openLimitEditor = (key: string) => {
-                  const existing = data.variableCategoryCaps?.[key] ?? 0;
-                  setCapKey(key);
-                  setCapAmount(existing > 0 ? String(existing) : '');
-                  setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[key]).enabled);
-                  setCapError('');
                 };
                 const nextUnsetKey = SPENDING_LIMIT_CATEGORIES.find(item => (data.variableCategoryCaps?.[item.key] ?? 0) <= 0)?.key ?? SPENDING_LIMIT_CATEGORIES[0].key;
                 return (
@@ -2068,7 +2260,7 @@ function BudgetScreenInner({
     >
           {expenseTransaction ? renderTransactionDetails?.(expenseTransaction, () => setExpenseTransaction(null)) : null}
           {onUpsertSavingsGoal && onDeleteSavingsGoal && onRecordGoalTransaction ? <SavingsGoalsSection modalsOnly
-              openAddGoalTrigger={goalAddTrigger}
+              openAddGoalRequest={goalAddRequest}
               savingsGoals={savingsGoals}
               cashAccounts={cashAccounts}
               currencyCode={currencyCode}
@@ -2101,18 +2293,61 @@ function BudgetScreenInner({
           ? Number(newBillDueDay)
           : null;
         const selectedBillCategoryLabel = BILL_CATEGORIES.find(option => option.value === newBillCategory)?.label;
+        const newBillCopy = editingBill ? null : budgetBillPreset ? BUDGET_BILL_PRESET_COPY[budgetBillPreset]
+          : newBillCategory ? NEW_BILL_COPY[newBillCategory] : null;
+        const editedBillCategory = editingBill && (getHousingBillBudgetSubtype(
+          editingBill, data.recurringBillCategoryLabelByBillId?.[editingBill.id],
+        ) ?? (editingBill.category === 'housing' ? 'Housing'
+          : editingBill.category === 'other_bill' ? resolveRecurringBillBudgetCategory(editingBill, data.recurringBillCategoryLabelByBillId).label
+            : BILL_CATEGORIES.find(option => option.value === editingBill.category)?.label ?? 'Recurring Spending'));
         const suggestedCustomLabels = reusableCustomCategoryLabels
           .filter(label => label.toLocaleLowerCase() !== newBillCustomCategory.trim().toLocaleLowerCase())
           .slice(0, 6);
+        const resultIsWarning = endBillResult?.tone === 'warning';
+        const endBillResultContent = endBillResult && (
+          <View style={{ alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 4 }}>
+            <View style={{
+              width: 48,
+              height: 48,
+              borderRadius: 24,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: resultIsWarning ? 'rgba(240,139,120,0.16)' : palette.tint,
+            }}>
+              <AppIcon name={resultIsWarning ? 'warning' : 'check'} size={24} color={resultIsWarning ? '#F08B78' : palette.brand} />
+            </View>
+            <Text accessibilityRole="header" style={[ui.heading, { fontSize: 18, textAlign: 'center' }]}>{endBillResult.title}</Text>
+            <Text accessibilityLiveRegion="polite" style={[ui.small, { color: palette.muted, textAlign: 'center', paddingHorizontal: 8 }]}>
+              {endBillResult.summary}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Done"
+              onPress={closeEndBillResult}
+              style={{
+                width: '100%',
+                minHeight: 46,
+                borderRadius: 12,
+                backgroundColor: ctaBg,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginTop: 6,
+              }}
+            >
+              <Text style={{ color: ctaFg, fontSize: 15, fontWeight: '700' }}>Done</Text>
+            </Pressable>
+          </View>
+        );
 
         return (
           <>
             <SheetModal
-              visible={showAddBillModal}
-              onClose={closeBillModal}
+              visible={showAddBillModal || endBillResult !== null}
+              onClose={endBillResult ? closeEndBillResult : closeBillModal}
               contentSized
-              closeLabel="Close recurring item editor"
-              footer={(
+              contentKey={endBillResult ? 'result' : 'editor'}
+              closeLabel={endBillResult ? 'Close result' : 'Close recurring item editor'}
+              footer={endBillResult ? undefined : (
                 <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, borderTopWidth: 1, borderTopColor: palette.border, backgroundColor: palette.surface, gap: 8 }}>
                   {!!addBillError ? (
                     <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78', textAlign: 'center' }]}>
@@ -2136,26 +2371,26 @@ function BudgetScreenInner({
                 </View>
               )}
             >
-              <View style={{ gap: 14 }}>
+              {endBillResultContent ?? <View style={{ gap: 14 }}>
                 <SheetFormHeader
                   centered
-                  title={editingBill ? 'Edit recurring spending' : 'Add recurring spending'}
+                  title={editedBillCategory ? `Edit ${editedBillCategory} Budget` : newBillCopy?.title ?? 'Add recurring spending'}
                   subtitle={currencyCode}
                   closeLabel="Close recurring item editor"
                   onClose={closeBillModal}
                 />
 
                 <View style={groupedCardStyle}>
-                  <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
+                  {!isCustomBudget ? <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
                     <FormField
-                      label="Name"
+                      label={newBillCopy?.nameLabel ?? 'Name'}
                       required
-                      accessibilityLabel="Bill name"
-                      placeholder="e.g. Electric bill"
+                      accessibilityLabel={newBillCopy?.nameLabel ?? 'Bill name'}
+                      placeholder={newBillCopy?.nameExample ?? 'e.g. Electric bill'}
                       value={newBillName}
                       onChangeText={setNewBillName}
                     />
-                  </View>
+                  </View> : null}
 
                   <View style={[{ paddingVertical: 10 }, rowBorderStyle]}>
                     <FormField
@@ -2163,7 +2398,7 @@ function BudgetScreenInner({
                       required
                       prefix={currencySymbol}
                       accessibilityLabel="Bill amount"
-                      placeholder="0.00"
+                      placeholder={newBillCopy?.amountExample ?? '0.00'}
                       keyboardType="decimal-pad"
                       value={newBillAmount}
                       onChangeText={t => setNewBillAmount(prev => acceptMoneyEdit(prev, t, currencyCode))}
@@ -2187,7 +2422,18 @@ function BudgetScreenInner({
 
                   {onSaveIrregularBillSchedules ? (
                     <View style={[{ paddingVertical: 10, gap: 8 }, rowBorderStyle]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>Frequency</Text>
+                      <View style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[ui.text, { color: palette.muted }]}>Frequency</Text>
+                          {!showBillFrequencyOptions ? <Text style={ui.small}>{formatBillFrequencyLabel(billFrequency)}</Text> : null}
+                        </View>
+                        <Switch
+                          accessibilityLabel="Show frequency options"
+                          value={showBillFrequencyOptions}
+                          onValueChange={setShowBillFrequencyOptions}
+                          trackColor={{ false: palette.border, true: ctaBg }}
+                        />
+                      </View>
                       {!isSupportedBillFrequency(billFrequency) ? (
                         <View style={[ui.row, { gap: 6, flexWrap: 'wrap', alignItems: 'center' }]}>
                           <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, backgroundColor: palette.brand }}>
@@ -2198,7 +2444,7 @@ function BudgetScreenInner({
                           <Text style={ui.small}>Preserved until changed</Text>
                         </View>
                       ) : null}
-                      <View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>
+                      {showBillFrequencyOptions ? <View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>
                         {SUPPORTED_BILL_FREQUENCIES.map(({ value, label }) => {
                           const selected = billFrequency === value;
                           return (
@@ -2213,7 +2459,7 @@ function BudgetScreenInner({
                             </Pressable>
                           );
                         })}
-                      </View>
+                      </View> : null}
                       {billFrequency !== 'monthly' ? (() => {
                         const parsedBillAmt = parseMoneyInput(newBillAmount.trim(), currencyCode);
                         const reservePreview = parsedBillAmt !== null && parsedBillAmt > 0 && isSupportedBillFrequency(billFrequency)
@@ -2222,7 +2468,9 @@ function BudgetScreenInner({
                         return (
                           <View style={{ gap: 6, paddingTop: 4 }}>
                             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
-                              <Text style={[ui.small, { color: palette.muted }]}>Next due date (Optional)</Text>
+                              <Text style={[ui.small, { color: palette.muted }]}>
+                                {registrationDateRequired ? 'Registration due date *' : 'Next due date (Optional)'}
+                              </Text>
                               <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
                                 <Pressable
                                   accessibilityRole="button"
@@ -2240,7 +2488,7 @@ function BudgetScreenInner({
                                   </Text>
                                   <AppIcon name="calendar" size={15} color={palette.brand} />
                                 </Pressable>
-                                {billNextDueDate ? (
+                                {billNextDueDate && !registrationDateRequired ? (
                                   <Pressable accessibilityRole="button" accessibilityLabel="Clear next due date" onPress={() => setBillNextDueDate('')} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
                                     <Text style={[ui.small, { color: palette.muted, fontWeight: '700' }]}>Clear</Text>
                                   </Pressable>
@@ -2257,7 +2505,7 @@ function BudgetScreenInner({
                       })() : null}
                     </View>
                   ) : null}
-                  <Pressable
+                  {!isCustomBudget && budgetBillPreset !== 'registration' ? <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={selectedBillCategoryLabel ? `Category: ${selectedBillCategoryLabel}` : 'Category: Choose category'}
                     onPress={() => {
@@ -2273,7 +2521,7 @@ function BudgetScreenInner({
                       </Text>
                       <AppIcon name="chevronDown" size={16} color={palette.brand} />
                     </View>
-                  </Pressable>
+                  </Pressable> : null}
 
                   {newBillCategory === 'other_bill' ? (
                     <View style={[{ paddingVertical: 10, gap: 8 }, rowBorderStyle]}>
@@ -2281,7 +2529,7 @@ function BudgetScreenInner({
                         label="Custom category"
                         required
                         accessibilityLabel="Custom recurring spending category"
-                        placeholder="e.g. Auto"
+                        placeholder={isCustomBudget ? 'e.g. Childcare' : 'e.g. Auto'}
                         maxLength={40}
                         value={newBillCustomCategory}
                         onChangeText={setNewBillCustomCategory}
@@ -2304,7 +2552,7 @@ function BudgetScreenInner({
                     </View>
                   ) : null}
 
-                  <View style={rowBorderStyle}>
+                  {!registrationDateRequired ? <View style={rowBorderStyle}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={parsedBillDueDay ? `Due date: ${formatDayOrdinal(parsedBillDueDay)}` : 'Due date: Choose date'}
@@ -2327,7 +2575,7 @@ function BudgetScreenInner({
                         {`First due date: ${formatShortDate(obligationFirstDueDate(parsedBillDueDay, currentHouseholdDate(effectiveTimeZone), currencyCode))}`}
                       </Text>
                     ) : null}
-                  </View>
+                  </View> : null}
 
                   <View style={[rowStyle, newBillPaymentMethod === 'credit' ? rowBorderStyle : undefined]}>
                     <Text style={[ui.text, { color: palette.muted }]}>Paid with *</Text>
@@ -2485,12 +2733,12 @@ function BudgetScreenInner({
                   value={billNextDueDate}
                   defaultDate={todayStr}
                   timeZone={effectiveTimeZone}
-                  title="Next due date"
-                  allowClear
+                  title={registrationDateRequired ? 'Registration due date' : 'Next due date'}
+                  allowClear={!registrationDateRequired}
                   onSelect={setBillNextDueDate}
                   onClose={() => setShowBillNextDuePicker(false)}
                 />
-              </View>
+              </View>}
             </SheetModal>
 
             <SheetModal
@@ -2546,7 +2794,7 @@ function BudgetScreenInner({
                   <View style={{ gap: 14 }}>
                     <SheetFormHeader
                       centered
-                      title={isHomeLoan ? 'Edit Home Budget' : 'Edit Auto Budget'}
+                      title={isHomeLoan ? 'Edit Mortgage Loan Budget' : 'Edit Auto Loan Budget'}
                       closeLabel="Close loan budget details"
                       onClose={() => setBudgetLoanSheet(null)}
                     />
@@ -2570,84 +2818,44 @@ function BudgetScreenInner({
             </SheetModal>
 
             <SheetModal
-              visible={showBudgetAddSheet}
-              onClose={() => setShowBudgetAddSheet(false)}
+              visible={budgetAddPage !== null && !showAddBillModal && !endBillResult && !newAccountType && !capKey && !showIncomeModal}
+              onClose={closeBudgetAddPage}
               contentSized
-              closeLabel="Close add to budget"
+              contentKey={budgetAddPage ?? undefined}
+              closeLabel={budgetAddPage === 'categories' ? 'Close Add Budget' : 'Back to Add Budget'}
             >
               <View style={{ gap: 12 }}>
-                <SheetFormHeader
-                  centered
-                  title="Add to Budget"
-                  closeLabel="Close add to budget"
-                  onClose={() => setShowBudgetAddSheet(false)}
-                />
+                {budgetAddPage === 'housing' || budgetAddPage === 'transportation' ? (
+                  <View style={[ui.row, { gap: 8 }]}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Back to Add Budget"
+                      onPress={closeBudgetAddPage}
+                      style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                    >
+                      <AppIcon name="chevronLeft" size={20} color={palette.text} />
+                    </Pressable>
+                    <Text accessibilityRole="header" style={ui.heading}>{budgetAddPage === 'housing' ? 'Housing' : 'Transportation'}</Text>
+                  </View>
+                ) : (
+                  <SheetFormHeader centered title="Add Budget" closeLabel="Close Add Budget" onClose={closeBudgetAddPage} />
+                )}
                 <View style={groupedCardStyle}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Add recurring bill"
-                    onPress={() => {
-                      setShowBudgetAddSheet(false);
-                      openNewBillModal();
-                    }}
-                    style={[rowStyle, rowBorderStyle]}
-                  >
-                    <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                      <AppIcon name="calendar" size={18} color={palette.brand} />
-                      <Text style={[ui.text, { fontWeight: '600' }]}>Add recurring bill</Text>
-                    </View>
-                    <AppIcon name="chevronRight" size={16} color={palette.muted} />
-                  </Pressable>
-                  {onSaveNewDebt ? (
+                  {budgetAddRows.map(({ label, icon, action }, index) => (
                     <Pressable
+                      key={label}
                       accessibilityRole="button"
-                      accessibilityLabel="Add Account"
-                      onPress={() => {
-                        if (onStartNewAccount?.() === false) return;
-                        setShowBudgetAddSheet(false);
-                        setShowNewAccount(true);
-                      }}
-                      style={[rowStyle, rowBorderStyle]}
+                      accessibilityLabel={label}
+                      onPress={() => handleBudgetAddAction(action)}
+                      style={[rowStyle, index < budgetAddRows.length - 1 ? rowBorderStyle : undefined]}
                     >
                       <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                        <AppIcon name="plus" size={18} color={palette.brand} />
-                        <Text style={[ui.text, { fontWeight: '600' }]}>Add Account</Text>
+                        <AppIcon name={icon} size={18} color={palette.brand} />
+                        <Text style={[ui.text, { flex: 1, fontWeight: '600' }]}>{label}</Text>
                       </View>
                       <AppIcon name="chevronRight" size={16} color={palette.muted} />
                     </Pressable>
-                  ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Add income source"
-                    onPress={() => {
-                      setShowBudgetAddSheet(false);
-                      openIncomeEditor();
-                    }}
-                    style={[rowStyle, showBudgetGoals && Boolean(onUpsertSavingsGoal) ? rowBorderStyle : undefined]}
-                  >
-                    <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                      <AppIcon name="budget" size={18} color={palette.brand} />
-                      <Text style={[ui.text, { fontWeight: '600' }]}>Add income source</Text>
-                    </View>
-                    <AppIcon name="chevronRight" size={16} color={palette.muted} />
-                  </Pressable>
-                  {showBudgetGoals && Boolean(onUpsertSavingsGoal) ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Add savings goal"
-                      onPress={() => {
-                        setShowBudgetAddSheet(false);
-                        setGoalAddTrigger(value => value + 1);
-                      }}
-                      style={rowStyle}
-                    >
-                      <View style={[ui.row, { gap: 10, flex: 1 }]}>
-                        <AppIcon name="plus" size={18} color={palette.brand} />
-                        <Text style={[ui.text, { fontWeight: '600' }]}>Add savings goal</Text>
-                      </View>
-                      <AppIcon name="chevronRight" size={16} color={palette.muted} />
-                    </Pressable>
-                  ) : null}
+                  ))}
                 </View>
               </View>
             </SheetModal>
@@ -2655,10 +2863,12 @@ function BudgetScreenInner({
         );
       })()}
 
-      {showNewAccount ? (
+      {newAccountType ? (
         <UnifiedAccountEditorModal
           visible
           initialFilter="All"
+          initialAccountType={newAccountType}
+          lockAccountType
           activeDebtCount={data.debts.length}
           trackingMode={trackingMode}
           currencyCode={currencyCode}
@@ -2666,15 +2876,19 @@ function BudgetScreenInner({
           householdTimeZone={householdTimeZone}
           canEdit={canEdit}
           externalError={saveError}
-          onClose={() => setShowNewAccount(false)}
-          onSaveNewDebt={onSaveNewDebt}
+          onClose={() => setNewAccountType(null)}
+          onSaveNewDebt={saveBudgetAccount}
           onUpsertCashAccount={onUpsertCashAccount}
         />
       ) : null}
 
-      <SheetModal visible={capKey !== null} onClose={() => setCapKey(null)} contentSized>
+      <SheetModal visible={capKey !== null} onClose={closeSpendingLimit} contentSized>
         <View style={{ gap: 12 }}>
-          <SheetFormHeader title="Monthly spending limit" closeLabel="Close spending limit" onClose={() => setCapKey(null)} />
+          <SheetFormHeader
+            title={selectedLimitCategory?.title ?? (selectedLimitCategory?.amountExample ? `${selectedLimitCategory.label} monthly limit` : 'Monthly spending limit')}
+            closeLabel="Close spending limit"
+            onClose={closeSpendingLimit}
+          />
           <View style={[ui.row, { gap: 6, flexWrap: 'wrap' }]}>
             {SPENDING_LIMIT_CATEGORIES.map(option => {
               const selected = capKey === option.key;
@@ -2683,13 +2897,7 @@ function BudgetScreenInner({
                   key={option.key}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  onPress={() => {
-                    const existing = data.variableCategoryCaps?.[option.key] ?? 0;
-                    setCapKey(option.key);
-                    setCapAmount(existing > 0 ? String(existing) : '');
-                    setCapRollover(resolveCategoryRolloverSetting(data.variableCategoryRollovers?.[option.key]).enabled);
-                    setCapError('');
-                  }}
+                  onPress={() => openLimitEditor(option.key)}
                   style={{
                     paddingHorizontal: 10,
                     paddingVertical: 7,
@@ -2711,7 +2919,7 @@ function BudgetScreenInner({
             keyboardType="decimal-pad"
             value={capAmount}
             onChangeText={value => setCapAmount(previous => acceptMoneyEdit(previous, value, currencyCode))}
-            placeholder="0.00"
+            placeholder={selectedLimitCategory?.amountExample ?? '0.00'}
             error={capError || null}
           />
           {(onSaveVariableCategoryRollovers || onSaveVariableCategoryCapSettings) ? (
@@ -2729,14 +2937,14 @@ function BudgetScreenInner({
               />
             </View>
           ) : null}
-          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => { void (async () => { if (!capKey || (!onSaveVariableCategoryCaps && !onSaveVariableCategoryCapSettings)) return; const amount = capAmount.trim() ? parseMoneyInput(capAmount, currencyCode) : 0; if (amount == null || !Number.isFinite(amount) || amount < 0) { setCapError('Enter a valid amount.'); return; } setCapBusy(true); try { const caps = { ...(data.variableCategoryCaps ?? {}) }; if (amount === 0) delete caps[capKey]; else caps[capKey] = amount; const rollovers = { ...(data.variableCategoryRollovers ?? {}) }; if (amount === 0 || !capRollover) { delete rollovers[capKey]; } else { rollovers[capKey] = { enabled: true, startMonth: resolveCategoryRolloverSetting(rollovers[capKey]).startMonth ?? spendingMonth }; } if (onSaveVariableCategoryCapSettings) { await onSaveVariableCategoryCapSettings({ variableCategoryCaps: caps, variableCategoryRollovers: rollovers }); } else { if (onSaveVariableCategoryCaps) await onSaveVariableCategoryCaps(caps); if (onSaveVariableCategoryRollovers) await onSaveVariableCategoryRollovers(rollovers); } setCapKey(null); } catch (error) { setCapError(error instanceof Error ? error.message : 'Unable to save spending limit.'); } finally { setCapBusy(false); } })(); }} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: capBusy ? 0.45 : 1 }]}>
+          <Pressable accessibilityRole="button" disabled={capBusy} onPress={() => void saveSpendingLimit()} style={[ui.button, { backgroundColor: ctaBg, borderColor: ctaBg, alignItems: 'center', opacity: capBusy ? 0.45 : 1 }]}>
             <Text style={[ui.buttonText, { color: ctaFg }]}>{capBusy ? 'Saving…' : 'Save'}</Text>
           </Pressable>
         </View>
       </SheetModal>
       <SheetModal
         visible={showIncomeModal}
-        onClose={() => setShowIncomeModal(false)}
+        onClose={closeIncomeEditor}
         contentSized
         footer={(() => {
           const parsedAmount = parseMoneyInput(incomeAmount, currencyCode);
@@ -2757,7 +2965,7 @@ function BudgetScreenInner({
         })()}
       >
         <View style={{ gap: 12 }}>
-          <SheetFormHeader title={incomeEditorId === 'new' ? 'Add income' : 'Edit income'} closeLabel="Close income editor" onClose={() => setShowIncomeModal(false)} />
+          <SheetFormHeader title={incomeEditorId === 'new' ? 'Add income' : 'Edit Income Budget'} closeLabel="Close income editor" onClose={closeIncomeEditor} />
 
           <View style={{ padding: 14, gap: 12, borderRadius: 18, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
             <Text style={[ui.heading, { fontSize: 15 }]}>Source & Schedule</Text>
@@ -2899,9 +3107,25 @@ function BudgetScreenInner({
           setAddBillError('');
           void onDeleteRecurringBill(target.bill.id, target.snapshotToken).then(outcome => {
             setConfirmEndBill(null);
-            if (outcome.status === 'pending') Alert.alert('Removal pending confirmation', outcome.message ?? 'Server confirmation is still pending.');
-            else if (outcome.status === 'partial') Alert.alert('Removal incomplete', outcome.message ?? `${outcome.deletedTransactions} of ${outcome.totalTransactions} future ledger items were confirmed deleted. Some work remains.`);
-            else Alert.alert('Recurring item ended', outcome.message ?? `${outcome.deletedTransactions} future-cycle transaction(s) were confirmed deleted. Recorded prepayments and their balance effects were preserved.`);
+            if (outcome.status === 'pending') {
+              setEndBillResult({
+                title: 'Removal pending confirmation',
+                summary: outcome.message ?? 'Server confirmation is still pending.',
+                tone: 'warning',
+              });
+            } else if (outcome.status === 'partial') {
+              setEndBillResult({
+                title: 'Removal incomplete',
+                summary: outcome.message ?? `${outcome.deletedTransactions} of ${outcome.totalTransactions} future ledger items were confirmed deleted. Some work remains.`,
+                tone: 'warning',
+              });
+            } else if (outcome.status === 'confirmed') {
+              setEndBillResult({
+                title: 'Recurring item ended',
+                summary: outcome.message ?? `${outcome.deletedTransactions} future-cycle transaction(s) were confirmed deleted. Recorded prepayments and their balance effects were preserved.`,
+                tone: 'success',
+              });
+            }
             if (shouldDismissRecurringBillEditor(outcome)) {
               setShowAddBillModal(false);
               setEditingBill(null);

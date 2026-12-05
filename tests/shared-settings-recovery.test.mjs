@@ -4,7 +4,10 @@ import { registerHooks, createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDefaultOnboardingData } from '../src/onboarding-domain.ts';
+import { updateMonthlySpendingLimit } from '../src/finance/budget.ts';
 import { settingsFailureSnapshot } from '../src/settings-contract.ts';
+import { initializeObligationSchedule, obligationScheduleKey } from '../src/finance/obligation-schedule.ts';
+import { makeMoney } from '../src/finance/money.ts';
 
 // Exercise the real persistence implementation with only native/network adapters
 // replaced. No Supabase connection or device storage is used.
@@ -20,6 +23,9 @@ const nativeMocks = new Map([
 ]);
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.endsWith('/src/finance/obligation-editor.ts') && specifier === 'react-native') {
+      return { url: `data:text/javascript,${encodeURIComponent('export const Alert = {};')}`, shortCircuit: true };
+    }
     if (context.parentURL?.endsWith('/src/onboarding-storage.ts') && nativeMocks.has(specifier)) {
       return { url: `data:text/javascript,${encodeURIComponent(nativeMocks.get(specifier))}`, shortCircuit: true };
     }
@@ -32,6 +38,7 @@ registerHooks({
 });
 const require = createRequire(import.meta.url);
 const { loadUserOnboardingData, saveUserOnboardingData, saveUserOnboardingSettingsPatch, FinancialSettingsConflictError, FinancialSettingsUncertainError, HouseholdDataUnavailableError } = require('../src/onboarding-storage.ts');
+const { saveObligationEditorSchedule } = require('../src/finance/obligation-editor.ts');
 
 const session = { user: { id: 'alice' }, access_token: 'fixture' };
 function baseData() {
@@ -61,7 +68,7 @@ beforeEach(() => {
       if (name === 'debtfree_save_household_settings') {
         assert.equal(args.p_expected_revision, fixture.revision);
         fixture.revision++;
-        fixture.settings = structuredClone(args.p_settings);
+        fixture.settings = { ...structuredClone(args.p_settings), householdId: args.p_household_id };
         if (fixture.loseSharedResponse) return { data: null, error: { message: 'response lost' } };
         return { data: { status: 'saved', householdId: 'shared', membershipVersion: fixture.context.membershipVersion, revision: fixture.revision, settings: fixture.settings }, error: null };
       }
@@ -83,6 +90,60 @@ test('member strategy patch writes shared settings only and never touches the pe
   assert.equal(saved.settingsRevision, 4);
   assert.deepEqual(fixture.writes.map(write => write.name), ['debtfree_save_household_settings']);
   assert.equal(fixture.profile.householdId, 'personal-original');
+});
+
+test('obligation schedule save followed immediately by an irregular settings patch preserves both writes', async () => {
+  const key = obligationScheduleKey('bill', 'hoa');
+  const original = baseData();
+  original.obligationSchedules = { [key]: initializeObligationSchedule({ today: '2026-12-04', dueDay: 15, amount: makeMoney('USD', 18500) }) };
+  original.variableCategoryCaps = { groceries: 500 };
+  original.recurringBillCategoryLabelByBillId = { other: 'Electricity' };
+  original.irregularBillScheduleByBillId = { other: { frequency: 'annual', nextDueDate: '2027-03-01' } };
+  let latestOnboardingRef = { current: original };
+
+  latestOnboardingRef.current = await saveObligationEditorSchedule({
+    current: latestOnboardingRef.current, key,
+    schedule: initializeObligationSchedule({ today: '2026-12-04', dueDay: 15, amount: makeMoney('USD', 19100) }),
+    session,
+  });
+  latestOnboardingRef.current = await saveUserOnboardingSettingsPatch(latestOnboardingRef.current, {
+    irregularBillScheduleByBillId: { ...latestOnboardingRef.current.irregularBillScheduleByBillId, hoa: { frequency: 'quarterly', nextDueDate: '2026-12-15' } },
+  }, session);
+
+  assert.equal(latestOnboardingRef.current.obligationSchedules[key].terms[0].amount.minorUnits, 19100);
+  assert.deepEqual(latestOnboardingRef.current.obligationSchedules[key].terms[0].effectiveMonth, '2026-12');
+  assert.deepEqual(latestOnboardingRef.current.irregularBillScheduleByBillId.hoa, { frequency: 'quarterly', nextDueDate: '2026-12-15' });
+  assert.deepEqual(latestOnboardingRef.current.variableCategoryCaps, { groceries: 500 });
+  assert.deepEqual(latestOnboardingRef.current.recurringBillCategoryLabelByBillId, { other: 'Electricity' });
+  assert.deepEqual(latestOnboardingRef.current.irregularBillScheduleByBillId.other, { frequency: 'annual', nextDueDate: '2027-03-01' });
+  assert.equal(fixture.writes.filter(write => write.name === 'debtfree_save_household_settings').length, 2);
+});
+
+test('Groceries and Shopping save and reload independently alongside an existing Everyday spending limit', async () => {
+  fixture.settings.variableCategoryCaps = { purchases: 350 };
+  fixture.settings.variableCategoryRollovers = { purchases: true };
+  const reload = () => loadUserOnboardingData(session, { householdId: 'shared' });
+  const saveLimit = (current, categoryKey, amount, rolloverEnabled = false) => saveUserOnboardingSettingsPatch(
+    current,
+    updateMonthlySpendingLimit({ ...current, categoryKey, amount, rolloverEnabled, month: '2026-12' }),
+    session,
+  );
+
+  const groceries = await saveLimit(await reload(), 'custom:groceries', 500, true);
+  await saveLimit(groceries, 'custom:shopping', 200);
+  const reopened = await reload();
+  assert.deepEqual(reopened.variableCategoryCaps, { purchases: 350, 'custom:groceries': 500, 'custom:shopping': 200 });
+  assert.deepEqual(reopened.variableCategoryRollovers, { purchases: true, 'custom:groceries': { enabled: true, startMonth: '2026-12' } });
+
+  await saveLimit(reopened, 'custom:shopping', 275);
+  const edited = await reload();
+  assert.deepEqual(edited.variableCategoryCaps, { purchases: 350, 'custom:groceries': 500, 'custom:shopping': 275 });
+  await saveLimit(edited, 'custom:groceries', 0);
+  const removed = await reload();
+  assert.deepEqual(removed.variableCategoryCaps, { purchases: 350, 'custom:shopping': 275 });
+  assert.deepEqual(removed.variableCategoryRollovers, { purchases: true });
+  assert.equal(fixture.writes.length, 4);
+  assert.ok(fixture.writes.every(write => write.name === 'debtfree_save_household_settings'));
 });
 
 test('lost shared response is reconciled without duplicate writes', async () => {
