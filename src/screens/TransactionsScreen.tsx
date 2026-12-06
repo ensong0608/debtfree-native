@@ -2606,6 +2606,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 
 const AddTransactionModal = memo(function AddTransactionModal({
   debts,
+  initialAccountId,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
   recurringBills = [],
   transactions,
@@ -2628,6 +2629,7 @@ const AddTransactionModal = memo(function AddTransactionModal({
   onClose,
 }: {
   debts: DebtItem[];
+  initialAccountId?: string;
   cashAccounts?: CashAccount[];
   recurringBills?: readonly RecurringBill[];
   transactions: readonly LedgerTransaction[];
@@ -2663,7 +2665,7 @@ const AddTransactionModal = memo(function AddTransactionModal({
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { setNewCategoryIdx(defaultCategoryIdx); }, [defaultCategoryIdx]);
   const [rememberedMatchLabel, setRememberedMatchLabel] = useState('');
-  const [newAccountId, setNewAccountId] = useState(debts[0]?.id ?? '');
+  const [newAccountId, setNewAccountId] = useState(initialAccountId ?? debts[0]?.id ?? '');
   const [newCashAccountId, setNewCashAccountId] = useState('');
   const [newToCashAccountId, setNewToCashAccountId] = useState('');
   const [newSpendAccount, setNewSpendAccount] = useState('');
@@ -3492,6 +3494,42 @@ function useTransactionEditorOptions(
   ], [includeCreditCards, debts, cashAccounts, currencySymbol]);
   return { categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions };
 }
+
+export const AccountAddTransactionSheet = memo(function AccountAddTransactionSheet({
+  initialAccountId, onAddTransaction, onClose, ...props
+}: Omit<React.ComponentProps<typeof AddTransactionModal>, 'categoryDropdownOptions' | 'debtAccountDropdownOptions' | 'spendAccountDropdownOptions' | 'payeeMemory' | 'todayStr' | 'currentMonthStr' | 'onSave' | 'onSaveBatch' | 'onClose'> & {
+  initialAccountId: string;
+  onAddTransaction: (tx: LedgerTransaction) => unknown;
+  onClose: () => void;
+}) {
+  const { trackingMode } = useNativeAppearance();
+  const cashAccounts = props.cashAccounts ?? EMPTY_CASH_ACCOUNTS;
+  const options = useTransactionEditorOptions(props.debts, cashAccounts, cashAccounts.length, props.currencySymbol, trackingMode !== 'assets');
+  const onSave = async (tx: LedgerTransaction) => {
+    const taggedTx = autoTagTransactionForBills(tx, props.recurringBills ?? [], props.obligationSchedules);
+    const result = await onAddTransaction(taggedTx);
+    if (result && (result as { outcome?: string }).outcome === 'pending') {
+      Alert.alert('Saved Locally (Pending Confirmation)', 'Transaction recorded locally. Confirmation will be verified upon connecting to the server.');
+    }
+    onClose();
+  };
+  const onSaveBatch = async (rows: LedgerTransaction[], update: (remaining: LedgerTransaction[]) => void) => {
+    let pendingCount = 0;
+    try {
+      for (let index = 0; index < rows.length; index++) {
+        const result = await onAddTransaction(rows[index]);
+        if (result && (result as { outcome?: string }).outcome === 'pending') pendingCount++;
+        update(rows.slice(index + 1));
+      }
+      onClose();
+    } finally {
+      if (pendingCount) Alert.alert('Saved locally', `${pendingCount} transaction(s) pending confirmation.`);
+    }
+  };
+  return <AddTransactionModal {...props} {...options} initialAccountId={initialAccountId}
+    payeeMemory={{}} todayStr={currentHouseholdDate(props.householdTimeZone)}
+    currentMonthStr={currentHouseholdMonth(props.householdTimeZone)} onSave={onSave} onSaveBatch={onSaveBatch} onClose={onClose} />;
+});
 
 export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
   cashAccounts = EMPTY_CASH_ACCOUNTS, cashAccountCount, recurringBills, obligationSchedules, onUpdateTransaction, onDeleteTransaction, ...editor

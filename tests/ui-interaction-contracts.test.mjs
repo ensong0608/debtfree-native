@@ -124,7 +124,6 @@ test('T-301: Sub-tabs persist across bottom-tab switches and Phase 3 clarity fea
   assert.match(debt, />Payoff order</);
   assert.doesNotMatch(debt, /Scenario payoff order/);
   assert.match(debt, /Payoff timeline/);
-  assert.match(debt, /Suggest P\/I split/);
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /uiPreferences\.transactionsSection/);
@@ -238,16 +237,21 @@ test('T-329B: Pull-to-refresh settles cleanly with bounded timeouts, search sync
 
   const debt = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
   assert.match(debt, /export const DebtScreen = memo\(/);
-  assert.match(debt, /const AccountQuickTransactionModal = memo\(/);
+  assert.doesNotMatch(debt, /AccountQuickTransactionModal|More details/);
+  assert.match(debt, /renderAccountAddTransaction\?\.\(selected, closeAccountTxModal\)/);
+  assert.match(debt, /bottom=\{bottomInsetPadding\(Math\.max\(insets\.bottom, 24\), 32\)\}\s+right=\{16\}/);
+  assert.match(debt, /Math\.max\(insets\.bottom, 24\) \+ \(section === 'Transactions' && canEdit && onAddTransaction \? 120 : 16\)/);
   assert.match(debt, /searchDirty/);
   assert.match(debt, /clearSearch/);
-  assert.match(debt, /savingAccountTxRef/);
+
   assert.match(debt, /onSelectTransaction=\{renderTransactionDetails \? setDetailTransaction : undefined\}/);
   assert.match(debt, /renderTransactionDetails\?\.\(detailTransaction, \(\) => setDetailTransaction\(null\)\)/);
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /export const TransactionsScreen = memo\(/);
   assert.match(tx, /const AddTransactionModal = memo\(/);
+  assert.doesNotMatch(tx, /More details/);
+  assert.match(tx, /useState\(initialAccountId \?\? debts\[0\]\?\.id/);
   assert.match(tx, /const EditTransactionModal = memo\(/);
   assert.match(tx, /searchDirty/);
   assert.match(tx, /clearSearch/);
@@ -334,7 +338,9 @@ test('T-347: Auto loans use Actual/365 daily simple interest split with Daily/Mo
   const debt = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
   assert.match(debt, /resolveAutoLoanSplitSuggestion/);
   assert.match(debt, /dailyInterestCost/);
-  assert.match(debt, /<AccountQuickTransactionModal[\s\S]*transactions=\{transactions\}[\s\S]*linkedBillIds=\{selectedLinkedBillIds\}/);
+  assert.match(debt, /renderAccountAddTransaction\?\.\(selected, closeAccountTxModal\)/);
+  const accountHome = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+  assert.match(accountHome, /<AccountAddTransactionSheet[\s\S]*initialAccountId=\{account\.id\}[\s\S]*transactions=\{transactions\}/);
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /<AddTransactionModal[\s\S]*transactions=\{transactions\}[\s\S]*loanBillPairs=\{loanBillPairs\}/);

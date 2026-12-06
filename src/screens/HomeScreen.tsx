@@ -32,7 +32,7 @@ import {
 import { FiveTabShell, HomePaneVisibilityContext } from '../FiveTabShell';
 import { useTabScrollReset } from '../components/TabShellContext';
 import { DebtScreen } from './DebtScreen';
-import { TransactionDetailsSheet, TransactionsScreen } from './TransactionsScreen';
+import { AccountAddTransactionSheet, TransactionDetailsSheet, TransactionsScreen } from './TransactionsScreen';
 import { formatDayOrdinal } from '../finance/ordinals';
 import { BudgetScreen } from './BudgetScreen';
 import { ProgressScreen } from './ProgressScreen';
@@ -1808,6 +1808,16 @@ export function HomeScreen({
     />
   ), [onboardingData.debts, cashAccounts, transactions, recurringBills, onboardingData.obligationSchedules, loanBillPairs, historicalLoanBillIds, onboardingData.mortgageEscrowByDebtId, currencyCode, currencySymbol, householdTimeZone, canEdit, onUpdateTransaction, onDeleteTransaction]);
 
+  const renderAccountAddTransaction = useCallback((account: DebtItem, close: () => void) => (
+    <AccountAddTransactionSheet key={account.id} initialAccountId={account.id}
+      debts={onboardingData.debts} cashAccounts={cashAccounts} recurringBills={recurringBills}
+      transactions={transactions} loanBillPairs={loanBillPairs}
+      mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId ?? {}}
+      obligationSchedules={onboardingData.obligationSchedules} historicalBillIdsByDebtId={historicalLoanBillIds}
+      currencyCode={currencyCode} currencySymbol={currencySymbol} householdTimeZone={householdTimeZone}
+      onAddTransaction={onAddTransaction} onClose={close} />
+  ), [onboardingData.debts, onboardingData.mortgageEscrowByDebtId, onboardingData.obligationSchedules, cashAccounts, recurringBills, transactions, loanBillPairs, historicalLoanBillIds, currencyCode, currencySymbol, householdTimeZone, onAddTransaction]);
+
   const renderDebt = useCallback((
     targetDebtId: string | null,
     clearTarget: () => void,
@@ -1859,6 +1869,7 @@ export function HomeScreen({
       onAddTransaction={onAddTransaction}
       onRecordBillPayment={onRecordBillPayment}
       renderTransactionDetails={renderTransactionDetails}
+      renderAccountAddTransaction={renderAccountAddTransaction}
       cashAccounts={cashAccounts}
       savingsGoals={savingsGoals}
       irregularBillScheduleByBillId={onboardingData.irregularBillScheduleByBillId}
@@ -1926,6 +1937,7 @@ export function HomeScreen({
     startNewAccountDraft,
     handleSaveNewDebt,
     renderTransactionDetails,
+    renderAccountAddTransaction,
     cardLayoutOwnerKey,
     hapticsEnabled,
   ]);
