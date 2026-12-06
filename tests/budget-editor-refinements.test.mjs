@@ -68,7 +68,7 @@ test('Budget + opens budget categories with Housing and Transportation submenus'
   assert.deepEqual(labels(housing), ['Mortgage Loan', 'HOA', 'Rent']);
   assert.deepEqual(labels(transportation), ['Auto Loan', 'Gas / EV charging', 'Maintenance & repairs', 'Registration']);
   assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'[^\n]+setBudgetAddPage\('categories'\)/);
-  assert.match(budget, /visible=\{budgetAddPage !== null && !showAddBillModal[^\n]*\}\s*onClose=\{closeBudgetAddPage\}/);
+  assert.match(budget, /visible=\{budgetAddPage !== null && !showAddBillModal[^\n]*\}\s*onClose=\{dismissBudgetAddFlow\}/);
   assert.match(budget, /title="Add Budget"/);
   assert.match(budget, /accessibilityLabel="Back to Add Budget"\s*onPress=\{closeBudgetAddPage\}/);
   assert.match(categories, /label: 'Other'[^\n]+kind: 'bill', category: 'other_bill', preset: 'custom'/);
@@ -100,7 +100,7 @@ test('recurring bill cadence is guarded and spending, savings, and loans have no
   assert.match(bill, /accessibilityLabel="Show frequency options"\s*value=\{showBillFrequencyOptions\}\s*onValueChange=\{setShowBillFrequencyOptions\}/);
   assert.match(bill, /\{showBillFrequencyOptions \? <View[^]*?SUPPORTED_BILL_FREQUENCIES\.map/);
   assert.match(budget, /setShowBillFrequencyOptions\(false\);\s*setBillFrequency\(preset === 'registration' \? 'annual' : 'monthly'\)/);
-  assert.match(budget, /setShowBillFrequencyOptions\(true\);\s*setBillFrequency\(savedSchedule\?\.frequency \?\? 'monthly'\)/);
+  assert.match(budget, /const savedFrequency = savedSchedule\?\.frequency \?\? 'monthly';\s*setBudgetBillPreset\(undefined\);\s*setShowBillFrequencyOptions\(savedFrequency !== 'monthly'\);\s*setBillFrequency\(savedFrequency\)/);
   assert.match(bill, /Registration due date \*/);
   assert.match(bill, /!isSupportedBillFrequency\(billFrequency\)/);
   for (const editor of [cap, readSrc('src/components/SavingsGoalsSection.tsx'), readSrc('src/components/UnifiedAccountEditorModal.tsx')]) {
@@ -121,7 +121,13 @@ test('Budget + closes parent sheets only on successful saves and opens the saved
   const account = readSrc('src/components/UnifiedAccountEditorModal.tsx');
   assert.match(budget, /const completeBudgetAdd = \(categoryKey\?: string\) => \{\s*if \(budgetAddPage === null\) return;\s*setBudgetAddPage\(null\);\s*setBudgetSection\('Budget'\);\s*if \(categoryKey\) \{\s*setSpendingMonth\(null\);\s*setExpandedCategory\(categoryKey\);/);
   assert.match(budget, /const saved = await onSaveNewDebt\(draft\);\s*if \(!saved\) return false;\s*completeBudgetAdd\(unifiedLoanBudgetCategory\(draft.category\) \?\? undefined\);/);
-  assert.match(budget, /onClose=\{\(\) => setNewAccountType\(null\)\}\s*onSaveNewDebt=\{saveBudgetAccount\}/);
+  assert.match(budget, /const dismissBudgetAddFlow = \(\) => \{\s*setNewAccountType\(null\);\s*setBudgetAddPage\(null\);\s*\};/);
+  assert.match(budget, /onClose=\{dismissBudgetAddFlow\}\s*onSaveNewDebt=\{saveBudgetAccount\}/);
+  assert.match(budget, /visible=\{budgetAddPage !== null[^\n]+\}\s*onClose=\{dismissBudgetAddFlow\}[\s\S]*?closeLabel="Close Add Budget"/);
+  assert.match(budget, /accessibilityLabel="Close Add Budget"\s*onPress=\{dismissBudgetAddFlow\}/);
+  assert.match(budget, /const closeBillModal = \(\) => \{\s*if \(billSaveBusyRef\.current\) return;\s*if \(budgetAddPage !== null\) setBudgetAddPage\(null\);/);
+  assert.match(budget, /const closeIncomeEditor = \(\) => \{[\s\S]*?if \(budgetAddPage !== null\) setBudgetAddPage\(null\);/);
+  assert.match(budget, /const closeSpendingLimit = \(\) => \{[\s\S]*?if \(budgetAddPage !== null\) setBudgetAddPage\(null\);/);
   assert.match(account, /const ok = await onSaveNewDebt\(draft\);\s*if \(ok\) \{\s*onClose\(\);/);
   assert.match(budget, /if \(!billWriteConfirmed && budgetAddPage !== null\) \{\s*setAddBillError\(pairingCleanupWarning\);\s*return;\s*\}\s*completeBudgetAdd\(resolveRecurringBillBudgetCategory\(newBill, categoryLabels\).categoryKey\);/);
   assert.match(budget, /completeBudgetAdd\(\);\s*setCapKey\(null\);\s*\} catch/);

@@ -2,7 +2,7 @@ import { transactionHasBillId } from '../finance/bill-identity';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Alert, FlatList, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
+import { Pressable, ScrollView, Switch, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
 import type { AppearancePalette } from '../components/appearance-theme';
 import Svg, { Defs, LinearGradient, Path, Rect, Stop, Circle } from 'react-native-svg';
 import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHorizontalArea, snapshot, ui, useScrollFadeOpacity } from '../components/FinancialScreen';
@@ -217,6 +217,10 @@ function BalanceSparkline({
   currencySymbol: string;
 }) {
   const { palette } = useNativeAppearance();
+  const [pointSelection, setPointSelection] = useState<{ accountId: string; index: number } | null>(null);
+  const [pointAccountId, setPointAccountId] = useState(selected.id);
+  if (pointAccountId !== selected.id) { setPointAccountId(selected.id); setPointSelection(null); }
+  const selectedPointIdx = pointSelection?.accountId === selected.id ? pointSelection.index : null;
   const sparkColor = palette.posInk;
   const lossColor = palette.neg;
   const startBalance = selected.originalBalance != null && selected.originalBalance > 0
@@ -228,13 +232,10 @@ function BalanceSparkline({
     .filter(a => a.accountId === selected.id)
     .sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
 
-  const points: { label: string; value: number }[] = [
-    { label: 'Start', value: startBalance },
-    ...accountAnchors.map(a => ({
-      label: a.asOfDate.slice(5),
-      value: moneyToMajor(a.verifiedBalance),
-    })),
-    { label: 'Now', value: currentBalance },
+  const points = [
+    { label: 'Starting balance', value: startBalance },
+    ...accountAnchors.map(a => ({ label: `Statement \u00b7 ${formatShortDate(a.asOfDate)}`, value: moneyToMajor(a.verifiedBalance) })),
+    { label: 'Current balance', value: currentBalance },
   ];
 
   const width = 300;
@@ -272,7 +273,13 @@ function BalanceSparkline({
         </View>
       </View>
 
+      {selectedPointIdx !== null && points[selectedPointIdx] ? (
+        <Text numberOfLines={1} adjustsFontSizeToFit style={{ alignSelf: 'center', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: palette.raised, color: palette.text, fontSize: 11, fontWeight: '700' }}>
+          {`${points[selectedPointIdx].label} \u00b7 ${formatCurrency(points[selectedPointIdx].value, currencySymbol, 2)}`}
+        </Text>
+      ) : null}
       <View style={{ alignItems: 'center', marginVertical: 6 }}>
+        <View style={{ width, height }}>
         <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
           <Defs>
             <LinearGradient id="sparklineGrad" x1="0" y1="0" x2="0" y2="1">
@@ -282,15 +289,14 @@ function BalanceSparkline({
           </Defs>
           <Path d={areaPath} fill="url(#sparklineGrad)" />
           <Path d={linePath} fill="none" stroke={sparkColor} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-          {coords.map((c, i) => {
-            const isLast = i === coords.length - 1;
-            return isLast ? (
-              <Circle key={i} cx={c.x} cy={c.y} r={4.5} fill={sparkColor} stroke={palette.surface} strokeWidth={2} />
-            ) : (
-              <Circle key={i} cx={c.x} cy={c.y} r={3} fill={palette.surface} stroke={sparkColor} strokeWidth={1.5} />
-            );
-          })}
+          {coords.map((c, i) => (
+            <Circle key={i} cx={c.x} cy={c.y} r={selectedPointIdx === i ? 7 : i === coords.length - 1 ? 4.5 : 3} fill={selectedPointIdx === i || i === coords.length - 1 ? sparkColor : palette.surface} stroke={selectedPointIdx === i ? palette.raised : sparkColor} strokeWidth={selectedPointIdx === i ? 3 : 1.5} />
+          ))}
         </Svg>
+        {coords.map((c, i) => (
+          <Pressable key={i} accessibilityRole="button" accessibilityLabel={`${c.label} \u00b7 ${formatCurrency(c.value, currencySymbol, 2)}`} accessibilityState={{ selected: selectedPointIdx === i }} onPress={() => setPointSelection(selectedPointIdx === i ? null : { accountId: selected.id, index: i })} style={{ position: 'absolute', left: c.x - 16, top: c.y - 16, width: 32, height: 32 }} />
+        ))}
+        </View>
       </View>
 
       <View style={[ui.row, { justifyContent: 'space-between', marginTop: 4 }]}>
@@ -1082,6 +1088,10 @@ export const DebtScreen = memo(function DebtScreen({
   const selectedEscrow = selected ? mortgageEscrowByDebtId[selected.id] : undefined;
   const selectedBreakdown = selected ? loanPaymentBreakdownByDebtId[selected.id] : undefined;
   const selectedPromo = selected ? promoTermsByDebtId?.[selected.id] : undefined;
+  const [promoToggle, setPromoToggle] = useState<{ accountId: string; enabled: boolean } | null>(null);
+  const [promoAccountId, setPromoAccountId] = useState<string | null>(selected?.id ?? null);
+  if (promoAccountId !== (selected?.id ?? null)) { setPromoAccountId(selected?.id ?? null); setPromoToggle(null); }
+  const promoEnabled = promoToggle && promoToggle.accountId === selected?.id ? promoToggle.enabled : Boolean(selectedPromo && (selectedPromo.promoApr != null || selectedPromo.promoEndDate || selectedPromo.postPromoApr != null));
   const expectedDetailKey = selected
     ? `${selected.id}:${selected.updatedAt}:${selected.serverVersion ?? ''}:${selectedEscrow ?? ''}:${selectedBreakdown?.principal ?? ''}:${selectedBreakdown?.interest ?? ''}:${selected.balance}:${selected.apr}:${selected.minimumPayment}:${selected.name}:${selected.category}:${selected.dueDay ?? ''}:${selected.originalBalance ?? ''}:${selected.creditLimit ?? ''}:${selected.annualFeeAmount ?? ''}:${selected.annualFeeNextDueDate ?? ''}:${currencyCode}:${JSON.stringify(selectedPromo)}`
     : '';
@@ -2989,9 +2999,9 @@ export const DebtScreen = memo(function DebtScreen({
                     </Pressable>
                     <View style={[detailRowStyle, detailRowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted, fontWeight: '700' }]}>Promotional APR</Text>
-                      {canEdit && (detailDraft.promoApr || detailDraft.promoEndDate || detailDraft.postPromoApr) ? <Pressable accessibilityRole="button" onPress={() => updateDetailDraft(prev => ({ ...prev, promoApr: '', promoEndDate: '', postPromoApr: '' }))}><Text style={{ color: palette.brand, fontWeight: '600' }}>Clear</Text></Pressable> : null}
+                      <Switch accessibilityLabel="Promotional APR" disabled={!canEdit} value={promoEnabled} onValueChange={enabled => { if (selected) setPromoToggle({ accountId: selected.id, enabled }); if (!enabled) updateDetailDraft(prev => ({ ...prev, promoApr: '', promoEndDate: '', postPromoApr: '' })); }} />
                     </View>
-                    {(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
+                    {promoEnabled ? <>{(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>{field === 'promoApr' ? 'Promo APR' : 'After promo APR'}</Text>
                       <View style={detailRightPillStyle}>
                         <TextInput editable={canEdit} accessibilityLabel={field === 'promoApr' ? 'Promo APR %' : 'After promo APR %'} style={detailMoneyInputStyle} keyboardType="decimal-pad" value={detailDraft[field]} onChangeText={value => updateDetailDraft(prev => ({ ...prev, [field]: acceptAprEdit(prev[field], value) }))} placeholder="Optional" placeholderTextColor={palette.muted} />
@@ -3006,7 +3016,7 @@ export const DebtScreen = memo(function DebtScreen({
                         </Text>
                         {canEdit ? <AppIcon name="calendar" size={16} color={palette.brand} /> : null}
                       </View>
-                    </Pressable>
+                    </Pressable></> : null}
                   </>
                 ) : null}
               </>

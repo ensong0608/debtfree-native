@@ -2144,6 +2144,7 @@ export function HomeScreen({
       onOpenBudget={() => navigate('budget', 'Budget')}
       onOpenAccountTransactions={() => navigate('transactions', 'History')}
       onOpenMonthTransactions={() => navigate('transactions', 'History')}
+      onOpenScheduled={() => navigate('transactions', 'Scheduled')}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
     />

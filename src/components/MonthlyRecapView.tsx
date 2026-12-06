@@ -40,6 +40,7 @@ type MonthlyRecapViewProps = {
   milestones?: readonly Milestone[];
   onOpenAccountTransactions?: (accountId: string, month: string) => void;
   onOpenMonthTransactions?: (month: string) => void;
+  onOpenScheduled?: (month: string) => void;
 };
 
 type SnapshotAccountRow = {
@@ -125,7 +126,7 @@ function resolveMilestoneGapLabel(
   const gap = Math.max(0, Math.round(totalRemaining - targetRemaining));
   if (gap <= 0) return null;
 
-  return `${formatCurrency(gap, currencySymbol)} to ${pctMilestone.targetValue}% off`;
+  return `${formatCurrency(gap, currencySymbol)} to ${pctMilestone.targetValue}% paid`;
 }
 
 export function MonthlyRecapView({
@@ -145,6 +146,7 @@ export function MonthlyRecapView({
   milestones = EMPTY_MILESTONES,
   onOpenAccountTransactions,
   onOpenMonthTransactions,
+  onOpenScheduled,
 }: MonthlyRecapViewProps) {
   const { isLight, isInspire, palette } = useNativeAppearance();
   const progressUi = useProgressUiPreferences();
@@ -198,7 +200,6 @@ export function MonthlyRecapView({
   const goalAccent = isLight ? '#C27803' : '#F5B84B';
   const goalDivider = isLight ? 'rgba(194, 120, 3, 0.18)' : 'rgba(245, 184, 75, 0.16)';
   const mutedBarColor = isLight ? 'rgba(15, 23, 42, 0.12)' : '#1E2E44';
-  const mutedDotColor = isLight ? 'rgba(15, 23, 42, 0.16)' : '#25354C';
   const activeMonthBorder = withHexAlpha(palette.brand, isLight ? 0.36 : 0.30);
   const heroBorderColor = !isLight && !isInspire ? '#2B3E59' : palette.cardBorder;
 
@@ -214,11 +215,10 @@ export function MonthlyRecapView({
     return Math.max(0, Math.round((recap.totalDebtPaid / plannedMonthlyPayment) * 100));
   }, [plannedMonthlyPayment, recap.totalDebtPaid]);
 
-  const scheduledRows = useMemo(() => {
+  const allScheduledRows = useMemo(() => {
     const asOfDate: DateOnly = today ?? (`${currentMonth}-01` as DateOnly);
     const pastMonths = monthDiff(month, currentMonth);
     const activeDebts = debts.filter(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
-    const linkedBillToDebt = new Map(Object.entries(loanBillPairingByDebtId).map(([debtId, billId]) => [billId, debtId]));
     return getScheduledObligationRows({
       debts: activeDebts,
       recurringBills,
@@ -228,78 +228,32 @@ export function MonthlyRecapView({
       loanBillPairs: loanBillPairingByDebtId,
       historicalBillIdsByDebtId,
       pastMonths,
-    }).filter(
-      row =>
-        row.dueCycleMonth === month &&
-        (row.kind === 'debt' && row.debt != null || row.kind === 'bill' && row.bill != null && linkedBillToDebt.has(row.bill.id)),
-    );
+    }).filter(row => row.dueCycleMonth === month);
   }, [today, currentMonth, month, debts, archivedPaidOffDebtIds, recurringBills, transactions, currencyCode, loanBillPairingByDebtId, historicalBillIdsByDebtId]);
+
+  const debtScheduledRows = useMemo(() => {
+    const linkedBillIds = new Set(Object.values(loanBillPairingByDebtId));
+    return allScheduledRows.filter(row => row.kind === 'debt' && row.debt != null || row.kind === 'bill' && row.bill != null && linkedBillIds.has(row.bill.id));
+  }, [allScheduledRows, loanBillPairingByDebtId]);
 
   const scheduledRowByDebtId = useMemo(() => {
     const linkedBillToDebt = new Map(Object.entries(loanBillPairingByDebtId).map(([debtId, billId]) => [billId, debtId]));
-    const byDebtId = new Map<string, (typeof scheduledRows)[number]>();
-    for (const row of scheduledRows) {
+    const byDebtId = new Map<string, (typeof debtScheduledRows)[number]>();
+    for (const row of debtScheduledRows) {
       const debtId = row.kind === 'debt' && row.debt
         ? row.debt.id
         : row.kind === 'bill' && row.bill ? linkedBillToDebt.get(row.bill.id) : undefined;
       if (debtId && !byDebtId.has(debtId)) byDebtId.set(debtId, row);
     }
     return byDebtId;
-  }, [scheduledRows, loanBillPairingByDebtId]);
+  }, [debtScheduledRows, loanBillPairingByDebtId]);
 
   const healthStrip = useMemo<AccountHealthStripState>(() => {
-    const activeDebts = debts.filter(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
-
-    const isCompletedMonth = month < currentMonth;
-    if (scheduledRows.length > 0) {
-      let paidCount = 0;
-      let onTimeCount = 0;
-      let allPaidHaveDates = true;
-      const paymentStatuses = scheduledRows.map(row => {
-        const isPaid = row.state.status === 'paid';
-        if (isPaid) paidCount += 1;
-        const matched = row.state.confirmedMatch.matchedTransactions;
-        if (isPaid && matched.length === 0) allPaidHaveDates = false;
-        const isOnTime = isPaid && matched.length > 0 && matched.every(tx => tx.date <= row.dueDate);
-        if (isOnTime) onTimeCount += 1;
-        return { isPaid, isOnTime };
-      });
-      const dots = paymentStatuses.slice(0, 8).map(({ isPaid, isOnTime }) =>
-        isCompletedMonth && allPaidHaveDates ? isOnTime : isPaid,
-      );
-
-      if (isCompletedMonth) {
-        if (allPaidHaveDates && onTimeCount > 0) {
-          return { label: `${onTimeCount} of ${scheduledRows.length} due on time`, dots };
-        }
-        return { label: `${paidCount} of ${scheduledRows.length} due paid`, dots };
-      }
-      return { label: `${paidCount} of ${scheduledRows.length} paid so far`, dots };
-    }
-
-    const paidAccountsCount = recap.accountBreakdowns.filter(account => account.paid > 0).length;
-    if (paidAccountsCount > 0) {
-      const paidIds = new Set(recap.accountBreakdowns.filter(account => account.paid > 0).map(account => account.accountId));
-      const dots = activeDebts.slice(0, 8).map(debt => paidIds.has(debt.id));
-      return {
-        label: `${paidAccountsCount} ${paidAccountsCount === 1 ? 'payment' : 'payments'} recorded`,
-        dots,
-      };
-    }
-
-    return {
-      label: recap.hasActivity ? 'Activity recorded' : 'Ready to track',
-      dots: [],
-    };
-  }, [
-    currentMonth,
-    month,
-    debts,
-    archivedPaidOffDebtIds,
-    scheduledRows,
-    recap.accountBreakdowns,
-    recap.hasActivity,
-  ]);
+    const paidCount = allScheduledRows.filter(row => row.state.status === 'paid').length;
+    return { label: `${paidCount} of ${allScheduledRows.length} paid so far`, dots: [] };
+  }, [allScheduledRows]);
+  const scheduledTotal = allScheduledRows.reduce((sum, row) => sum + row.requiredAmount.minorUnits, 0) / 10 ** getCurrency(currencyCode).scale;
+  const paidTotal = allScheduledRows.reduce((sum, row) => sum + Math.min(row.requiredAmount.minorUnits, row.state.confirmedMatch.totalPaid.minorUnits), 0) / 10 ** getCurrency(currencyCode).scale;
 
   const { endingDebtBalance, accountRows, totalPositivePaydown } = useMemo(() => {
     const scale = getCurrency(currencyCode).scale;
@@ -363,7 +317,7 @@ export function MonthlyRecapView({
       totalPositivePaydown: positivePaydown,
     };
   }, [debts, transactions, month, currentMonth, currencyCode, currencySymbol, recap.accountBreakdowns, archivedPaidOffDebtIds, scheduledRowByDebtId]);
-  void endingDebtBalance;
+  const startingDebtBalance = Math.max(0, endingDebtBalance + recap.debtBalanceDown);
 
   const handleOpenMonthTransactions = () => {
     setTabUiPreferences?.(current => ({
@@ -385,18 +339,25 @@ export function MonthlyRecapView({
   };
 
   const handleOpenAccount = (accountId: string) => {
+    const breakdown = recap.accountBreakdowns.find(item => item.accountId === accountId);
+    const matched = [...(scheduledRowByDebtId.get(accountId)?.state.confirmedMatch.matchedTransactions ?? [])]
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const latest = matched[0];
+    const hasMonthActivity = Boolean(breakdown?.paid) || transactions.some(tx => tx.accountId === accountId && tx.date.slice(0, 7) === month && !tx.isPending && tx.deletedAt === null);
+    const useMatched = latest && (!hasMonthActivity || latest.date.slice(0, 7) !== month);
+    const targetMonth = useMatched ? latest.date.slice(0, 7) : month;
     setTabUiPreferences?.(current => ({
       ...current,
       snapshotSelectedMonth: month,
       transactionsSection: 'History',
-      transactionsDateFilter: { scope: 'month', value: month },
+      transactionsDateFilter: { scope: 'month', value: targetMonth },
       transactionsTypeFilters: [],
       transactionsAccountGroups: [],
-      transactionsAccountIds: [`debt:${accountId}`],
+      transactionsAccountIds: useMatched && latest.accountId !== accountId ? [] : [`debt:${accountId}`],
       transactionsSearchQuery: '',
       transactionsSearchOpen: false,
     }));
-    onOpenAccountTransactions?.(accountId, month);
+    onOpenAccountTransactions?.(accountId, targetMonth);
   };
 
   const monthShort = formatMonth(month, { month: 'short' });
@@ -583,6 +544,9 @@ export function MonthlyRecapView({
                 {heroAmountParts.number}
               </Text>
             </View>
+            <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 11, fontWeight: '700', color: palette.muted, marginTop: 5 }}>
+              {formatCurrency(startingDebtBalance, currencySymbol, getCurrency(currencyCode).scale)}{' \u2192 '}<Text style={{ color: progressAccentInk }}>{formatCurrency(endingDebtBalance, currencySymbol, getCurrency(currencyCode).scale)}</Text>
+            </Text>
             {milestoneGapLabel ? (
               <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 11, fontWeight: '700', color: goalAccent, marginTop: 5 }}>
                 {milestoneGapLabel}
@@ -730,44 +694,16 @@ export function MonthlyRecapView({
         </View>
       </View>
 
-      {/* 3. Full-width compact Account Health strip */}
-      <Card
-        style={{
-          borderRadius: 15,
-          borderColor: palette.cardBorder,
-          paddingHorizontal: 15,
-          paddingVertical: 10,
-          minHeight: 46,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-        }}
-      >
-        <Text
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.85}
-          style={{ flex: 1, fontSize: 12, fontWeight: '800', color: palette.text }}
-        >
-          {healthStrip.label}
-        </Text>
-        {healthStrip.dots.length > 0 ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5.5 }}>
-            {healthStrip.dots.map((filled, idx) => (
-              <View
-                key={idx}
-                style={{
-                  width: 8.5,
-                  height: 8.5,
-                  borderRadius: 4.5,
-                  backgroundColor: filled ? progressAccentFill : mutedDotColor,
-                }}
-              />
-            ))}
-          </View>
-        ) : null}
-      </Card>
+      {/* 3. Scheduled obligations */}
+      <Pressable accessibilityRole="button" accessibilityLabel="Open scheduled obligations" onPress={() => onOpenScheduled?.(month)}>
+        <Card style={{ borderRadius: 15, borderColor: palette.cardBorder, paddingHorizontal: 15, paddingVertical: 10, minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={{ flex: 1, fontSize: 12, fontWeight: '800', color: palette.text }}>{healthStrip.label}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={{ flexShrink: 1, fontSize: 12, fontWeight: '800', color: palette.text }}>
+            {formatCurrency(paidTotal, currencySymbol, getCurrency(currencyCode).scale)}{' \u2192 '}<Text style={{ color: progressAccentInk }}>{formatCurrency(scheduledTotal, currencySymbol, getCurrency(currencyCode).scale)}</Text>
+          </Text>
+          <AppIcon name="chevronRight" size={16} color={progressAccentInk} />
+        </Card>
+      </Pressable>
 
       {/* 4. Monthly account breakdowns */}
       <Card style={{ borderRadius: 18, borderColor: palette.cardBorder, padding: 14 }}>
