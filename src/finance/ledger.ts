@@ -44,6 +44,7 @@ export type LedgerTransaction = Readonly<{
   category: TransactionCategory;
   payee: string;
   memo?: string;
+  readonly purchaseTag?: 'groceries' | 'shopping' | null;
   source: TransactionSource;
   reconciled: boolean;
   createdAt: string; // ISO 8601
@@ -128,6 +129,7 @@ export function isNonSpendingTransferCategory(category: TransactionCategory): bo
 /** Validate transaction invariant properties. */
 export function validateLedgerTransaction(tx: LedgerTransaction): void {
   if (!tx.id || typeof tx.id !== 'string') throw new TypeError('Transaction ID must be a non-empty string');
+  if (tx.purchaseTag != null && tx.purchaseTag !== 'groceries' && tx.purchaseTag !== 'shopping') throw new TypeError('Invalid purchase tag');
   parseDateOnly(tx.date);
   makeMoney(tx.amount.currency, tx.amount.minorUnits);
   if (tx.amount.minorUnits < 0) {

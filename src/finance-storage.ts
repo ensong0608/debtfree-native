@@ -587,7 +587,7 @@ async function readCompleteTransactions(supabase: ReturnType<typeof supabaseClie
       await verifyHousehold();
       for (let offset = 0; ; offset += 500) {
         const fallback = await supabase.from('transactions')
-          .select('id,user_id,household_id,account_id,cash_account_id,to_cash_account_id,savings_goal_id,date,applies_to_date,amount,category,payee,memo,source,reconciled,created_at,updated_at,deleted_at,principal_amount,interest_amount,escrow_amount,fee_amount')
+          .select('id,user_id,household_id,account_id,cash_account_id,to_cash_account_id,savings_goal_id,date,applies_to_date,amount,category,payee,memo,purchase_tag,source,reconciled,created_at,updated_at,deleted_at,principal_amount,interest_amount,escrow_amount,fee_amount')
           .eq('household_id', context.householdId).order('date', { ascending: false })
           .order('id', { ascending: false }).range(offset, offset + 499);
         if (fallback.error) throw new Error(fallback.error.message);
@@ -601,7 +601,7 @@ async function readCompleteTransactions(supabase: ReturnType<typeof supabaseClie
               typeof row.category !== 'string' || typeof row.payee !== 'string' ||
               typeof row.source !== 'string' || typeof row.reconciled !== 'boolean' ||
               typeof row.created_at !== 'string' || typeof row.updated_at !== 'string' ||
-              ![row.account_id, row.cash_account_id ?? null, row.to_cash_account_id ?? null, row.savings_goal_id ?? null, row.applies_to_date, row.memo, row.deleted_at].every(value => value === null || typeof value === 'string') ||
+              ![row.account_id, row.cash_account_id ?? null, row.to_cash_account_id ?? null, row.savings_goal_id ?? null, row.applies_to_date, row.memo, row.purchase_tag ?? null, row.deleted_at].every(value => value === null || typeof value === 'string') ||
               ![row.principal_amount, row.interest_amount, row.escrow_amount, row.fee_amount].every(value =>
                 value === null || ((typeof value === 'string' || typeof value === 'number') && Number.isFinite(Number(value))))) {
             throw new Error('Invalid or duplicate transaction row.');

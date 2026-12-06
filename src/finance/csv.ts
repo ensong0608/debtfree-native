@@ -12,8 +12,8 @@ import { matchCsvPayeeRule, type CsvColumnMapping, type CsvPayeeRule } from './p
 const escapeCell = (value: unknown) => { const text = String(value ?? ''); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
 export function buildTransactionsCsv(transactions: readonly LedgerTransaction[], debts: readonly { id: string; name: string }[], bills: readonly RecurringBill[], currencyCode: string): string {
   const names = new Map([...debts, ...bills].map(item => [item.id, item.name]));
-  const rows = transactions.filter(tx => tx.deletedAt === null).map(tx => [tx.date, tx.source, names.get(tx.accountId ?? '') ?? '', tx.category, tx.payee, tx.amount.currency === currencyCode ? moneyToMajor(tx.amount) : '', tx.memo ?? '']);
-  return [['Date', 'Type', 'AccountOrBill', 'Category', 'Payee', 'Amount', 'Memo'], ...rows].map(row => row.map(escapeCell).join(',')).join('\r\n');
+  const rows = transactions.filter(tx => tx.deletedAt === null).map(tx => [tx.date, tx.source, names.get(tx.accountId ?? '') ?? '', tx.category, tx.payee, tx.amount.currency === currencyCode ? moneyToMajor(tx.amount) : '', tx.memo ?? '', tx.purchaseTag ?? '']);
+  return [['Date', 'Type', 'AccountOrBill', 'Category', 'Payee', 'Amount', 'Memo', 'Purchase Tag'], ...rows].map(row => row.map(escapeCell).join(',')).join('\r\n');
 }
 
 function readRows(text: string): string[][] {

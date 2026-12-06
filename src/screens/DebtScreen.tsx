@@ -23,6 +23,7 @@ import { getObligationCycle, type ObligationSchedules } from '../finance/obligat
 import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
 import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor, type TransactionCategory } from '../finance/ledger';
+import { PURCHASE_TAG_OPTIONS, type PurchaseTag } from '../finance/purchase-tags';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { historicalBillIdsByDebtId, uniqueHistoricalBillIdByDebtId } from '../finance/loan-bill-pairing';
@@ -2531,6 +2532,7 @@ export const DebtScreen = memo(function DebtScreen({
         {section === 'Transactions' && (
           <DebtAccountTransactionsPanel
             key={selected.id}
+            accountCategory={selected.category}
             accountTransactions={accountTransactions}
             currencySymbol={currencySymbol}
             householdTimeZone={householdTimeZone}
@@ -2572,6 +2574,9 @@ export const DebtScreen = memo(function DebtScreen({
             justifyContent: 'flex-end' as const,
             gap: 6,
           };
+          const detailControlColumnStyle = { width: '48%' as const, minWidth: 0, maxWidth: '48%' as const };
+          const detailRightPillStyle = [detailPillStyle, detailControlColumnStyle, { minWidth: 0, maxWidth: '48%' as const }];
+          const detailFormRowStyle = [detailRowStyle, { alignItems: 'center' as const }];
           const detailMoneyInputStyle = [detailInlineInputStyle, { width: 96, minWidth: 0, flexGrow: 0, flexShrink: 1 }];
           const parsedDetailDueDay = detailDraft.dueDay.trim() ? Number(detailDraft.dueDay.trim()) : null;
           const showCreditCardFields = detailDraft.category === 'Credit card';
@@ -2648,22 +2653,23 @@ export const DebtScreen = memo(function DebtScreen({
               </View>
             </Pressable>
 
-            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+            <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+              <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Account name *</Text>
               <FormField
-                label="Account name"
-                required
                 editable={canEdit}
                 accessibilityLabel="Account name"
                 value={detailDraft.name}
                 onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, name: value })); }}
                 placeholder="Account name"
+                containerStyle={detailControlColumnStyle}
+                boxStyle={{ minHeight: 38, paddingHorizontal: 8, borderRadius: 8 }}
+                inputStyle={{ minHeight: 36, fontSize: 14 }}
               />
             </View>
 
-            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+            <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+              <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Current balance *</Text>
               <FormField
-                label="Current balance"
-                required
                 prefix={currencySymbol}
                 editable={canEdit}
                 accessibilityLabel="Current balance"
@@ -2673,13 +2679,15 @@ export const DebtScreen = memo(function DebtScreen({
                 onBlur={() => setDetailFocusedField(current => current === 'balance' ? null : current)}
                 onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, balance: acceptMoneyEdit(prev.balance, value, currencyCode, true) })); }}
                 placeholder={formatEditableMoney(0, currencyCode)}
+                containerStyle={detailControlColumnStyle}
+                boxStyle={{ minHeight: 38, paddingHorizontal: 8, borderRadius: 8 }}
+                inputStyle={{ minHeight: 36, fontSize: 14 }}
               />
             </View>
 
-            <View style={[{ paddingVertical: 10 }, detailRowBorderStyle]}>
+            <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+              <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>APR *</Text>
               <FormField
-                label="APR"
-                required
                 suffix="%"
                 editable={canEdit}
                 accessibilityLabel="APR percentage"
@@ -2689,14 +2697,17 @@ export const DebtScreen = memo(function DebtScreen({
                 onBlur={() => setDetailFocusedField(current => current === 'apr' ? null : current)}
                 onChangeText={value => { if (canEdit) updateDetailDraft(prev => ({ ...prev, apr: acceptAprEdit(prev.apr, value) })); }}
                 placeholder="0.00"
+                containerStyle={detailControlColumnStyle}
+                boxStyle={{ minHeight: 38, paddingHorizontal: 8, borderRadius: 8 }}
+                inputStyle={{ minHeight: 36, fontSize: 14 }}
               />
             </View>
 
             <View style={[{ paddingVertical: 10, gap: 8 }, detailRowBorderStyle]}>
               {!usesMonthlyPayment ? (
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                <Text style={[ui.text, { color: palette.muted }]}>Minimum payment *</Text>
-                <View style={[ui.row, { gap: 4, padding: 3, borderRadius: 10, backgroundColor: isLight ? palette.canvas : palette.raised, borderWidth: 1, borderColor: palette.border, opacity: canEdit ? 1 : 0.7 }]}>
+              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
+                <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Minimum payment *</Text>
+                <View style={[ui.row, detailControlColumnStyle, { gap: 4, padding: 3, borderRadius: 10, backgroundColor: isLight ? palette.canvas : palette.raised, borderWidth: 1, borderColor: palette.border, opacity: canEdit ? 1 : 0.7 }]}>
                   {(['auto', 'manual'] as const).map(mode => {
                     const active = detailDraft.minimumMode === mode;
                     return (
@@ -2741,9 +2752,9 @@ export const DebtScreen = memo(function DebtScreen({
                   </Text>
                 </View>
               ) : (
-                <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', minHeight: 38 }]}>
-                  <Text style={[ui.small, { color: palette.muted }]}>{usesMonthlyPayment ? 'Monthly payment' : 'Monthly minimum'}</Text>
-                  <View style={detailPillStyle}>
+                <View style={[detailFormRowStyle, { minHeight: 48 }]}>
+                  <Text style={[ui.small, { color: palette.muted, flex: 1, minWidth: 0 }]}>{usesMonthlyPayment ? 'Monthly payment' : 'Monthly minimum'}</Text>
+                  <View style={detailRightPillStyle}>
                     <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                     <TextInput
                       editable={canEdit}
@@ -2807,9 +2818,9 @@ export const DebtScreen = memo(function DebtScreen({
 
             {detailAdvancedOpen ? (
               <>
-                <View style={[detailRowStyle, (isInstallmentLoan || showCreditCardFields) ? detailRowBorderStyle : undefined]}>
-                  <Text style={[ui.text, { color: palette.muted }]}>Original balance</Text>
-                  <View style={detailPillStyle}>
+                <View style={[detailFormRowStyle, (isInstallmentLoan || showCreditCardFields) ? detailRowBorderStyle : undefined]}>
+                  <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Original balance</Text>
+                  <View style={detailRightPillStyle}>
                     <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                     <TextInput
                       editable={canEdit}
@@ -2865,9 +2876,9 @@ export const DebtScreen = memo(function DebtScreen({
                       ) : null}
                     </View>
 
-                    <View style={[detailRowStyle, detailRowBorderStyle]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>Principal</Text>
-                      <View style={detailPillStyle}>
+                    <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+                      <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Principal</Text>
+                      <View style={detailRightPillStyle}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           editable={canEdit}
@@ -2884,9 +2895,9 @@ export const DebtScreen = memo(function DebtScreen({
                       </View>
                     </View>
 
-                    <View style={[detailRowStyle, detailDraft.category === 'Mortgage' ? detailRowBorderStyle : undefined]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>Interest</Text>
-                      <View style={detailPillStyle}>
+                    <View style={[detailFormRowStyle, detailDraft.category === 'Mortgage' ? detailRowBorderStyle : undefined]}>
+                      <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Interest</Text>
+                      <View style={detailRightPillStyle}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           editable={canEdit}
@@ -2904,9 +2915,9 @@ export const DebtScreen = memo(function DebtScreen({
                     </View>
 
                     {detailDraft.category === 'Mortgage' ? (
-                      <View style={detailRowStyle}>
-                        <Text style={[ui.text, { color: palette.muted }]}>Monthly escrow</Text>
-                        <View style={detailPillStyle}>
+                      <View style={detailFormRowStyle}>
+                        <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Monthly escrow</Text>
+                        <View style={detailRightPillStyle}>
                           <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                           <TextInput
                             editable={canEdit}
@@ -2938,9 +2949,9 @@ export const DebtScreen = memo(function DebtScreen({
 
                 {showCreditCardFields ? (
                   <>
-                    <View style={[detailRowStyle, detailRowBorderStyle]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>Credit limit</Text>
-                      <View style={detailPillStyle}>
+                    <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+                      <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Credit limit</Text>
+                      <View style={detailRightPillStyle}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           editable={canEdit}
@@ -2956,9 +2967,9 @@ export const DebtScreen = memo(function DebtScreen({
                         />
                       </View>
                     </View>
-                    <View style={[detailRowStyle, detailRowBorderStyle]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>Annual fee</Text>
-                      <View style={detailPillStyle}>
+                    <View style={[detailFormRowStyle, detailRowBorderStyle]}>
+                      <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>Annual fee</Text>
+                      <View style={detailRightPillStyle}>
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>{currencySymbol}</Text>
                         <TextInput
                           editable={canEdit}
@@ -2997,9 +3008,9 @@ export const DebtScreen = memo(function DebtScreen({
                       <Text style={[ui.text, { color: palette.muted, fontWeight: '700' }]}>Promotional APR</Text>
                       {canEdit && (detailDraft.promoApr || detailDraft.promoEndDate || detailDraft.postPromoApr) ? <Pressable accessibilityRole="button" onPress={() => updateDetailDraft(prev => ({ ...prev, promoApr: '', promoEndDate: '', postPromoApr: '' }))}><Text style={{ color: palette.brand, fontWeight: '600' }}>Clear</Text></Pressable> : null}
                     </View>
-                    {(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailRowStyle, detailRowBorderStyle]}>
-                      <Text style={[ui.text, { color: palette.muted }]}>{field === 'promoApr' ? 'Promo APR' : 'After promo APR'}</Text>
-                      <View style={detailPillStyle}>
+                    {(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
+                      <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>{field === 'promoApr' ? 'Promo APR' : 'After promo APR'}</Text>
+                      <View style={detailRightPillStyle}>
                         <TextInput editable={canEdit} accessibilityLabel={field === 'promoApr' ? 'Promo APR %' : 'After promo APR %'} style={detailMoneyInputStyle} keyboardType="decimal-pad" value={detailDraft[field]} onChangeText={value => updateDetailDraft(prev => ({ ...prev, [field]: acceptAprEdit(prev[field], value) }))} placeholder="Optional" placeholderTextColor={palette.muted} />
                         <Text style={[ui.text, { color: palette.muted, fontWeight: '600' }]}>%</Text>
                       </View>
@@ -3425,6 +3436,7 @@ const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal(
   const [accountTxAppliesToDate, setAccountTxAppliesToDate] = useState('');
   const [accountTxAmount, setAccountTxAmount] = useState('');
   const [accountTxPayee, setAccountTxPayee] = useState('');
+  const [accountTxPurchaseTag, setAccountTxPurchaseTag] = useState<PurchaseTag | null>(null);
   const [accountTxPrincipal, setAccountTxPrincipal] = useState('');
   const [accountTxInterest, setAccountTxInterest] = useState('');
   const [accountTxEscrow, setAccountTxEscrow] = useState('');
@@ -3437,6 +3449,8 @@ const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal(
   const [accountTxError, setAccountTxError] = useState('');
 
   const chosenCat = ACCOUNT_TX_CATEGORY_CHOICES[accountTxCategoryIdx] ?? ACCOUNT_TX_CATEGORY_CHOICES[0];
+  const isPurchaseTagEligible = selected.category === 'Credit card' && chosenCat.category === 'purchase';
+  const effectiveAccountTxPurchaseTag = isPurchaseTagEligible ? accountTxPurchaseTag : null;
   const dueCycleOptions = useMemo<readonly DropdownOption<string>[]>(() => {
     const hhMonth = currentHouseholdMonth(householdTimeZone);
     const schedule = resolveEffectiveDebtSchedule(obligationSchedules, selected.id, linkedPairBillId ? [linkedPairBillId] : []);
@@ -3486,6 +3500,7 @@ const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal(
         appliesToDate,
         amount: moneyAmount,
         category: chosenCat.category,
+        purchaseTag: effectiveAccountTxPurchaseTag,
         payee: accountTxPayee.trim() || (chosenCat.category === 'payment' ? 'Payment' : chosenCat.label),
         memo: `Manual entry (${chosenCat.label})`,
         source: 'manual',
@@ -3624,6 +3639,44 @@ const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal(
               style={{ flex: 1, minWidth: 96, minHeight: 44, paddingVertical: 8, paddingHorizontal: 0, textAlign: 'right', color: palette.text, fontSize: 14 }}
             />
           </View>
+          {isPurchaseTagEligible ? (
+            <>
+              <View style={{ height: 1, backgroundColor: palette.border }} />
+              <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 8 }}>
+                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Tag</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
+                  {([null, ...PURCHASE_TAG_OPTIONS.map(option => option.value)] as readonly (PurchaseTag | null)[]).map(tagValue => {
+                    const label = tagValue === null
+                      ? 'None'
+                      : PURCHASE_TAG_OPTIONS.find(option => option.value === tagValue)!.label;
+                    const isSelectedTag = effectiveAccountTxPurchaseTag === tagValue;
+                    return (
+                      <Pressable
+                        key={tagValue ?? 'none'}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Tag: ${label}`}
+                        accessibilityState={{ selected: isSelectedTag }}
+                        onPress={() => setAccountTxPurchaseTag(tagValue)}
+                        style={{
+                          minHeight: 32,
+                          paddingHorizontal: 11,
+                          borderRadius: 16,
+                          borderWidth: 1,
+                          borderColor: isSelectedTag ? palette.brand : palette.border,
+                          backgroundColor: isSelectedTag ? palette.tint : palette.surface,
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text style={{ color: isSelectedTag ? palette.brand : palette.muted, fontSize: 12.5, fontWeight: isSelectedTag ? '700' : '600' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </>
+          ) : null}
         </View>
 
         {accountTxAmount ? (() => {
@@ -3819,7 +3872,11 @@ const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal(
                           key={option.category}
                           accessibilityRole="button"
                           accessibilityState={{ selected: isSelected }}
-                          onPress={() => { setAccountTxCategoryIdx(idx); setShowAccountTxCategoryPicker(false); }}
+                          onPress={() => {
+                            setAccountTxCategoryIdx(idx);
+                            if (option.category !== 'purchase') setAccountTxPurchaseTag(null);
+                            setShowAccountTxCategoryPicker(false);
+                          }}
                           style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
                         >
                           <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>

@@ -451,7 +451,7 @@ export const UnifiedAccountEditorModal = memo(function UnifiedAccountEditorModal
         setLocalError(externalError || 'Unable to save debt account.');
       }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to save debt account.');
+      setLocalError(err instanceof Error && err.message ? err.message : 'Unable to save debt account.');
     } finally {
       actionBusyRef.current = false;
       setSaving(false);

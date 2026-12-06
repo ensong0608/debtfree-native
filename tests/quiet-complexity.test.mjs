@@ -85,7 +85,7 @@ test('milestone payloads skip already notified IDs and all output when disabled'
 test('transaction CSV uses RFC-4180 quote escaping', () => {
   const tx = { id: 'tx1', date: '2026-01-01', source: 'manual', accountId: 'debt1', category: 'purchase', payee: 'Cafe, "North"', amount: money(12.34), memo: 'first line\nsecond', deletedAt: null };
   const csv = buildTransactionsCsv([tx], [{ id: 'debt1', name: 'Card' }], [], 'USD');
-  assert.equal(csv, 'Date,Type,AccountOrBill,Category,Payee,Amount,Memo\r\n2026-01-01,manual,Card,purchase,"Cafe, ""North""",12.34,"first line\nsecond"');
+  assert.equal(csv, 'Date,Type,AccountOrBill,Category,Payee,Amount,Memo,Purchase Tag\r\n2026-01-01,manual,Card,purchase,"Cafe, ""North""",12.34,"first line\nsecond",');
 });
 
 test('bank CSV parses both date formats, flags matching duplicates, and keeps distinct same-day payees', () => {

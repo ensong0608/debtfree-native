@@ -1,3 +1,5 @@
+// @ts-ignore TS5097
+import { formatPurchaseTagLabel } from './purchase-tags.ts';
 // @ts-ignore TS5097: direct Node tests load TypeScript modules by extension.
 import { type LedgerTransaction, type TransactionCategory } from './ledger.ts';
 import type { HistorySortOption, HistoryTransactionTypeFilter, TransactionsDateFilter } from '../components/TabShellContext';
@@ -123,6 +125,7 @@ export function filterTransactionsByHistoryCriteria(params: {
         tx.payee.toLowerCase().includes(trimmedSearch) ||
         tx.category.toLowerCase().includes(trimmedSearch) ||
         categoryLabel.includes(trimmedSearch) ||
+        formatPurchaseTagLabel(tx.purchaseTag).toLowerCase().includes(trimmedSearch) ||
         Boolean(tx.memo?.toLowerCase().includes(trimmedSearch));
       const matchesExtra = extraSearchText ? extraSearchText(tx).toLowerCase().includes(trimmedSearch) : false;
       if (!matchesDefault && !matchesExtra) return false;

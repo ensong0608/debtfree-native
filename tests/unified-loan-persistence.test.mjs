@@ -1,5 +1,6 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { registerHooks, createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -39,8 +40,12 @@ beforeEach(()=>{
    if(name==='debtfree_get_household_settings')return {data:{status:'ok',householdId:'shared',role:'owner',membershipVersion:'7',revision:f.revision,settings:f.settings},error:null};
    assert.equal(name,'debtfree_upsert_household_loan_atomic','must never fall back to a sequential save');
    assert.equal(args.p_expected_settings_revision,3);
-   assert.equal(args.p_expected_version,2);
+   assert.equal(args.p_expected_version,f.current.debts.some(d=>d.id===loan.id)?2:null);
    assert.equal(args.p_idempotency_key,loan.id);
+   if(f.mode==='unrelated') args.p_settings.strategy='custom';
+   const owned=['obligationSchedules','mortgageEscrowByDebtId','mortgageExtraPaymentByDebtId','loanBillPairingByDebtId','debtPaymentSplitPlansByDebtId','billPaymentSplitPlansByBillId',...(f.guard===7?['loanPaymentBreakdownByDebtId']:[])];
+   const unrelated=value=>Object.fromEntries(Object.entries(value).filter(([key])=>!owned.includes(key)));
+   if (!isDeepStrictEqual(unrelated(args.p_settings),unrelated(f.settings))) return {data:null,error:{code:'22023',message:'Unrelated household settings changed in loan save'}};
    if(f.mode==='missing')return {data:null,error:{code:'PGRST202',message:'missing RPC'}};
    if(f.mode==='reject')return {data:null,error:{code:'42501',message:'denied'}};
    f.row={...args.p_debt,version:3,created_at:loan.createdAt,updated_at:'2026-11-14T00:00:00Z'};
@@ -52,9 +57,10 @@ beforeEach(()=>{
   }
  };
 });
-function save(){
- const debt={...loan,minimumPayment:1200,dueDay:20};
+function save(category='Auto loan', breakdown){
+ const debt={...loan,category,minimumPayment:1200,dueDay:20};
  const patch=prepareUnifiedLoanSettings({current:f.current,debt,bills:[],today:'2026-11-14',currency:'USD'});
+ if (breakdown) patch.loanPaymentBreakdownByDebtId={...patch.loanPaymentBreakdownByDebtId,[loan.id]:breakdown};
  return upsertUserDebt(f.current,debt,patch);
 }
 
@@ -102,4 +108,40 @@ test('legacy conversion requires a server bill revision and sends the reviewed s
  assert.equal(f.lastArgs.p_legacy_bill_proof.amountMinor,100000);
  assert.equal(saved.loanBillPairingByDebtId[loan.id].canonical,true);
  assert.equal(saved.loanBillPairingByDebtId[loan.id].billId,bill.id);
+});
+
+for (const category of ['Mortgage','Auto loan']) {
+ for (const guard of [6,7]) test(`${category} creation preserves legacy settings under ${guard}-key guard`,async()=>{
+  f.current.debts=[]; f.guard=guard;
+  f.settings={householdId:'shared',householdName:'Synthetic',currencyCode:'USD',householdTimeZone:'America/Los_Angeles',strategy:'snowball',primaryMonthlyIncome:1234};
+  const baseline=structuredClone(f.settings);
+  const saved=await save(category);
+  assert.equal(saved.settingsRevision,4); assert.equal(f.row.category,category);
+  const {obligationSchedules,...unchanged}=f.settings;
+  assert.deepEqual(unchanged,baseline);
+  assert.equal(Object.hasOwn(f.settings,'loanPaymentBreakdownByDebtId'),false);
+  assert.ok(f.settings.obligationSchedules['debt:'+loan.id]);
+ });
+ for (const operation of ['creation','update']) test(`${category} ${operation} breakdown preserves another debt breakdown`,async()=>{
+  if (operation==='creation') f.current.debts=[]; f.guard=7;
+  f.settings.loanPaymentBreakdownByDebtId={other:{principal:2,interest:1}};
+  await save(category,{principal:1000,interest:200});
+  assert.deepEqual(f.settings.loanPaymentBreakdownByDebtId.other,{principal:2,interest:1});
+  assert.deepEqual(f.settings.loanPaymentBreakdownByDebtId[loan.id],{principal:1000,interest:200});
+ });
+}
+test('stale baseline rejects before sending a write',async()=>{
+ f.revision=4; await assert.rejects(save(),{name:'DebtWriteConflictError'});
+ assert.deepEqual(f.calls,['debtfree_get_household_settings']); assert.equal(f.row,null);
+});
+test('rejected save leaves debt and schedule unwritten',async()=>{
+ f.current.debts=[]; f.mode='reject'; const prior=structuredClone(f.settings);
+ await assert.rejects(save(),{name:'DebtWriteFailedError'});
+ assert.equal(f.row,null); assert.deepEqual(f.settings,prior);
+});
+
+test('unrelated setting mutation is rejected without debt or settings writes',async()=>{
+ f.current.debts=[]; f.mode='unrelated'; const prior=structuredClone(f.settings);
+ await assert.rejects(save(),{name:'DebtWriteFailedError'});
+ assert.equal(f.row,null); assert.deepEqual(f.settings,prior); assert.equal(f.revision,3);
 });

@@ -78,6 +78,7 @@ import {
   loadUserOnboardingData,
 } from '../onboarding-storage';
 import { type LedgerTransaction, type ReconciliationAnchor, classifyCategoryDirection, isPaidOffAccountArchived } from '../finance/ledger';
+import { formatPurchaseTagLabel, resolveTransactionPurchaseTag } from '../finance/purchase-tags';
 import { transactionHasBillId } from '../finance/bill-identity';
 import { type RecurringBill } from '../finance/recurring-bills';
 import {
@@ -86,6 +87,7 @@ import {
   calculateMonthlyCashflow,
   calculateMonthlyCategoryRollovers,
   calculateSafeExtraToday,
+  calculateSafeExtraVariableCapOverage,
   calculateSafeToSpendSummary,
   resolveSafeToSpendDisplay,
   selectDebtPlanCommitment,
@@ -701,11 +703,11 @@ export function HomeScreen({
       historicalBillIdsByDebtId: historicalLoanBillIds,
       currencyCode,
     });
-    const variableCapOverage = expenses.categories.reduce((sum, category) => {
-      const cap = onboardingData.variableCategoryCaps?.[category.categoryKey];
-      const effectiveCap = rollovers[category.categoryKey]?.effectiveCap ?? cap;
-      return sum + (effectiveCap != null && effectiveCap > 0 ? Math.max(0, category.amount - effectiveCap) : 0);
-    }, 0);
+    const singlePurchases = summarizeSinglePurchases(transactions, month, currencyCode);
+    const variableCapOverage = calculateSafeExtraVariableCapOverage({
+      categories: expenses.categories, variableCategoryCaps: onboardingData.variableCategoryCaps,
+      rolloverSummaries: rollovers, singlePurchaseTxIds: new Set(singlePurchases.items.map(tx => tx.id)), currencyCode,
+    });
     const goalContributions = trackingMode === 'debt'
       ? 0
       : savingsGoals
@@ -717,7 +719,7 @@ export function HomeScreen({
       monthlyDebtPlanPayment: plan.monthlyTotalPayment,
       unifiedLoans,
       pairedDebtMinimums: unifiedLoans.filter(loan => loan.category === 'Auto loan').reduce((sum, loan) => sum + loan.minimumPayment, 0),
-      singlePurchasesTotal: summarizeSinglePurchases(transactions, month, currencyCode).total,
+      singlePurchasesTotal: singlePurchases.total,
       currencyCode,
     });
     return calculateSafeExtraToday({ remainingMonthlyCashflow: cashflow.remainingFreeCashflow, unsettled14dObligations: safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0), variableCapOverage, goalContributions, currencyCode });
@@ -1352,15 +1354,17 @@ export function HomeScreen({
       }
       return saved;
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to save debt account.');
+      setLocalError(err instanceof Error && err.message ? err.message : 'Unable to save debt account.');
       return false;
     }
   }, [clearErrors, saveDebtRecord]);
 
-  const handleSaveNewDebt = useCallback(
-    (draft: DebtDetailsDraft) => handleSaveDebt(null, draft),
-    [handleSaveDebt],
-  );
+  const handleSaveNewDebt = useCallback(async (draft: DebtDetailsDraft): Promise<boolean> => {
+    clearErrors();
+    const saved = await saveDebtRecord(null, draft, { isDraftFlow: true });
+    if (saved) setDebtEditorSession(null);
+    return saved;
+  }, [clearErrors, saveDebtRecord]);
 
   const handleDeleteDebt = useCallback(async (debtId: string) => {
     if (savingRef.current) return;
@@ -2918,6 +2922,7 @@ export function HomeScreen({
                                 const isCashInflow = tx.category === 'cash_deposit' || tx.category === 'goal_withdrawal';
                                 const isCashTransfer = tx.category === 'transfer';
                                 const isPayment = dir === 'decrease_debt';
+                                const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
                                 const txDebt = tx.accountId ? debtById.get(tx.accountId) : undefined;
                                 const txCash = tx.cashAccountId ? cashAccountById.get(tx.cashAccountId) : undefined;
                                 const rawAccountLabel = txDebt?.name ?? txCash?.name;
@@ -2987,6 +2992,7 @@ export function HomeScreen({
                                       <View style={{ flex: 1, minWidth: 0 }}>
                                         <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
                                           <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{titleLabel}</Text>
+                                          {purchaseTag ? <View style={ui.badge}><Text style={ui.badgeText}>{formatPurchaseTagLabel(purchaseTag)}</Text></View> : null}
                                           {tx.isPending ? (
                                             <View style={[ui.badge, { backgroundColor: isLight ? '#FEF3C7' : '#2D2514', borderColor: isLight ? '#F59E0B' : '#FBBF24', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
                                               <Text style={[ui.badgeText, { color: isLight ? '#B45309' : '#FBBF24', fontSize: 11.5 }]}>Pending</Text>

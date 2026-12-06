@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { formatPurchaseTagLabel, resolveTransactionPurchaseTag } from '../finance/purchase-tags';
 import { AmountText } from '../components/AmountText';
 import { Alert, Keyboard, StyleSheet, Switch, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
@@ -1118,9 +1119,12 @@ function BudgetScreenInner({
         ...item,
         details: expenseSummary.categories.find(category => category.categoryKey === item.categoryKey),
       }));
-    const chargeCategory = expenseSummary.categories.find(category =>
-      category.categoryKey === 'charges' && category.items.length > 0,
-    );
+    const chargeItems = expenseSummary.categories.flatMap(category => category.items.filter(tx =>
+      category.categoryKey === 'charges' || (resolveTransactionPurchaseTag(tx, allDebtById) !== null && tx.accountId !== null),
+    ));
+    const chargeCategory = chargeItems.length > 0
+      ? { categoryKey: 'charges', subtitle: `${chargeItems.length} transactions`, items: chargeItems }
+      : null;
 
     const expenseAccents = [
       getAppearancePalette(themeStyle, 'green', isLight).brand,
@@ -1200,6 +1204,8 @@ function BudgetScreenInner({
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text numberOfLines={1} style={ui.text}>{rowTitle}</Text>
                 <Text numberOfLines={1} style={ui.small}>{rowDetail}</Text>
+                {tx.memo ? <Text style={ui.small}>{tx.memo}</Text> : null}
+                {resolveTransactionPurchaseTag(tx, allDebtById) ? <View style={ui.badge}><Text style={ui.badgeText}>{formatPurchaseTagLabel(resolveTransactionPurchaseTag(tx, allDebtById)!)}</Text></View> : null}
               </View>
               <AmountText style={ui.value} value={formatCurrency(moneyToMajor(tx.amount), currencySymbol)} />
               {!accountOnly && onOpenPurchase ? <AppIcon name="chevronRight" size={14} color={palette.brand} /> : null}

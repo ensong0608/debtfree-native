@@ -11,6 +11,7 @@ import { currentHouseholdMonth } from '../finance/calendar';
 import { classifyCategoryDirection, type LedgerTransaction } from '../finance/ledger';
 import { moneyToMajor } from '../finance/money';
 import { getTransactionCycleDate } from '../finance/payment-matching';
+import { formatPurchaseTagLabel, isPurchaseTag, transactionHasAnyBillMarker } from '../finance/purchase-tags';
 import {
   DEBT_ACCOUNT_TYPE_FILTER_OPTIONS,
   HISTORY_SORT_OPTIONS,
@@ -24,6 +25,7 @@ import { formatCurrency } from '../onboarding-domain';
 
 /** Account-scoped Transactions panel matching History controls (date range, search, type filter, 4-way sort) without account selection. */
 export const DebtAccountTransactionsPanel = memo(function DebtAccountTransactionsPanel({
+  accountCategory,
   accountTransactions,
   currencySymbol,
   householdTimeZone,
@@ -31,6 +33,7 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
   hasAddTransaction,
   onSelectTransaction,
 }: {
+  accountCategory?: string;
   accountTransactions: readonly LedgerTransaction[];
   currencySymbol: string;
   householdTimeZone?: string;
@@ -403,6 +406,7 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
             const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
             const displayPayee = isPaymentLike ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : tx.payee;
             const displayCategory = formatTransactionCategoryLabel(tx.category);
+            const purchaseTag = accountCategory === 'Credit card' && tx.category === 'purchase' && isPurchaseTag(tx.purchaseTag) && !transactionHasAnyBillMarker(tx) ? tx.purchaseTag : null;
             const cycleDate = getTransactionCycleDate(tx);
             const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
               ? ` \u00b7 For ${formatShortDate(cycleDate)}`
@@ -412,6 +416,11 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
                 <View style={{ flex: 1 }}>
                   <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
                     <Text style={[ui.heading, { fontSize: 16 }]}>{displayPayee}</Text>
+                    {purchaseTag ? (
+                      <View style={[ui.badge, { backgroundColor: palette.tint, paddingVertical: 2, paddingHorizontal: 8 }]}>
+                        <Text style={[ui.badgeText, { color: palette.brand, fontSize: 12 }]}>{formatPurchaseTagLabel(purchaseTag)}</Text>
+                      </View>
+                    ) : null}
                     {tx.isPending ? (
                       <View style={[ui.badge, { backgroundColor: '#38321E', borderColor: '#F2C94C', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 8 }]}>
                         <Text style={[ui.badgeText, { color: '#F2C94C', fontSize: 12 }]}>Pending</Text>

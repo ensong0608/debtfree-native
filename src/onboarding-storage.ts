@@ -471,7 +471,7 @@ export async function loadUserOnboardingData(
   return verified;
 }
 
-async function assertStoredCurrencyUnchanged(data: UserOnboardingData): Promise<void> {
+async function assertStoredCurrencyUnchanged(data: UserOnboardingData): Promise<Record<string, unknown> | undefined> {
   if (isLocalAcceptanceOwner(data.userId)) return;
   const nextCurrency = resolveCurrencyOption(data).code;
   const { data: sessionResult, error } = await getSupabaseClient().auth.getSession();
@@ -496,7 +496,7 @@ async function assertStoredCurrencyUnchanged(data: UserOnboardingData): Promise<
   }
   const priorHouseholdCurrency = resolveCurrencyOption({ ...data, ...settingsObj }).code;
   const priorUser = { ...data, currencyCode: priorHouseholdCurrency };
-  if (priorHouseholdCurrency === nextCurrency) return;
+  if (priorHouseholdCurrency === nextCurrency) return payload!;
   const records = await loadFinanceRecords({
     session: sessionResult.session,
     userId: data.userId,
@@ -512,6 +512,7 @@ async function assertStoredCurrencyUnchanged(data: UserOnboardingData): Promise<
     reconciliationAnchors: records.reconciliationAnchors,
     complete: true,
   });
+  return payload!;
 }
 
 /** The database, not a client timestamp, must decide whether settings may be updated. */
@@ -1001,7 +1002,7 @@ export async function upsertUserDebt(
   if (!householdContext || householdContext.userId !== current.userId || householdContext.householdId !== current.householdId) {
     throw new OnboardingDataUnavailableError('A verified household context is required to change debt accounts.');
   }
-  await assertStoredCurrencyUnchanged(current);
+  const baseline = await assertStoredCurrencyUnchanged(current);
   await assertAuthenticatedUser(current.userId);
   const debtId = debtInput.id ?? Crypto.randomUUID();
   const existing = current.debts.find(d => d.id === debtId);
@@ -1021,7 +1022,27 @@ export async function upsertUserDebt(
   };
   const debtRow = { ...values, id: debtId, user_id: current.userId, household_id: current.householdId };
   const supabase = getSupabaseClient();
-  const desiredLoanSettings = atomicLoanSettings ? persistedHouseholdSettings({ ...current, ...atomicLoanSettings }) : null;
+  let desiredLoanSettings: Record<string, unknown> | null = null;
+  if (atomicLoanSettings) {
+    if (!baseline || !Number.isSafeInteger(baseline.revision)) throw new OnboardingDataUnavailableError('Saved settings revision is unavailable.');
+    if (baseline.revision !== revisionOf(current)) throw new DebtWriteConflictError('Household settings changed on another device. Reload before editing again.');
+    const serverSettings = baseline.settings as Record<string, unknown>;
+    desiredLoanSettings = { ...serverSettings };
+    const overlayEntry = (field: keyof UnifiedLoanSettings, key: string) => {
+      const source = atomicLoanSettings[field] as Record<string, unknown> | undefined;
+      const original = serverSettings[field];
+      const map = original && typeof original === 'object' && !Array.isArray(original) ? { ...original as Record<string, unknown> } : {};
+      if (source && Object.hasOwn(source, key)) map[key] = source[key];
+      else delete map[key];
+      if (Object.keys(map).length || original !== undefined || (source && Object.hasOwn(source, key))) desiredLoanSettings![field] = map;
+    };
+    overlayEntry('obligationSchedules', 'debt:' + debtId);
+    for (const field of ['mortgageEscrowByDebtId', 'mortgageExtraPaymentByDebtId', 'loanBillPairingByDebtId', 'debtPaymentSplitPlansByDebtId'] as const) overlayEntry(field, debtId);
+    const oldBreakdowns = serverSettings.loanPaymentBreakdownByDebtId as Record<string, unknown> | undefined;
+    if (canonicalJson(oldBreakdowns?.[debtId]) !== canonicalJson(atomicLoanSettings.loanPaymentBreakdownByDebtId?.[debtId])) overlayEntry('loanPaymentBreakdownByDebtId', debtId);
+    const relation = current.loanBillPairingByDebtId?.[debtId];
+    if (relation?.status === 'linked' && relation.billId) overlayEntry('billPaymentSplitPlansByBillId', relation.billId);
+  }
   const response = await Promise.resolve(supabase.rpc(atomicLoanSettings ? 'debtfree_upsert_household_loan_atomic' : 'debtfree_upsert_household_debt_atomic', {
     p_household_id: current.householdId,
     p_expected_membership_version: householdContext.membershipVersion,
