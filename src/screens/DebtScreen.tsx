@@ -3196,6 +3196,8 @@ export const DebtScreen = memo(function DebtScreen({
               scale={detailFabScale}
               translateX={detailFabTranslateX}
               translateY={detailFabTranslateY}
+              bottom={bottomInsetPadding(insets.bottom, 18)}
+              right={16}
             />
           ) : null}
         </View>}

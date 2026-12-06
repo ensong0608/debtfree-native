@@ -197,6 +197,9 @@ export function FloatingAddButton({
   translateX,
   translateY,
   open = false,
+  bottom = 18,
+  right = 18,
+  style,
 }: {
   open?: boolean;
   onPress: () => void;
@@ -205,6 +208,9 @@ export function FloatingAddButton({
   scale?: Animated.Value;
   translateX?: Animated.Value;
   translateY?: Animated.Value;
+  bottom?: number;
+  right?: number;
+  style?: StyleProp<ViewStyle>;
 }) {
   const { isLight, isInspire, palette, ctaBg, ctaFg } = useNativeAppearance();
   const transforms: (
@@ -218,14 +224,14 @@ export function FloatingAddButton({
   return (
     <Animated.View
       pointerEvents="box-none"
-      style={{
+      style={[{
         position: 'absolute',
-        right: 18,
-        bottom: 18,
+        right,
+        bottom,
         opacity,
         transform: transforms.length > 0 ? transforms : undefined,
         zIndex: 20,
-      }}
+      }, style]}
     >
       <Pressable
         accessibilityRole="button"
