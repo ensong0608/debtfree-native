@@ -519,8 +519,13 @@ BEGIN
   v_new_category := pg_catalog.btrim(COALESCE(p_tx ->> 'category', ''));
   v_new_payee := pg_catalog.btrim(COALESCE(p_tx ->> 'payee', ''));
   v_new_memo := NULLIF(pg_catalog.btrim(COALESCE(p_tx ->> 'memo', '')), '');
-  v_purchase_tag := NULLIF(pg_catalog.btrim(p_tx ->> 'purchase_tag'), '');
-  IF v_purchase_tag IS NOT NULL AND v_purchase_tag NOT IN ('groceries', 'shopping') THEN
+  IF p_tx ? 'purchase_tag' THEN
+    v_purchase_tag := NULLIF(pg_catalog.btrim(p_tx ->> 'purchase_tag'), '');
+  ELSE
+    v_purchase_tag := v_old_tx.purchase_tag;
+  END IF;
+  IF v_purchase_tag IS NOT NULL AND p_tx ? 'purchase_tag'
+     AND v_purchase_tag NOT IN ('groceries', 'shopping') THEN
     RAISE EXCEPTION 'Invalid purchase tag' USING ERRCODE = '22023';
   END IF;
   IF v_purchase_tag IS NOT NULL AND (
@@ -531,7 +536,10 @@ BEGIN
           AND household_id = p_household_id AND category = 'Credit card'
       )))
   ) THEN
-    RAISE EXCEPTION 'Purchase tag is only allowed on standalone debit spending or credit card purchases' USING ERRCODE = '22023';
+    IF p_tx ? 'purchase_tag' THEN
+      RAISE EXCEPTION 'Purchase tag is only allowed on standalone debit spending or credit card purchases' USING ERRCODE = '22023';
+    END IF;
+    v_purchase_tag := NULL;
   END IF;
 
   v_new_source := COALESCE(NULLIF(pg_catalog.btrim(p_tx ->> 'source'), ''), v_old_tx.source);
@@ -2289,7 +2297,8 @@ BEGIN
     v_tx_cat := v_elem ->> 'category';
     v_tx_payee := pg_catalog.btrim(v_elem ->> 'payee');
     v_tx_memo := NULLIF(pg_catalog.btrim(v_elem ->> 'memo'), '');
-    v_purchase_tag := NULLIF(pg_catalog.btrim(v_elem ->> 'purchaseTag'), '');
+    v_purchase_tag := NULLIF(pg_catalog.btrim(CASE WHEN v_elem ? 'purchaseTag'
+      THEN v_elem ->> 'purchaseTag' ELSE v_elem ->> 'purchase_tag' END), '');
   IF v_purchase_tag IS NOT NULL AND v_purchase_tag NOT IN ('groceries', 'shopping') THEN
     RAISE EXCEPTION 'Invalid purchase tag' USING ERRCODE = '22023';
   END IF;
@@ -2340,7 +2349,17 @@ BEGIN
       savings_goal_id = EXCLUDED.savings_goal_id,
       date = EXCLUDED.date, applies_to_date = EXCLUDED.applies_to_date,
       amount = EXCLUDED.amount, category = EXCLUDED.category,
-      payee = EXCLUDED.payee, memo = EXCLUDED.memo, purchase_tag = EXCLUDED.purchase_tag,
+      payee = EXCLUDED.payee, memo = EXCLUDED.memo,
+      purchase_tag = CASE
+        WHEN p_mode = 'merge' AND NOT (v_elem ? 'purchaseTag' OR v_elem ? 'purchase_tag') THEN
+          CASE WHEN COALESCE(EXCLUDED.memo, '') !~* '\[bill:[^\]]+\]'
+            AND ((EXCLUDED.category = 'debit_spending' AND EXCLUDED.account_id IS NULL)
+              OR (EXCLUDED.category = 'purchase' AND EXCLUDED.account_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM public.debts WHERE id = EXCLUDED.account_id
+                  AND household_id = p_household_id AND category = 'Credit card'
+              ))) THEN transactions.purchase_tag ELSE NULL END
+        ELSE EXCLUDED.purchase_tag
+      END,
       source = EXCLUDED.source, reconciled = EXCLUDED.reconciled,
       updated_at = pg_catalog.now(), deleted_at = EXCLUDED.deleted_at,
       principal_amount = EXCLUDED.principal_amount, interest_amount = EXCLUDED.interest_amount,
