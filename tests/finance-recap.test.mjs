@@ -250,11 +250,26 @@ test('unknown loan split is not treated as confirmed principal and yields honest
   assert.equal(emptyRecap.accountHealth.headline, 'Record a payment this month to see your progress.');
 });
 
-test('MonthlyRecapView uses Paid down wording, slim 3-month picker, AccountMark logos, filtered drilldown, and omits loan-split/escrow clutter', () => {
+test('MonthlyRecapView scopes paid down totals, milestones, scheduled dots, and preserves snapshot navigation', () => {
   const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
   assert.match(src, /Paid down/);
   assert.match(src, /\$\{paidCount\} of \$\{allScheduledRows\.length\} paid so far/);
+  assert.match(src, /useState<'non_mortgage' \| 'all'>\('non_mortgage'\)/);
+  assert.match(src, /'Cards & Loans'/);
+  assert.match(src, /'All Debt'/);
+  assert.match(src, /const hasMortgage = debts\.some\(debt => !isPaidOffAccountArchived\(debt, archivedPaidOffDebtIds\) && debt\.category === 'Mortgage'\)/);
+  assert.match(src, /const heroEndingBalance = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.endingBalance, 0\)/);
+  assert.match(src, /const heroDebtBalanceDown = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.netReduction, 0\)/);
+  assert.match(src, /const paidPercent = \(\(totalStarting - totalRemaining\) \/ totalStarting\) \* 100/);
+  assert.match(src, /const target = \[25, 50, 75, 100\]\.find\(value => paidPercent < value\)/);
+  assert.match(src, /resolveMilestoneGapLabel\(accountRows, debts, effectiveScope, currencySymbol\)/);
+  assert.match(src, /if \(tx\.date\.slice\(0, 7\) <= month\) continue/);
+  assert.match(src, /const endingMinor = Math\.max\(0, currentMinor - afterDeltaMinor\)/);
+  assert.match(src, /endingBalance: row\.endingBalance/);
+  assert.match(src, /dots: allScheduledRows\.slice\(0, 8\)\.map\(row => row\.state\.status === 'paid'\)/);
+  assert.match(src, /healthStrip\.dots\.map\(\(paid, index\)/);
+  assert.doesNotMatch(src, /formatCurrency\(paidTotal[\s\S]*?chevronRight/);
   assert.match(src, /transactionsAccountIds: useMatched && latest\.accountId !== accountId \? \[\] : \[`debt:\$\{accountId\}`\]/);
   assert.match(src, /snapshotSelectedMonth: month/);
   assert.match(src, /accessibilityLabel=\{monthLong\}[\s\S]*?\{monthShort\}/);

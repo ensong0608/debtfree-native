@@ -1,6 +1,6 @@
 # DebtFree Native — Active Task Tracker
 
-- **Next Task ID:** `T-452`
+- **Next Task ID:** `T-453`
 - **Branch:** `BitLess/fix-loan-saves-snapshot-fields`
 - **Archive (`T-001..T-349`):** `C:\Development\AI-Infrastructure\memory\debtfree-native\TRACKER_ARCHIVE_T001_T349.md`
 - **Rule:** Keep this file **under 100 lines**. Archive completed milestones periodically.
@@ -8,6 +8,7 @@
 ---
 
 ## Active
+- **`T-452` (CHECKPOINTED — v59):** Snapshot `PAID DOWN` card adds `Cards & Loans` (default, excluding Mortgage) / `All Debt` (including Home/Mortgage) toggle when a mortgage exists, computes month-scoped `<start> → <end>` balances and as-of-month `"$X to Y% paid"` milestone gap (excluding later months like Dec when viewing Nov/Oct), and restores progress dots (removing `$paid → $total` amounts) on the clickable `"X of Y paid so far"` strip (`src/components/MonthlyRecapView.tsx`, `tests/finance-recap.test.mjs`).
 - **T-450/T-451 packaging (CHECKPOINTED — v58):** Local checkpoint commit created after manager clearance of historical sibling worktrees; signed Metro-free standalone preview APK v58 packaged and validated.
 - **`T-451` (CHECKPOINTED — v58):** Snapshot & Account Details polish: (1) `PAID DOWN` card beginning→ending balance line + `"to X% paid"` wording (`MonthlyRecapView.tsx`); (2) `paid so far` strip counting all scheduled obligations with `$paid → $total` summary & tap link to `Transactions > Scheduled` (`MonthlyRecapView.tsx`, `ProgressScreen.tsx`, `HomeScreen.tsx`); (3) Snapshot account row tap navigating to the actual transaction month/record (e.g. Nov when paid earlier for Dec cycle); (4) tappable `Statement records` sparkline dots showing date & balance callout (`DebtScreen.tsx`); (5) `Promotional APR` ON/OFF `Switch` hiding promo fields when OFF (`DebtScreen.tsx`). Modified: `MonthlyRecapView.tsx`, `ProgressScreen.tsx`, `HomeScreen.tsx`, `DebtScreen.tsx`, `tests/finance-recap.test.mjs`.
 - **`T-450` (CHECKPOINTED — v58):** Budget item Frequency switch initializes OFF for saved monthly schedules and follows saved non-monthly cadence; dismissing the Add Budget sheet, Home/Auto account editor, or bill/limit/income child editor clears the full Add Budget flow. Modified: `src/screens/BudgetScreen.tsx`, `tests/budget-editor-refinements.test.mjs`.
