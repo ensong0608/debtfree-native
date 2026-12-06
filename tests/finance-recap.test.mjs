@@ -15,6 +15,7 @@ registerHooks({ resolve(specifier, context, next) {
 const {
   resolveDefaultRecapMonth,
   resolveFirstTrackedMonth,
+  resolveSnapshotAccountPaymentLabel,
   summarizeMonthlyDebtRecap,
   summarizeMonthlyDebtRecapTrend,
 } = await import('../src/finance/recap.ts');
@@ -130,16 +131,43 @@ test('first tracked month is earliest confirmed linked debt activity, capped at 
   assert.equal(resolveFirstTrackedMonth([], debts, '2026-11'), '2026-11');
 });
 
-test('default month selects latest completed tracked month, falling back to current', () => {
+test('fresh Snapshot entry defaults to current month while prior tracked months remain selectable', () => {
   const transactions = [
     tx('payment', 10, '2026-08'),
     tx('payment', 10, '2026-10', 'a', { isPending: true }),
     tx('payment', 10, '2026-11', 'other'),
     tx('payment', 10, '2026-12'),
   ];
-  assert.equal(resolveDefaultRecapMonth(transactions, debts, '2026-11'), '2026-08');
+  assert.equal(resolveDefaultRecapMonth(transactions, debts, '2026-11'), '2026-11');
+  assert.equal(resolveFirstTrackedMonth(transactions, debts, '2026-11'), '2026-08');
   assert.equal(resolveDefaultRecapMonth([tx('payment', 10, '2026-11')], debts, '2026-11'), '2026-11');
   assert.equal(resolveDefaultRecapMonth([], debts, '2026-11'), '2026-11');
+});
+
+test('Snapshot account payment labels use confirmed payments and scheduled commitments only', () => {
+  const card = debts[0];
+  const loan = { id: 'loan', name: 'Loan', category: 'Auto loan', minimumPayment: 300 };
+  const row = (debt, { status = 'unpaid', required = 100, paid = 0, kind = 'debt' } = {}) => ({
+    id: `${kind}:${debt.id}`, kind, dueCycleMonth: '2026-11', requiredAmount: moneyFromMajor(required, 'USD'),
+    debt: kind === 'debt' ? debt : undefined,
+    bill: kind === 'bill' ? { id: 'paired-bill' } : undefined,
+    state: { status, confirmedMatch: { totalPaid: moneyFromMajor(paid, 'USD') } },
+  });
+  const label = (debt, scheduledRow, confirmedPaid = 0) => resolveSnapshotAccountPaymentLabel({
+    debt, month: '2026-11', currencyCode: 'USD', currencySymbol: '$', confirmedPaid, scheduledRow,
+  });
+
+  assert.equal(label(card, row(card)), 'Min $100.00');
+  assert.equal(label(loan, row(loan)), 'Due $100.00');
+  assert.equal(label(loan, row(loan, { kind: 'bill' })), 'Due $100.00');
+  assert.equal(label(card, row(card, { status: 'paid', required: 50, paid: 125 }), 100), 'Paid $125.00');
+  assert.equal(label(loan, row(loan, { status: 'paid', required: 300, paid: 350 }), 300), 'Paid $350.00');
+  const pendingRecap = summarize([tx('payment', 95, '2026-11', card.id, { isPending: true })]);
+  const pendingConfirmedPaid = pendingRecap.accountBreakdowns.find(account => account.accountId === card.id)?.paid ?? 0;
+  assert.equal(label(card, row(card), pendingConfirmedPaid), 'Min $100.00');
+  assert.equal(label(card, undefined), null);
+  assert.equal(label(card, undefined, 0), null);
+  assert.equal(label(card, undefined, 45), 'Paid $45.00');
 });
 
 test('mortgage and auto loan balance changes use principal only, separate interest/escrow, and reflect balance adjustments', () => {

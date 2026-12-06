@@ -471,6 +471,14 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.match(recapSrc, /\{healthStrip\.label\}/);
   assert.doesNotMatch(recapSrc, /Ending debt balance|\{positive\(endingDebtBalance\)\}/);
   assert.match(recapSrc, /\$\{monthShort\} Transactions[\s\S]*?accountRows\.map/);
+  assert.match(recapSrc, /\{account\.paymentLabel\}/);
+  assert.doesNotMatch(recapSrc, /positive\(account\.endingBalance\)/);
+  assert.match(recapSrc, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
+  assert.match(recapSrc, /Paid down/);
+  assert.match(recapSrc, /<AppIcon name="chevronLeft"/);
+  assert.match(recapSrc, /<AppIcon name="chevronRight"/);
+  assert.match(recapSrc, /\$\{monthShort\} Transactions/);
+  assert.match(recapSrc, /onPress=\{\(\) => handleOpenAccount\(account\.accountId\)\}/);
   assert.match(recapSrc, /account\.netReduction > 0\s*\? `-\$\{money\(account\.netReduction\)\}`\s*:\s*account\.netReduction < 0\s*\? `\+\$\{money\(account\.netReduction\)\}`[\s\S]*?\{deltaText\}/);
   assert.doesNotMatch(recapSrc, /Loan split missing|Mortgage escrow/);
   assert.doesNotMatch(debtSrc, /MonthlyRecapView/);

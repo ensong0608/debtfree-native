@@ -15,6 +15,7 @@ import { getScheduledObligationRows } from '../finance/payment-matching';
 import {
   resolveDefaultRecapMonth,
   resolveFirstTrackedMonth,
+  resolveSnapshotAccountPaymentLabel,
   summarizeMonthlyDebtRecap,
   summarizeMonthlyDebtRecapTrend,
 } from '../finance/recap';
@@ -48,6 +49,7 @@ type SnapshotAccountRow = {
   netReduction: number;
   endingBalance: number;
   paid: number;
+  paymentLabel: string | null;
 };
 
 type AccountHealthStripState = {
@@ -212,12 +214,12 @@ export function MonthlyRecapView({
     return Math.max(0, Math.round((recap.totalDebtPaid / plannedMonthlyPayment) * 100));
   }, [plannedMonthlyPayment, recap.totalDebtPaid]);
 
-  const healthStrip = useMemo<AccountHealthStripState>(() => {
+  const scheduledRows = useMemo(() => {
     const asOfDate: DateOnly = today ?? (`${currentMonth}-01` as DateOnly);
     const pastMonths = monthDiff(month, currentMonth);
     const activeDebts = debts.filter(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
-    const linkedDebtBillIds = new Set(Object.values(loanBillPairingByDebtId));
-    const scheduledRows = getScheduledObligationRows({
+    const linkedBillToDebt = new Map(Object.entries(loanBillPairingByDebtId).map(([debtId, billId]) => [billId, debtId]));
+    return getScheduledObligationRows({
       debts: activeDebts,
       recurringBills,
       transactions,
@@ -229,8 +231,24 @@ export function MonthlyRecapView({
     }).filter(
       row =>
         row.dueCycleMonth === month &&
-        (row.kind === 'debt' || (row.kind === 'bill' && row.bill != null && linkedDebtBillIds.has(row.bill.id))),
+        (row.kind === 'debt' && row.debt != null || row.kind === 'bill' && row.bill != null && linkedBillToDebt.has(row.bill.id)),
     );
+  }, [today, currentMonth, month, debts, archivedPaidOffDebtIds, recurringBills, transactions, currencyCode, loanBillPairingByDebtId, historicalBillIdsByDebtId]);
+
+  const scheduledRowByDebtId = useMemo(() => {
+    const linkedBillToDebt = new Map(Object.entries(loanBillPairingByDebtId).map(([debtId, billId]) => [billId, debtId]));
+    const byDebtId = new Map<string, (typeof scheduledRows)[number]>();
+    for (const row of scheduledRows) {
+      const debtId = row.kind === 'debt' && row.debt
+        ? row.debt.id
+        : row.kind === 'bill' && row.bill ? linkedBillToDebt.get(row.bill.id) : undefined;
+      if (debtId && !byDebtId.has(debtId)) byDebtId.set(debtId, row);
+    }
+    return byDebtId;
+  }, [scheduledRows, loanBillPairingByDebtId]);
+
+  const healthStrip = useMemo<AccountHealthStripState>(() => {
+    const activeDebts = debts.filter(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
 
     const isCompletedMonth = month < currentMonth;
     if (scheduledRows.length > 0) {
@@ -274,16 +292,11 @@ export function MonthlyRecapView({
       dots: [],
     };
   }, [
-    today,
     currentMonth,
     month,
     debts,
     archivedPaidOffDebtIds,
-    loanBillPairingByDebtId,
-    recurringBills,
-    transactions,
-    currencyCode,
-    historicalBillIdsByDebtId,
+    scheduledRows,
     recap.accountBreakdowns,
     recap.hasActivity,
   ]);
@@ -325,6 +338,14 @@ export function MonthlyRecapView({
         netReduction: breakdown?.netReduction ?? 0,
         endingBalance,
         paid: breakdown?.paid ?? 0,
+        paymentLabel: resolveSnapshotAccountPaymentLabel({
+          debt,
+          month,
+          currencyCode,
+          currencySymbol,
+          confirmedPaid: breakdown?.paid ?? 0,
+          scheduledRow: scheduledRowByDebtId.get(debt.id),
+        }),
       });
     }
 
@@ -341,7 +362,7 @@ export function MonthlyRecapView({
       accountRows: rows,
       totalPositivePaydown: positivePaydown,
     };
-  }, [debts, transactions, month, currentMonth, currencyCode, recap.accountBreakdowns, archivedPaidOffDebtIds]);
+  }, [debts, transactions, month, currentMonth, currencyCode, currencySymbol, recap.accountBreakdowns, archivedPaidOffDebtIds, scheduledRowByDebtId]);
   void endingDebtBalance;
 
   const handleOpenMonthTransactions = () => {
@@ -841,9 +862,11 @@ export function MonthlyRecapView({
                     <Text style={{ fontSize: 12.5, fontWeight: '800', color: deltaColor, fontVariant: ['tabular-nums'] }}>
                       {deltaText}
                     </Text>
-                    <Text style={{ fontSize: 10.5, fontWeight: '600', color: palette.muted, marginTop: 2, fontVariant: ['tabular-nums'] }}>
-                      {positive(account.endingBalance)}
-                    </Text>
+                    {account.paymentLabel ? (
+                      <Text style={{ fontSize: 10.5, fontWeight: '600', color: palette.muted, marginTop: 2, fontVariant: ['tabular-nums'] }}>
+                        {account.paymentLabel}
+                      </Text>
+                    ) : null}
                   </View>
 
                   <AppIcon name="chevronRight" size={14} color={palette.muted} />
