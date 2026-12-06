@@ -1790,6 +1790,7 @@ export function HomeScreen({
       key={tx.id}
       tx={tx}
       debts={onboardingData.debts}
+      cashAccounts={cashAccounts}
       transactions={transactions}
       cashAccountCount={cashAccounts.length}
       recurringBills={recurringBills}
@@ -1805,7 +1806,7 @@ export function HomeScreen({
       onUpdateTransaction={onUpdateTransaction}
       onDeleteTransaction={onDeleteTransaction}
     />
-  ), [onboardingData.debts, transactions, cashAccounts.length, recurringBills, onboardingData.obligationSchedules, loanBillPairs, historicalLoanBillIds, onboardingData.mortgageEscrowByDebtId, currencyCode, currencySymbol, householdTimeZone, canEdit, onUpdateTransaction, onDeleteTransaction]);
+  ), [onboardingData.debts, cashAccounts, transactions, recurringBills, onboardingData.obligationSchedules, loanBillPairs, historicalLoanBillIds, onboardingData.mortgageEscrowByDebtId, currencyCode, currencySymbol, householdTimeZone, canEdit, onUpdateTransaction, onDeleteTransaction]);
 
   const renderDebt = useCallback((
     targetDebtId: string | null,

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { resolveTransactionPurchaseTag } from '../src/finance/purchase-tags.ts';
 import { encodeTransactionRow, decodeTransactionRow, matchesConfirmedTransactionRow } from '../src/finance/storage-domain.ts';
 import { summarizeMonthlyExpenses, calculateSafeExtraVariableCapOverage, calculateSafeToSpendSummary } from '../src/finance/budget.ts';
-import { validateLedgerTransaction } from '../src/finance/ledger.ts';
+import { calculateTransactionBalanceDelta, validateLedgerTransaction } from '../src/finance/ledger.ts';
 const card = { id: 'card', category: 'Credit card', balance: 100, minimumPayment: 10, dueDay: 1 };
 const debts = [card, { ...card, id: 'loan', category: 'Auto loan' }];
 const byId = new Map(debts.map(x => [x.id, x]));
@@ -52,4 +52,28 @@ test('backup and restore plan preserve tags and accept legacy transactions',()=>
  const ops=createRestorePlan(incoming,current,owner).operations.filter(x=>x.domain==='transactions');
  assert.equal(ops.find(x=>x.id==='a').incoming.purchaseTag,'shopping');
  assert.equal(ops.find(x=>x.id==='b').incoming.purchaseTag,undefined);
+});
+
+test('T-448: Groceries/Shopping credit-card charges increase debt, debit has $0 debt impact, and card payment reduces debt', () => {
+ const note = 'Weekly run';
+ const ccGroceries = tx('cc1', 'purchase', 'card', 6400, { purchaseTag: 'groceries', cashAccountId: null, memo: note });
+ const debitShopping = tx('db1', 'debit_spending', null, 3200, { purchaseTag: 'shopping', cashAccountId: 'chk-1', memo: note });
+ const cardPayment = tx('pmt1', 'payment', 'card', 6400, { purchaseTag: null });
+
+ assert.equal(calculateTransactionBalanceDelta(ccGroceries, 'Credit card').minorUnits, 6400);
+ assert.equal(resolveTransactionPurchaseTag(ccGroceries, byId), 'groceries');
+ assert.equal(ccGroceries.memo, note);
+
+ assert.equal(debitShopping.accountId, null);
+ assert.equal(debitShopping.cashAccountId, 'chk-1');
+ assert.equal(resolveTransactionPurchaseTag(debitShopping, byId), 'shopping');
+ assert.equal(debitShopping.memo, note);
+
+ assert.equal(calculateTransactionBalanceDelta(cardPayment, 'Credit card').minorUnits, -6400);
+ assert.equal(resolveTransactionPurchaseTag(cardPayment, byId), null);
+
+ const s = summary([ccGroceries, debitShopping, cardPayment]);
+ assert.equal(s.categories.find(x => x.categoryKey === 'custom:groceries').amount, 64);
+ assert.equal(s.categories.find(x => x.categoryKey === 'custom:shopping').amount, 32);
+ assert.equal(s.categories.find(x => x.categoryKey === 'debt').amount, 64);
 });

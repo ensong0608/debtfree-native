@@ -516,3 +516,79 @@ test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast
   // 7. Bulk Add visible accessible Close header matching sheet pattern
   assert.match(txSrc, /<SheetFormHeader title="Bulk add" centered onClose=\{closeBulkAdd\} closeLabel="Close bulk add" \/>/);
 });
+
+test('T-447: Add/Edit transaction forms keep details inline and preserve eligible stored tags', () => {
+  const source = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const addStart = source.indexOf('const AddTransactionModal =');
+  const editStart = source.indexOf('const EditTransactionModal =', addStart);
+  const add = source.slice(addStart, editStart);
+  const edit = source.slice(editStart);
+
+  assert.doesNotMatch(add, /More details \(Optional\)|recentPayees|Use recent purchase account|<PurchaseTagPills/);
+  assert.match(add, /Transaction category \*/);
+  assert.match(add, /label="Note \(Optional\)"|accessibilityLabel="Note \(Optional\)"/);
+  assert.match(add, /label="Paid from cash account \(optional\)"/);
+  assert.match(add, /label="Applies to payment cycle \(optional\)"/);
+  assert.match(add, /const \[splitEnabled, setSplitEnabled\] = useState\(false\)/);
+  assert.doesNotMatch(edit, /<PurchaseTagPills|>Source</);
+  assert.match(edit, /purchaseTag: editPurchaseTagEligible && editCatOption\.purchaseTag \? editCatOption\.purchaseTag : null/);
+  assert.match(edit, /\.\.\.tx,/);
+  assert.match(edit, /\{cycleDate \? <View style=\{groupedCardStyle\}>/);
+});
+
+test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account picker in Add/Edit', () => {
+  const txSrc = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const homeSrc = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+
+  const choicesStart = txSrc.indexOf('const CATEGORY_CHOICES');
+  const choicesEnd = txSrc.indexOf('];', choicesStart);
+  const choicesBlock = txSrc.slice(choicesStart, choicesEnd);
+  const labels = Array.from(choicesBlock.matchAll(/label:\s*'([^']+)'/g), m => m[1]);
+  assert.deepEqual(labels, [
+    'Payment',
+    'Purchase',
+    'Utilities',
+    'Subscription',
+    'Interest',
+    'Fee',
+    'Refund',
+    'Transfer',
+    'Cash / Debit',
+    'Groceries',
+    'Shopping',
+  ]);
+  assert.match(choicesBlock, /\{\s*label:\s*'Groceries',\s*category:\s*'debit_spending',\s*isDebt:\s*false,\s*purchaseTag:\s*'groceries'\s*\}/);
+  assert.match(choicesBlock, /\{\s*label:\s*'Shopping',\s*category:\s*'debit_spending',\s*isDebt:\s*false,\s*purchaseTag:\s*'shopping'\s*\}/);
+
+  const addStart = txSrc.indexOf('const AddTransactionModal =');
+  const editStart = txSrc.indexOf('const EditTransactionModal =', addStart);
+  const add = txSrc.slice(addStart, editStart);
+  const edit = txSrc.slice(editStart);
+
+  // No separate "Paid with" control; both Add and Edit reuse the Account * picker row & spendAccountDropdownOptions.
+  assert.doesNotMatch(txSrc, /Paid with/);
+  assert.match(txSrc, /!choice\.purchaseTag/);
+  assert.match(txSrc, /spendAccountDropdownOptions/);
+  assert.match(txSrc, /debt\.category === 'Credit card'/);
+  assert.match(txSrc, /value:\s*'cash:'/);
+  assert.match(txSrc, /label:\s*'Cash \/ Debit'/);
+
+  // Add modal Account * row, hidden cash-account dropdown on Groceries/Shopping, and split tag support.
+  assert.match(add, /isPurchaseTagCategory[\s\S]*?>Account \*</);
+  assert.match(add, /!isPurchaseTagCategory && \(CATEGORY_CHOICES\[newCategoryIdx\]\.category === 'debit_spending'/);
+  assert.match(add, /const resolvedCategory: TransactionCategory = isPurchaseTagCategory\s*\?\s*\(resolvedSpendAccount\?\.isCreditCard \? 'purchase' : 'debit_spending'\)/);
+  assert.match(add, /purchaseTag: partPurchaseTag/);
+
+  // Edit modal initializes Groceries/Shopping + spend account, hides Source, preserves tx.source & memo, and updates category/accounts.
+  assert.match(edit, /isPurchaseTag\(tx\.purchaseTag\)/);
+  assert.match(edit, /tx\.accountId \? `debt:\$\{tx\.accountId\}` : tx\.cashAccountId \? `cash:\$\{tx\.cashAccountId\}` : 'cash:'/);
+  assert.match(edit, /isEditPurchaseTagCategory[\s\S]*?>Account \*</);
+  assert.match(edit, /\$0 debt impact/);
+  assert.match(edit, /memo: editMemo\.trim\(\) \|\| undefined/);
+  assert.doesNotMatch(edit, />Source</);
+  assert.match(edit, /\.\.\.tx,/);
+
+  // Both TransactionsScreen and HomeScreen pass cashAccounts to TransactionDetailsSheet.
+  assert.match(txSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
+  assert.match(homeSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
+});
