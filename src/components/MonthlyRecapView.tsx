@@ -342,6 +342,7 @@ export function MonthlyRecapView({
       totalPositivePaydown: positivePaydown,
     };
   }, [debts, transactions, month, currentMonth, currencyCode, recap.accountBreakdowns, archivedPaidOffDebtIds]);
+  void endingDebtBalance;
 
   const handleOpenMonthTransactions = () => {
     setTabUiPreferences?.(current => ({
@@ -747,12 +748,12 @@ export function MonthlyRecapView({
         ) : null}
       </Card>
 
-      {/* 4. Full-width unified Ending debt balance + Accounts card */}
+      {/* 4. Monthly account breakdowns */}
       <Card style={{ borderRadius: 18, borderColor: palette.cardBorder, padding: 14 }}>
         <View
           style={{
             flexDirection: 'row',
-            alignItems: 'baseline',
+            alignItems: 'center',
             justifyContent: 'space-between',
             gap: 8,
             paddingBottom: accountRows.length > 0 ? 12 : 0,
@@ -760,26 +761,6 @@ export function MonthlyRecapView({
             borderBottomColor: palette.border,
           }}
         >
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>
-              Ending debt balance
-            </Text>
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-              style={{
-                fontSize: 21,
-                fontWeight: '900',
-                color: palette.text,
-                marginTop: 2,
-                fontVariant: ['tabular-nums'],
-              }}
-            >
-              {positive(endingDebtBalance)}
-            </Text>
-          </View>
-
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`View ${monthLong} transactions`}

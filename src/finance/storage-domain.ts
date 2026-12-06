@@ -84,6 +84,7 @@ export type SupabaseTransactionRow = {
   category: string;
   payee: string;
   memo: string | null;
+  purchase_tag?: string | null;
   source: string;
   reconciled: boolean;
   created_at: string;
@@ -103,7 +104,7 @@ export function matchesConfirmedTransactionRow(
   pending: SupabaseTransactionRow,
 ): boolean {
   const textFields = ['id', 'user_id', 'household_id', 'account_id', 'cash_account_id', 'to_cash_account_id',
-    'savings_goal_id', 'date', 'applies_to_date', 'category', 'payee', 'memo', 'source'] as const;
+    'savings_goal_id', 'date', 'applies_to_date', 'category', 'payee', 'memo', 'purchase_tag', 'source'] as const;
   if (textFields.some(field => (remote[field] ?? null) !== (pending[field] ?? null))) return false;
   if (remote.reconciled !== pending.reconciled) return false;
   const amounts = ['amount', 'principal_amount', 'interest_amount', 'escrow_amount', 'fee_amount'] as const;
@@ -229,7 +230,8 @@ export function encodeTransactionRow(
     amount: formattedAmount,
     category: tx.category,
     payee: tx.payee.trim(),
-    memo: tx.memo?.trim() ? tx.memo.trim() : null,
+    memo: tx.memo ?? null,
+    purchase_tag: tx.purchaseTag ?? null,
     source: tx.source,
     reconciled: Boolean(tx.reconciled),
     created_at: tx.createdAt,
@@ -298,6 +300,7 @@ export function decodeTransactionRow(
     category,
     payee: String(row.payee ?? '').trim(),
     memo: row.memo ?? undefined,
+    purchaseTag: row.purchase_tag === 'groceries' || row.purchase_tag === 'shopping' ? row.purchase_tag : null,
     source,
     reconciled: Boolean(row.reconciled),
     createdAt: String(row.created_at ?? ''),

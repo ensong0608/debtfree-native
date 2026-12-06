@@ -54,6 +54,13 @@ import { loadPayeeMemoryState, savePayeeMemoryState } from '../payee-memory-stor
 import { bottomInsetPadding } from '../components/bottom-inset';
 import { DEFAULT_TAB_UI_PREFERENCES, useSetTabUiPreferences, useTransactionsUiPreferences, type HistorySortOption, type HistoryTransactionTypeFilter, type TabUiPreferences, type TransactionsDateFilter } from '../components/TabShellContext';
 import { formatHistoryPeriodLabel, formatTransactionCategoryLabel, sortHistoryTransactions } from '../finance/transaction-history-filter';
+import {
+  PURCHASE_TAG_OPTIONS,
+  formatPurchaseTagLabel,
+  resolveTransactionPurchaseTag,
+  transactionHasAnyBillMarker,
+  type PurchaseTag,
+} from '../finance/purchase-tags';
 
 const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const HISTORY_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -111,8 +118,66 @@ type BulkAddRow = {
   date: string;
   payee: string;
   memo: string;
+  purchaseTag?: PurchaseTag | null;
   detailsOpen: boolean;
 };
+
+function isFormPurchaseTagEligible(
+  category: TransactionCategory,
+  debt?: Pick<DebtItem, 'category'> | null,
+): boolean {
+  if (category === 'debit_spending') return true;
+  if (category === 'purchase') return debt?.category === 'Credit card';
+  return false;
+}
+
+const PURCHASE_TAG_CHOICES: readonly { value: PurchaseTag | null; label: string }[] = [
+  { value: null, label: 'None' },
+  ...PURCHASE_TAG_OPTIONS.map(option => ({ value: option.value, label: option.label })),
+];
+
+function PurchaseTagPills({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: PurchaseTag | null;
+  onChange: (next: PurchaseTag | null) => void;
+  disabled?: boolean;
+}) {
+  const { palette } = useNativeAppearance();
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
+      {PURCHASE_TAG_CHOICES.map(option => {
+        const isSelected = value === option.value;
+        return (
+          <Pressable
+            key={option.value ?? 'none'}
+            accessibilityRole="button"
+            accessibilityLabel={`Tag: ${option.label}`}
+            accessibilityState={{ selected: isSelected, disabled }}
+            disabled={disabled}
+            onPress={() => onChange(option.value)}
+            style={{
+              minHeight: 32,
+              paddingHorizontal: 11,
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: isSelected ? palette.brand : palette.border,
+              backgroundColor: isSelected ? palette.tint : palette.surface,
+              justifyContent: 'center',
+              opacity: disabled ? 0.55 : 1,
+            }}
+          >
+            <Text style={{ color: isSelected ? palette.brand : palette.muted, fontSize: 12.5, fontWeight: isSelected ? '700' : '600' }}>
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
 
 const EMPTY_TRANSACTIONS: LedgerTransaction[] = [];
 const EMPTY_DEBTS: DebtItem[] = [];
@@ -143,6 +208,7 @@ type AccountQuickGroup = { key: AccountQuickGroupKey; label: string; options: Ac
 const TransactionHistoryRow = memo(function TransactionHistoryRow({
   tx,
   targetDebt,
+  debtById,
   cashAccountById,
   savingsGoalById,
   identifiedBillName,
@@ -156,6 +222,7 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
 }: {
   tx: LedgerTransaction;
   targetDebt: DebtItem | undefined;
+  debtById: Map<string, DebtItem>;
   cashAccountById: Map<string, CashAccount>;
   savingsGoalById: Map<string, SavingsGoal>;
   identifiedBillName: string | undefined;
@@ -190,6 +257,8 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
   const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
     ? ` · For ${formatShortMonthDay(cycleDate)}`
     : '';
+  const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
+  const showMemo = Boolean(tx.memo && !tx.memo.includes('[bill:') && tx.source !== 'recurring_bill');
 
   return (
     <Pressable
@@ -202,10 +271,24 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
           <View style={[ui.row, { gap: 10, flex: 1, minWidth: 0, alignItems: 'center' }]}>
             <AccountMark name={accountLabel} category={targetDebt?.category} size={34} />
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text numberOfLines={1} style={[ui.heading, { fontSize: 14.5, lineHeight: 18, fontWeight: '700', includeFontPadding: false }]}>{primaryLabel}</Text>
+              <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
+                <Text numberOfLines={1} style={[ui.heading, { fontSize: 14.5, lineHeight: 18, fontWeight: '700', includeFontPadding: false, flexShrink: 1 }]}>{primaryLabel}</Text>
+                {purchaseTag ? (
+                  <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border }}>
+                    <Text style={{ color: palette.brand, fontSize: 10.5, lineHeight: 13, fontWeight: '700', includeFontPadding: false }}>
+                      {formatPurchaseTagLabel(purchaseTag)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
               <Text numberOfLines={1} style={[ui.small, { fontSize: 11.5, lineHeight: 15, color: mutedColor, includeFontPadding: false }]}>
                 {`${accountLabel} - ${categoryLabel}${appliesTag}`}
               </Text>
+              {showMemo ? (
+                <Text numberOfLines={1} style={[ui.small, { fontSize: 11.5, lineHeight: 15, color: mutedColor, includeFontPadding: false }]}>
+                  {tx.memo}
+                </Text>
+              ) : null}
             </View>
           </View>
           <View style={[ui.row, { gap: 6, alignItems: 'center', flexShrink: 0 }]}>
@@ -1016,6 +1099,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     date: todayStr,
     payee: '',
     memo: '',
+    purchaseTag: null,
     detailsOpen: false,
   }), [trackingMode, bulkActiveDebts, cashAccounts, todayStr]);
   const [showBulkAdd, setShowBulkAdd] = useState(false);
@@ -1339,6 +1423,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       if (tx.payee.toLowerCase().includes(trimmedSearch)) return true;
       if (tx.category.toLowerCase().includes(trimmedSearch)) return true;
       if (tx.memo?.toLowerCase().includes(trimmedSearch)) return true;
+      const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
+      if (purchaseTag && formatPurchaseTagLabel(purchaseTag).toLowerCase().includes(trimmedSearch)) return true;
       if (tx.accountId && debtNamesById.get(tx.accountId)?.toLowerCase().includes(trimmedSearch)) return true;
       if (tx.cashAccountId && cashAccountById.get(tx.cashAccountId)?.name.toLowerCase().includes(trimmedSearch)) return true;
       if (tx.toCashAccountId && cashAccountById.get(tx.toCashAccountId)?.name.toLowerCase().includes(trimmedSearch)) return true;
@@ -1368,7 +1454,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       if (!matchesSearch(tx)) return false;
       return true;
     });
-  }, [resolveAccountIds, currentMonthStr, identityLoanBillPairs, historicalBillIdsByDebtId, scopedTransactions, debtNamesById, cashAccountById, savingsGoalById, recurringBills, identityLoanBillEntries]);
+  }, [resolveAccountIds, currentMonthStr, identityLoanBillPairs, historicalBillIdsByDebtId, scopedTransactions, debtById, debtNamesById, cashAccountById, savingsGoalById, recurringBills, identityLoanBillEntries]);
 
   const filtered = useMemo(
     () => filterHistoryTransactions(effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search),
@@ -1498,6 +1584,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     try {
       payloads = rowsToSave.map(row => {
         const choice = CATEGORY_CHOICES.find(item => item.category === row.category)!;
+        const rowDebt = choice.isDebt ? bulkActiveDebts.find(debt => debt.id === row.accountId) : undefined;
+        const rowTagEligible = isFormPurchaseTagEligible(choice.category, rowDebt);
         return {
           id: row.id,
           accountId: choice.isDebt ? row.accountId : null,
@@ -1511,6 +1599,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
           category: choice.category,
           payee: row.payee.trim() || choice.label,
           memo: row.memo.trim() || undefined,
+          purchaseTag: rowTagEligible ? (row.purchaseTag ?? null) : null,
           source: 'manual',
           reconciled: false,
           isPending: false,
@@ -1924,6 +2013,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
                         <TransactionHistoryRow
                           tx={tx}
                           targetDebt={targetDebt}
+                          debtById={debtById}
                           cashAccountById={cashAccountById}
                           savingsGoalById={savingsGoalById}
                           identifiedBillName={identifiedBillName}
@@ -1975,20 +2065,31 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         const chooseCategory = (category: TransactionCategory) => {
           if (!pickerRow) return;
           const choice = CATEGORY_CHOICES.find(item => item.category === category)!;
-          setBulkRows(current => current.map(row => row.id === pickerRow.id ? {
-            ...row,
-            category,
-            accountId: choice.isDebt && !bulkActiveDebts.some(debt => debt.id === row.accountId) ? bulkActiveDebts[0]?.id ?? '' : row.accountId,
-            cashAccountId: category === 'transfer' ? (row.cashAccountId || cashAccounts[0]?.id || '') : row.cashAccountId,
-            toCashAccountId: category === 'transfer' ? (row.toCashAccountId || cashAccounts.find(account => account.id !== row.cashAccountId)?.id || '') : row.toCashAccountId,
-          } : row));
+          setBulkRows(current => current.map(row => {
+            if (row.id !== pickerRow.id) return row;
+            const nextAccountId = choice.isDebt && !bulkActiveDebts.some(debt => debt.id === row.accountId) ? bulkActiveDebts[0]?.id ?? '' : row.accountId;
+            const nextDebt = choice.isDebt ? bulkActiveDebts.find(debt => debt.id === nextAccountId) : undefined;
+            const nextEligible = isFormPurchaseTagEligible(category, nextDebt);
+            return {
+              ...row,
+              category,
+              accountId: nextAccountId,
+              cashAccountId: category === 'transfer' ? (row.cashAccountId || cashAccounts[0]?.id || '') : row.cashAccountId,
+              toCashAccountId: category === 'transfer' ? (row.toCashAccountId || cashAccounts.find(account => account.id !== row.cashAccountId)?.id || '') : row.toCashAccountId,
+              purchaseTag: nextEligible ? (row.purchaseTag ?? null) : null,
+            };
+          }));
           setBulkPicker(null);
         };
         const chooseAccount = (accountId: string) => {
           if (!pickerRow || !bulkPicker) return;
           setBulkRows(current => current.map(row => {
             if (row.id !== pickerRow.id) return row;
-            if (bulkPicker.kind === 'debt') return { ...row, accountId };
+            if (bulkPicker.kind === 'debt') {
+              const nextDebt = bulkActiveDebts.find(debt => debt.id === accountId);
+              const nextEligible = isFormPurchaseTagEligible(row.category, nextDebt);
+              return { ...row, accountId, purchaseTag: nextEligible ? (row.purchaseTag ?? null) : null };
+            }
             if (bulkPicker.kind === 'toCash') return { ...row, toCashAccountId: accountId };
             const toCashAccountId = row.toCashAccountId === accountId ? cashAccounts.find(account => account.id !== accountId)?.id ?? '' : row.toCashAccountId;
             return { ...row, cashAccountId: accountId, toCashAccountId };
@@ -2082,6 +2183,16 @@ export const TransactionsScreen = memo(function TransactionsScreen({
                       <AppIcon name="chevronDown" size={14} color={palette.muted} />
                     </Pressable>
                   </View>
+                  {isFormPurchaseTagEligible(row.category, selectedDebt) ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <Text style={{ color: palette.muted, fontSize: 12.5, fontWeight: '600' }}>Tag</Text>
+                      <PurchaseTagPills
+                        value={row.purchaseTag ?? null}
+                        disabled={bulkSaving}
+                        onChange={nextTag => setBulkRows(current => current.map(item => item.id === row.id ? { ...item, purchaseTag: nextTag } : item))}
+                      />
+                    </View>
+                  ) : null}
                   <Pressable accessibilityRole="button" accessibilityLabel="Payee and note (Optional)" accessibilityState={{ expanded: row.detailsOpen }} onPress={() => setBulkRows(current => current.map(item => item.id === row.id ? { ...item, detailsOpen: !item.detailsOpen } : item))} style={{ alignSelf: 'flex-start', minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                     <AppIcon name={row.detailsOpen ? 'chevronDown' : 'plus'} size={14} color={palette.brand} />
                     <Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>Payee & note (Optional)</Text>
@@ -2526,8 +2637,12 @@ const AddTransactionModal = memo(function AddTransactionModal({
   const [savingTx, setSavingTx] = useState(false);
   const savingTxRef = useRef(false);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [purchaseTag, setPurchaseTag] = useState<PurchaseTag | null>(null);
   const [splitEnabled, setSplitEnabled] = useState(false);
-  const [splitParts, setSplitParts] = useState<{ amount: string; category: TransactionCategory; note: string }[]>([{ amount: '', category: 'purchase', note: '' }, { amount: '', category: 'purchase', note: '' }]);
+  const [splitParts, setSplitParts] = useState<{ amount: string; category: TransactionCategory; note: string; purchaseTag?: PurchaseTag | null }[]>([
+    { amount: '', category: 'purchase', note: '', purchaseTag: null },
+    { amount: '', category: 'purchase', note: '', purchaseTag: null },
+  ]);
   const [splitRemaining, setSplitRemaining] = useState<LedgerTransaction[] | null>(null);
   const [addPicker, setAddPicker] = useState<'category' | 'debt' | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -2536,6 +2651,9 @@ const AddTransactionModal = memo(function AddTransactionModal({
 
   const selectedDebtId = newAccountId || debts[0]?.id || '';
   const selectedDebt = useMemo(() => debts.find(debt => debt.id === selectedDebtId), [debts, selectedDebtId]);
+  const activeCategoryChoice = CATEGORY_CHOICES[newCategoryIdx] ?? CATEGORY_CHOICES[0];
+  const purchaseTagEligible = isFormPurchaseTagEligible(activeCategoryChoice.category, selectedDebt);
+  const effectivePurchaseTag = purchaseTagEligible ? purchaseTag : null;
   const dueCycleOptions = useMemo<readonly DropdownOption<string>[]>(() => {
     if (!showMoreDetails) {
       return [];
@@ -2638,6 +2756,7 @@ const AddTransactionModal = memo(function AddTransactionModal({
         category: catOption.category,
         payee: newPayee.trim() || defaultPayee,
         memo: newNote.trim() || undefined,
+        purchaseTag: effectivePurchaseTag,
         source: 'manual',
         reconciled: false,
         createdAt: new Date().toISOString(),
@@ -2649,10 +2768,25 @@ const AddTransactionModal = memo(function AddTransactionModal({
       };
 
       if (splitEnabled && (catOption.category === 'purchase' || catOption.category === 'debit_spending')) {
-        const rows = splitRemaining ?? buildSplitTransactionPayloads(moneyAmount, splitParts.map(part => ({ ...tx, id: `tx:${Crypto.randomUUID()}`, category: catOption.isDebt ? part.category : 'debit_spending' as TransactionCategory, amount: parseMoney(part.amount, currencyCode), memo: part.note.trim() || tx.memo })));
+        const rows = splitRemaining ?? buildSplitTransactionPayloads(
+          moneyAmount,
+          splitParts.map(part => {
+            const partCategory: TransactionCategory = catOption.isDebt ? part.category : 'debit_spending';
+            const partEligible = isFormPurchaseTagEligible(partCategory, selectedDebt);
+            return {
+              ...tx,
+              id: `tx:${Crypto.randomUUID()}`,
+              category: partCategory,
+              amount: parseMoney(part.amount, currencyCode),
+              memo: part.note.trim() || tx.memo,
+              purchaseTag: partEligible ? (part.purchaseTag ?? null) : null,
+            };
+          }),
+        );
         setSplitRemaining(rows);
         await onSaveBatch(rows, setSplitRemaining);
       } else await onSave(tx);
+      setPurchaseTag(null);
       if (newPayee.trim()) {
         onRememberPayee?.({ payee: newPayee.trim(), category: catOption.category, accountId });
       }
@@ -2721,6 +2855,9 @@ const AddTransactionModal = memo(function AddTransactionModal({
                 accessibilityState={{ selected: active }}
                 onPress={() => {
                   setNewCategoryIdx(idx);
+                  if (!isFormPurchaseTagEligible(choice.category, selectedDebt)) {
+                    setPurchaseTag(null);
+                  }
                   if (choice.category === 'transfer' && cashAccounts.length >= 2) {
                     const fromId = newCashAccountId || cashAccounts[0].id;
                     setNewCashAccountId(fromId);
@@ -2869,8 +3006,14 @@ const AddTransactionModal = memo(function AddTransactionModal({
                   if (matched) {
                     const matchedIdx = CATEGORY_CHOICES.findIndex(c => c.category === matched.category);
                     if (matchedIdx >= 0 && (matched.category === 'debit_spending' || (trackingMode !== 'assets' && debts.length > 0))) {
+                      const matchedChoice = CATEGORY_CHOICES[matchedIdx];
+                      const nextDebtId = matched.accountId && debts.some(d => d.id === matched.accountId) ? matched.accountId : selectedDebtId;
+                      const nextDebt = debts.find(d => d.id === nextDebtId);
+                      if (!isFormPurchaseTagEligible(matchedChoice.category, nextDebt)) {
+                        setPurchaseTag(null);
+                      }
                       setNewCategoryIdx(matchedIdx);
-                      setRememberedMatchLabel(CATEGORY_CHOICES[matchedIdx].label);
+                      setRememberedMatchLabel(matchedChoice.label);
                       if (matched.accountId && debts.some(d => d.id === matched.accountId)) {
                         setNewAccountId(matched.accountId);
                       }
@@ -2883,6 +3026,15 @@ const AddTransactionModal = memo(function AddTransactionModal({
               style={{ flex: 1, minWidth: 120, minHeight: 44, paddingVertical: 8, paddingHorizontal: 0, textAlign: 'right', color: palette.text, fontSize: 15, fontWeight: '500' }}
             />
           </View>
+          {purchaseTagEligible && !splitEnabled ? (
+            <>
+              <View style={{ height: 1, backgroundColor: palette.border }} />
+              <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 8 }}>
+                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Tag</Text>
+                <PurchaseTagPills value={effectivePurchaseTag} onChange={setPurchaseTag} />
+              </View>
+            </>
+          ) : null}
         </View>
 
         {rememberedMatchLabel ? (
@@ -2922,7 +3074,14 @@ const AddTransactionModal = memo(function AddTransactionModal({
                 onPress={() => {
                   setNewPayee(entry.payee);
                   const idx = CATEGORY_CHOICES.findIndex(c => c.category === entry.category);
-                  if (idx >= 0 && (entry.category === 'debit_spending' || (trackingMode !== 'assets' && debts.length > 0))) {
+                  const canApplyCategory = idx >= 0 && (entry.category === 'debit_spending' || (trackingMode !== 'assets' && debts.length > 0));
+                  const nextCategory = canApplyCategory ? CATEGORY_CHOICES[idx].category : activeCategoryChoice.category;
+                  const nextDebtId = entry.accountId && debts.some(d => d.id === entry.accountId) ? entry.accountId : selectedDebtId;
+                  const nextDebt = debts.find(d => d.id === nextDebtId);
+                  if (!isFormPurchaseTagEligible(nextCategory, nextDebt)) {
+                    setPurchaseTag(null);
+                  }
+                  if (canApplyCategory) {
                     setNewCategoryIdx(idx);
                     setRememberedMatchLabel(CATEGORY_CHOICES[idx].label);
                   }
@@ -2972,7 +3131,14 @@ const AddTransactionModal = memo(function AddTransactionModal({
         })() : null}
 
         {recentPurchase?.accountId && CATEGORY_CHOICES[newCategoryIdx].category === 'purchase' ? (
-          <Pressable accessibilityRole="button" onPress={() => setNewAccountId(recentPurchase.accountId ?? '')} style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 12, backgroundColor: palette.tint }}>
+          <Pressable accessibilityRole="button" onPress={() => {
+            const nextDebtId = recentPurchase.accountId ?? '';
+            const nextDebt = debts.find(d => d.id === nextDebtId);
+            if (!isFormPurchaseTagEligible(activeCategoryChoice.category, nextDebt)) {
+              setPurchaseTag(null);
+            }
+            setNewAccountId(nextDebtId);
+          }} style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 12, backgroundColor: palette.tint }}>
             <Text style={{ color: palette.brand, fontSize: 13 }}>Use recent purchase account · {debts.find(debt => debt.id === recentPurchase.accountId)?.name}</Text>
           </Pressable>
         ) : null}
@@ -3010,12 +3176,36 @@ const AddTransactionModal = memo(function AddTransactionModal({
               ) : null}
               {['purchase', 'debit_spending'].includes(CATEGORY_CHOICES[newCategoryIdx].category) ? <View style={{ gap: 8 }}>
                 <Pressable disabled={!!splitRemaining} onPress={() => setSplitEnabled(value => !value)}><Text style={{ color: palette.brand }}>{splitEnabled ? 'Remove split' : '+ Split'}</Text></Pressable>
-                {splitEnabled ? splitParts.map((part, index) => <View key={index} style={{ gap: 5 }}>
-                  {CATEGORY_CHOICES[newCategoryIdx].isDebt ? <SelectDropdown label={`Split ${index + 1} category`} sheetTitle="Split category" value={part.category} options={(['purchase', 'subscription', 'utilities', 'fee'] as TransactionCategory[]).map(value => ({ label: value, value }))} onSelect={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, category: value } : item))} /> : null}
-                  <TextInput editable={!splitRemaining} accessibilityLabel={`Split ${index + 1} amount`} placeholder="Amount" placeholderTextColor={palette.muted} keyboardType="decimal-pad" value={part.amount} onChangeText={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, amount: value } : item))} style={ui.input} />
-                  <TextInput editable={!splitRemaining} accessibilityLabel={`Split ${index + 1} note (Optional)`} placeholder="Note (Optional)" placeholderTextColor={palette.muted} value={part.note} onChangeText={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, note: value } : item))} style={ui.input} />
-                </View>) : null}
-                {splitEnabled && !splitRemaining && splitParts.length < 4 ? <Pressable onPress={() => setSplitParts(parts => [...parts, { amount: '', category: 'purchase', note: '' }])}><Text style={{ color: palette.brand }}>Add split</Text></Pressable> : null}
+                {splitEnabled ? splitParts.map((part, index) => {
+                  const partCategory: TransactionCategory = CATEGORY_CHOICES[newCategoryIdx].isDebt ? part.category : 'debit_spending';
+                  const partTagEligible = isFormPurchaseTagEligible(partCategory, selectedDebt);
+                  return (
+                    <View key={index} style={{ gap: 5 }}>
+                      {CATEGORY_CHOICES[newCategoryIdx].isDebt ? (
+                        <SelectDropdown
+                          label={`Split ${index + 1} category`}
+                          sheetTitle="Split category"
+                          value={part.category}
+                          options={(['purchase', 'subscription', 'utilities', 'fee'] as TransactionCategory[]).map(value => ({ label: value, value }))}
+                          onSelect={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, category: value, purchaseTag: isFormPurchaseTagEligible(value, selectedDebt) ? (item.purchaseTag ?? null) : null } : item))}
+                        />
+                      ) : null}
+                      <TextInput editable={!splitRemaining} accessibilityLabel={`Split ${index + 1} amount`} placeholder="Amount" placeholderTextColor={palette.muted} keyboardType="decimal-pad" value={part.amount} onChangeText={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, amount: value } : item))} style={ui.input} />
+                      <TextInput editable={!splitRemaining} accessibilityLabel={`Split ${index + 1} note (Optional)`} placeholder="Note (Optional)" placeholderTextColor={palette.muted} value={part.note} onChangeText={value => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, note: value } : item))} style={ui.input} />
+                      {partTagEligible ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 2 }}>
+                          <Text style={[ui.small, { color: palette.muted }]}>Tag</Text>
+                          <PurchaseTagPills
+                            value={part.purchaseTag ?? null}
+                            disabled={Boolean(splitRemaining)}
+                            onChange={nextTag => setSplitParts(parts => parts.map((item, i) => i === index ? { ...item, purchaseTag: nextTag } : item))}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                }) : null}
+                {splitEnabled && !splitRemaining && splitParts.length < 4 ? <Pressable onPress={() => setSplitParts(parts => [...parts, { amount: '', category: 'purchase', note: '', purchaseTag: null }])}><Text style={{ color: palette.brand }}>Add split</Text></Pressable> : null}
                 {splitEnabled && !splitRemaining && splitParts.length > 2 ? <Pressable onPress={() => setSplitParts(parts => parts.slice(0, -1))}><Text style={{ color: palette.brand }}>Remove last split</Text></Pressable> : null}
               </View> : null}
               {CATEGORY_CHOICES[newCategoryIdx].category === 'payment' ? <>
@@ -3171,7 +3361,14 @@ const AddTransactionModal = memo(function AddTransactionModal({
                                 key={String(option.value)}
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: isSelected }}
-                                onPress={() => { setNewCategoryIdx(option.value); setAddPicker(null); }}
+                                onPress={() => {
+                                  const nextChoice = CATEGORY_CHOICES[option.value] ?? CATEGORY_CHOICES[0];
+                                  if (!isFormPurchaseTagEligible(nextChoice.category, selectedDebt)) {
+                                    setPurchaseTag(null);
+                                  }
+                                  setNewCategoryIdx(option.value);
+                                  setAddPicker(null);
+                                }}
                                 style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
                               >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
@@ -3192,7 +3389,21 @@ const AddTransactionModal = memo(function AddTransactionModal({
                                 key={String(option.value)}
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: isSelected }}
-                                onPress={() => { setNewAccountId(option.value); setNewAppliesToDate(''); setAddPicker(null); }}
+                                onPress={() => {
+                                  const nextDebt = debts.find(debt => debt.id === option.value);
+                                  if (!isFormPurchaseTagEligible(activeCategoryChoice.category, nextDebt)) {
+                                    setPurchaseTag(null);
+                                  }
+                                  setSplitParts(parts => parts.map(item => ({
+                                    ...item,
+                                    purchaseTag: isFormPurchaseTagEligible(activeCategoryChoice.isDebt ? item.category : 'debit_spending', nextDebt)
+                                      ? (item.purchaseTag ?? null)
+                                      : null,
+                                  })));
+                                  setNewAccountId(option.value);
+                                  setNewAppliesToDate('');
+                                  setAddPicker(null);
+                                }}
                                 style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
                               >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
@@ -3397,6 +3608,7 @@ const EditTransactionModal = memo(function EditTransactionModal({
   const [editDate, setEditDate] = useState<string>(tx.date);
   const [showEditDatePicker, setShowEditDatePicker] = useState(false);
   const [editMemo, setEditMemo] = useState(tx.memo ?? '');
+  const [editPurchaseTag, setEditPurchaseTag] = useState<PurchaseTag | null>(() => resolveTransactionPurchaseTag(tx, debtById));
   const [editPrincipal, setEditPrincipal] = useState(tx.principalAmount ? formatEditableMoney(moneyToMajor(tx.principalAmount), currencyCode) : '');
   const [editInterest, setEditInterest] = useState(tx.interestAmount ? formatEditableMoney(moneyToMajor(tx.interestAmount), currencyCode) : '');
   const [editEscrow, setEditEscrow] = useState(tx.escrowAmount ? formatEditableMoney(moneyToMajor(tx.escrowAmount), currencyCode) : '');
@@ -3415,6 +3627,10 @@ const EditTransactionModal = memo(function EditTransactionModal({
         isDebt: classifyCategoryDirection(tx.category) !== 'cash_only',
       };
   const targetEditDebt = editAccountId ? debtById.get(editAccountId) : undefined;
+  const isRecurringBillTx = tx.source === 'recurring_bill' || transactionHasAnyBillMarker(tx);
+  const editPurchaseTagEligible = !isRecurringBillTx
+    && isFormPurchaseTagEligible(editCatOption.category, targetEditDebt);
+  const effectiveEditPurchaseTag = editPurchaseTagEligible ? editPurchaseTag : null;
   const editCurrentBal = targetEditDebt ? targetEditDebt.balance : 0;
   let editAfterBal = editCurrentBal;
 
@@ -3490,6 +3706,7 @@ const EditTransactionModal = memo(function EditTransactionModal({
         category: editCatOption.category,
         payee: editPayee.trim() || (editCatOption.category === 'payment' ? 'Payment' : editCatOption.label),
         memo: editMemo.trim() || undefined,
+        purchaseTag: effectiveEditPurchaseTag,
         principalAmount,
         interestAmount,
         escrowAmount,
@@ -3693,6 +3910,17 @@ const EditTransactionModal = memo(function EditTransactionModal({
             </Pressable>
           </View>
 
+          {editPurchaseTagEligible ? (
+            <View style={[rowStyle, rowBorderStyle]}>
+              <Text style={[ui.text, { color: palette.muted }]}>Tag</Text>
+              <PurchaseTagPills
+                value={effectiveEditPurchaseTag}
+                disabled={!canEdit}
+                onChange={setEditPurchaseTag}
+              />
+            </View>
+          ) : null}
+
           <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 6 }}>
             <Text style={[ui.text, { color: palette.muted }]}>Note (Optional)</Text>
             <TextInput
@@ -3891,7 +4119,14 @@ const EditTransactionModal = memo(function EditTransactionModal({
                               key={String(option.value)}
                               accessibilityRole="button"
                               accessibilityState={{ selected: isSelected }}
-                              onPress={() => { setEditCategoryIdx(option.value); setEditPicker(null); }}
+                              onPress={() => {
+                                const nextOption = CATEGORY_CHOICES[option.value];
+                                if (!nextOption || isRecurringBillTx || !isFormPurchaseTagEligible(nextOption.category, targetEditDebt)) {
+                                  setEditPurchaseTag(null);
+                                }
+                                setEditCategoryIdx(option.value);
+                                setEditPicker(null);
+                              }}
                               style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
                             >
                               <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
@@ -3912,7 +4147,14 @@ const EditTransactionModal = memo(function EditTransactionModal({
                               key={String(option.value)}
                               accessibilityRole="button"
                               accessibilityState={{ selected: isSelected }}
-                              onPress={() => { setEditAccountId(option.value); setEditPicker(null); }}
+                              onPress={() => {
+                                const nextDebt = debtById.get(option.value);
+                                if (isRecurringBillTx || !isFormPurchaseTagEligible(editCatOption.category, nextDebt)) {
+                                  setEditPurchaseTag(null);
+                                }
+                                setEditAccountId(option.value);
+                                setEditPicker(null);
+                              }}
                               style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
                             >
                               <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>

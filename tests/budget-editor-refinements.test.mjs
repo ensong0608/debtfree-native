@@ -309,7 +309,11 @@ test('Recurring bill cadences expose exact 4 options, compute reserves cleanly, 
   // Unsupported saved cadence is preserved without throwing (including through storage validation).
   assert.equal(isSupportedBillFrequency('biweekly'), false);
   assert.equal(formatBillFrequencyLabel('biweekly'), 'Biweekly');
-  assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), 'biweekly')), 45);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserve(moneyFromMajor(45, 'USD'), 'biweekly')), 97.5);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), 'biweekly')), 97.5);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), 'every_10_days')), 45);
+  assert.equal(moneyToMajor(calculateBillMonthlyReserveSafe(moneyFromMajor(45, 'USD'), null)), 45);
+  assert.throws(() => calculateBillMonthlyReserve(moneyFromMajor(45, 'USD'), 'every_10_days'), /Invalid bill frequency/);
   const savedProfile = createDefaultOnboardingData('test-user');
   savedProfile.irregularBillScheduleByBillId = { 'bill-legacy': { frequency: 'biweekly' } };
   assert.doesNotThrow(() => validateStoredAmounts(savedProfile));

@@ -9,6 +9,7 @@ import {
   calculateCashflowProjection,
   calculateHouseholdMonthlyCheckIn,
 } from '../src/finance/phase-c.ts';
+import { calculateEmergencyFundRunway } from '../src/finance/cash-accounts.ts';
 import {
   authenticateAppLock,
   formatBiometricError,
@@ -57,6 +58,28 @@ const bill = (extra = {}) => ({
   autoPost: false,
   createdAt: '2026-01-01T00:00:00Z',
   ...extra,
+});
+
+test('legacy bill cadences never crash runway or subscription summaries and biweekly reserves use 26/12', () => {
+  const legacyBill = bill({ id: 'fixture-legacy-bill-01', name: 'Synthetic gym pass', amount: makeMoney('USD', 4500) });
+  const makeInputs = frequency => ({
+    recurringBills: [legacyBill],
+    debts: [],
+    transactions: [],
+    irregularBillScheduleByBillId: { [legacyBill.id]: { frequency } },
+  });
+
+  for (const frequency of ['biweekly', 'monthly', 'quarterly', 'semiannual', 'annual', 'every_10_days']) {
+    const input = makeInputs(frequency);
+    const expected = frequency === 'biweekly' ? 97.5 : frequency === 'quarterly' ? 15 : frequency === 'semiannual' ? 7.5 : frequency === 'annual' ? 3.75 : 45;
+    const runway = calculateEmergencyFundRunway({ cashAccounts: [{ id: 'cash', name: 'Checking', accountType: 'checking', balance: 1000 }], recurringBills: input.recurringBills, debts: [], irregularBillScheduleByBillId: input.irregularBillScheduleByBillId });
+    assert.equal(runway.monthlyCoreEssentials, expected, frequency);
+    const summary = calculateSubscriptionCreepSummary({ ...input, asOfDate: '2026-01-01' });
+    assert.equal(summary.monthlyTotal, expected, frequency);
+  }
+
+  const annual = calculateSubscriptionCreepSummary({ ...makeInputs('annual'), recurringBills: [bill({ id: 'fixture-legacy-bill-01', amount: makeMoney('USD', 12000) })], asOfDate: '2026-01-01' });
+  assert.equal(annual.monthlyTotal, 10);
 });
 
 const tx = (amount, date) => ({

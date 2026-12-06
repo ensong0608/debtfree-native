@@ -469,7 +469,8 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.match(recapSrc, /Extra paid/);
   assert.match(recapSrc, /Paid down/);
   assert.match(recapSrc, /\{healthStrip\.label\}/);
-  assert.match(recapSrc, /Ending debt balance[\s\S]*?\{positive\(endingDebtBalance\)\}/);
+  assert.doesNotMatch(recapSrc, /Ending debt balance|\{positive\(endingDebtBalance\)\}/);
+  assert.match(recapSrc, /\$\{monthShort\} Transactions[\s\S]*?accountRows\.map/);
   assert.match(recapSrc, /account\.netReduction > 0\s*\? `-\$\{money\(account\.netReduction\)\}`\s*:\s*account\.netReduction < 0\s*\? `\+\$\{money\(account\.netReduction\)\}`[\s\S]*?\{deltaText\}/);
   assert.doesNotMatch(recapSrc, /Loan split missing|Mortgage escrow/);
   assert.doesNotMatch(debtSrc, /MonthlyRecapView/);
@@ -501,7 +502,7 @@ test('visual audit fixes: Snapshot chart/summary/targets, Home Strategy contrast
   // 5. Scheduled and Snapshot account content rails
   assert.match(txSrc, /justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16/);
   assert.match(calSrc, /paddingLeft: 1, marginBottom: 2/);
-  assert.match(recapSrc, /<Card style=\{\{ borderRadius: 18, borderColor: palette\.cardBorder, padding: 14 \}\}>[\s\S]*?Ending debt balance[\s\S]*?accountRows\.map/);
+  assert.match(recapSrc, /<Card style=\{\{ borderRadius: 18, borderColor: palette\.cardBorder, padding: 14 \}\}>[\s\S]*?\$\{monthShort\} Transactions[\s\S]*?accountRows\.map/);
   // 6. Multiline readable Edit Transaction Note preserving editMemo
   assert.match(txSrc, /multiline\r?\n\s+textAlignVertical="top"\r?\n\s+value=\{editMemo\}/);
   // 7. Bulk Add visible accessible Close header matching sheet pattern

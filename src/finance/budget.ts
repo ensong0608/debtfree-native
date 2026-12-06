@@ -1,3 +1,5 @@
+// @ts-ignore TS5097
+import { formatPurchaseTagLabel, purchaseTagToCategoryKey, resolveTransactionPurchaseTag } from './purchase-tags.ts';
 // Node's direct TypeScript loader requires the extension; Expo resolves it as well.
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { getCurrency } from './currencies.ts';
@@ -761,8 +763,10 @@ export function summarizeMonthlyExpenses(params: {
         tx.category === 'fee' ||
         tx.category === 'annual_fee'
       ) {
+        const tag = resolveTransactionPurchaseTag(tx, debtById);
         seenTxIds.add(tx.id);
-        if (tx.accountId === null) onClassified('other_spending', 'Other spending', 'bill', tx);
+        if (tag) onClassified(purchaseTagToCategoryKey(tag), formatPurchaseTagLabel(tag), tx.accountId === null ? 'bill' : 'charge', tx);
+        else if (tx.accountId === null) onClassified('other_spending', 'Other spending', 'bill', tx);
         else onClassified('charges', 'Charges', 'charge', tx);
       }
     }
@@ -965,13 +969,14 @@ export function irregularMonthlyFactor(frequency: SupportedBillFrequency): numbe
 
 export function calculateBillMonthlyReserve(amount: Money, frequency: BillFrequency): Money {
   const periods: Record<SupportedBillFrequency, bigint> = { monthly: 1n, quarterly: 3n, semiannual: 6n, annual: 12n };
+  if (frequency === 'biweekly') return multiplyMoneyRatio(amount, 26n, 12n);
   if (!isSupportedBillFrequency(frequency)) throw new RangeError('Invalid bill frequency');
   return multiplyMoneyRatio(amount, 1n, periods[frequency]);
 }
 
 /** Reserve helper that preserves unsupported legacy cadences without throwing. */
 export function calculateBillMonthlyReserveSafe(amount: Money, frequency: string | null | undefined): Money {
-  if (isSupportedBillFrequency(frequency)) {
+  if (isSupportedBillFrequency(frequency) || frequency === 'biweekly') {
     return calculateBillMonthlyReserve(amount, frequency);
   }
   return amount;
@@ -1261,4 +1266,57 @@ export function calculateSafeToSpendSummary(params: {
     safeToSpend: moneyToMajor(makeMoney(currencyCode, Math.max(0, netMinor))),
     status: netMinor > 0 ? 'surplus' : netMinor === 0 ? 'tight' : 'deficit',
   };
+}
+
+
+export function calculateSafeExtraVariableCapOverage(params: {
+  categories: readonly ExpenseCategoryBreakdown[];
+  variableCategoryCaps?: Readonly<Record<string, number>>;
+  rolloverSummaries?: Readonly<Record<string, CategoryRolloverSummary>>;
+  singlePurchaseTxIds: ReadonlySet<string>;
+  currencyCode: string;
+}): number {
+  const {
+    categories,
+    variableCategoryCaps = {},
+    rolloverSummaries = {},
+    singlePurchaseTxIds,
+    currencyCode,
+  } = params;
+  getCurrency(currencyCode);
+
+  let totalOverageMinor = 0;
+  for (const category of categories) {
+    const rawCap = variableCategoryCaps[category.categoryKey];
+    if (rawCap !== undefined && (!Number.isFinite(rawCap) || rawCap <= 0)) continue;
+    const rolloverEffectiveCap = rolloverSummaries[category.categoryKey]?.effectiveCap;
+    const effectiveCap =
+      typeof rolloverEffectiveCap === 'number' && Number.isFinite(rolloverEffectiveCap) && rolloverEffectiveCap > 0
+        ? rolloverEffectiveCap
+        : typeof rawCap === 'number' && Number.isFinite(rawCap) && rawCap > 0
+          ? roundedAmount(rawCap, currencyCode)
+          : 0;
+    if (effectiveCap <= 0) continue;
+
+    const categoryAmountMinor = moneyFromMajor(
+      roundedAmount(Math.max(0, category.amount), currencyCode),
+      currencyCode,
+    ).minorUnits;
+    const effectiveCapMinor = moneyFromMajor(
+      roundedAmount(effectiveCap, currencyCode),
+      currencyCode,
+    ).minorUnits;
+    const overageMinor = Math.max(0, categoryAmountMinor - effectiveCapMinor);
+    if (overageMinor <= 0) continue;
+
+    let singlePurchaseSpendMinor = 0;
+    for (const tx of category.items) {
+      if (singlePurchaseTxIds.has(tx.id) && tx.amount.currency === currencyCode && tx.amount.minorUnits > 0) {
+        singlePurchaseSpendMinor += tx.amount.minorUnits;
+      }
+    }
+    totalOverageMinor += Math.max(0, overageMinor - singlePurchaseSpendMinor);
+  }
+
+  return moneyToMajor(makeMoney(currencyCode, totalOverageMinor));
 }

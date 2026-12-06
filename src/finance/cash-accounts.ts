@@ -10,7 +10,7 @@ import { type RecurringBill } from './recurring-bills.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type LoanBillPairingMap, unifiedLoanRuntime } from './loan-bill-pairing.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
-import { calculateBillMonthlyReserve, type BillFrequency } from './budget.ts';
+import { calculateBillMonthlyReserveSafe } from './budget.ts';
 // @ts-ignore TS5097: no-emit typecheck without allowImportingTsExtensions.
 import { type DebtItem, type IrregularBillSchedule } from '../onboarding-domain.ts';
 
@@ -235,8 +235,8 @@ export function calculateEmergencyFundRunway(params: {
   let essentials: Money = makeMoney(currency, 0);
   for (const bill of params.recurringBills) {
     if (!bill.active || excludedBills.has(bill.id)) continue;
-    const freq: BillFrequency = params.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly';
-    essentials = addMoney(essentials, calculateBillMonthlyReserve(bill.amount, freq));
+    const freq = params.irregularBillScheduleByBillId?.[bill.id]?.frequency;
+    essentials = addMoney(essentials, calculateBillMonthlyReserveSafe(bill.amount, freq));
   }
   for (const debt of params.debts) {
     if (archived.has(debt.id) || debt.balance <= 0 || excludedDebts.has(debt.id)) continue;

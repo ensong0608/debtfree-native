@@ -1,7 +1,7 @@
 // @ts-ignore TS5097
 import { addMoney, makeMoney, moneyFromMajor, moneyToMajor } from './money.ts';
 // @ts-ignore TS5097
-import { calculateBillMonthlyReserve, summarizeMonthlyExpenses } from './budget.ts';
+import { calculateBillMonthlyReserveSafe, summarizeMonthlyExpenses } from './budget.ts';
 // @ts-ignore TS5097
 import { isLiquidCashType, calculateEmergencyFundRunway, type CashAccount, type SavingsGoal } from './cash-accounts.ts';
 // @ts-ignore TS5097
@@ -281,7 +281,7 @@ export function calculateSubscriptionCreepSummary(params: {
   let monthlyMinor = 0;
   for (const sub of subscriptions) {
     const freq = params.irregularBillScheduleByBillId?.[sub.id]?.frequency ?? 'monthly';
-    monthlyMinor += calculateBillMonthlyReserve(sub.amount, freq).minorUnits;
+    monthlyMinor += calculateBillMonthlyReserveSafe(sub.amount, freq).minorUnits;
   }
   const monthlyTotal = moneyToMajor(makeMoney(currency, monthlyMinor));
   const annualizedTotal = moneyToMajor(makeMoney(currency, monthlyMinor * 12));
