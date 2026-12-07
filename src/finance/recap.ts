@@ -8,6 +8,7 @@ import {
 import { getCurrency } from './currencies';
 import { moneyFromMajor, type Money } from './money';
 import { calculateTransactionBalanceDelta, type LedgerTransaction } from './ledger';
+import type { ScheduledObligationRow } from './payment-matching';
 
 export type AccountHealthSummary = {
   tone: 'positive' | 'caution' | 'neutral';
@@ -371,12 +372,35 @@ export function resolveDefaultRecapMonth(
   currentMonth: string,
 ): string {
   monthDate(currentMonth, 'currentMonth');
-  const debtById = new Map(debts.map(debt => [debt.id, debt]));
-  let latestMonth: string | null = null;
-  for (const tx of transactions) {
-    const txMonth = transactionMonth(tx);
-    if (txMonth === null || txMonth >= currentMonth || !isConfirmedDebtTransaction(tx, debtById)) continue;
-    if (latestMonth === null || txMonth > latestMonth) latestMonth = txMonth;
+  void transactions;
+  void debts;
+  return currentMonth;
+}
+
+/** Resolves the selected month's account payment or scheduled commitment label. */
+export function resolveSnapshotAccountPaymentLabel(params: {
+  debt: DebtItem;
+  month: string;
+  currencyCode: string;
+  currencySymbol: string;
+  confirmedPaid: number;
+  scheduledRow?: ScheduledObligationRow;
+}): string | null {
+  const { debt, month, currencyCode, currencySymbol, confirmedPaid, scheduledRow } = params;
+  const divisor = 10 ** getCurrency(currencyCode).scale;
+  const monthlyRow = scheduledRow?.dueCycleMonth === month ? scheduledRow : undefined;
+  const format = (amount: number) => formatCurrency(amount, currencySymbol);
+  if (monthlyRow?.state.status === 'paid') {
+    const scheduledPaid = monthlyRow.state.confirmedMatch.totalPaid.minorUnits / divisor;
+    const actualPaid = Math.max(confirmedPaid, scheduledPaid);
+    return actualPaid > 0 ? `Paid ${format(actualPaid)}` : null;
   }
-  return latestMonth ?? currentMonth;
+  if (!monthlyRow && confirmedPaid > 0) return `Paid ${format(confirmedPaid)}`;
+  if (monthlyRow) {
+    const commitmentAmount = monthlyRow.requiredAmount.minorUnits / divisor;
+    if (commitmentAmount > 0) {
+      return `${debt.category === 'Credit card' ? 'Min' : 'Due'} ${format(commitmentAmount)}`;
+    }
+  }
+  return null;
 }

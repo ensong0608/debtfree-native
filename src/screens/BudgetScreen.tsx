@@ -380,6 +380,7 @@ function BudgetScreenInner({
 
   const closeBillModal = () => {
     if (billSaveBusyRef.current) return;
+    if (budgetAddPage !== null) setBudgetAddPage(null);
     setShowAddBillModal(false);
     setEditingBill(null);
     setShowBillCategoryPicker(false);
@@ -391,10 +392,20 @@ function BudgetScreenInner({
 
   const closeEndBillResult = () => setEndBillResult(null);
   const closeIncomeEditor = () => {
-    if (!incomeBusy && !budgetSettingsSaveBusyRef.current) setShowIncomeModal(false);
+    if (!incomeBusy && !budgetSettingsSaveBusyRef.current) {
+      setShowIncomeModal(false);
+      if (budgetAddPage !== null) setBudgetAddPage(null);
+    }
   };
   const closeSpendingLimit = () => {
-    if (!budgetSettingsSaveBusyRef.current) setCapKey(null);
+    if (!budgetSettingsSaveBusyRef.current) {
+      setCapKey(null);
+      if (budgetAddPage !== null) setBudgetAddPage(null);
+    }
+  };
+  const dismissBudgetAddFlow = () => {
+    setNewAccountType(null);
+    setBudgetAddPage(null);
   };
 
   const completeBudgetAdd = (categoryKey?: string) => {
@@ -846,9 +857,10 @@ function BudgetScreenInner({
     }
     if (!canEdit) return;
     const savedSchedule = data.irregularBillScheduleByBillId?.[bill.id];
+    const savedFrequency = savedSchedule?.frequency ?? 'monthly';
     setBudgetBillPreset(undefined);
-    setShowBillFrequencyOptions(true);
-    setBillFrequency(savedSchedule?.frequency ?? 'monthly');
+    setShowBillFrequencyOptions(savedFrequency !== 'monthly');
+    setBillFrequency(savedFrequency);
     setBillNextDueDate(savedSchedule?.nextDueDate ?? '');
     setEditingBill(bill);
     draftBillIdRef.current = bill.id;
@@ -2825,10 +2837,10 @@ function BudgetScreenInner({
 
             <SheetModal
               visible={budgetAddPage !== null && !showAddBillModal && !endBillResult && !newAccountType && !capKey && !showIncomeModal}
-              onClose={closeBudgetAddPage}
+              onClose={dismissBudgetAddFlow}
               contentSized
               contentKey={budgetAddPage ?? undefined}
-              closeLabel={budgetAddPage === 'categories' ? 'Close Add Budget' : 'Back to Add Budget'}
+              closeLabel="Close Add Budget"
             >
               <View style={{ gap: 12 }}>
                 {budgetAddPage === 'housing' || budgetAddPage === 'transportation' ? (
@@ -2841,7 +2853,15 @@ function BudgetScreenInner({
                     >
                       <AppIcon name="chevronLeft" size={20} color={palette.text} />
                     </Pressable>
-                    <Text accessibilityRole="header" style={ui.heading}>{budgetAddPage === 'housing' ? 'Housing' : 'Transportation'}</Text>
+                    <Text accessibilityRole="header" style={[ui.heading, { flex: 1 }]}>{budgetAddPage === 'housing' ? 'Housing' : 'Transportation'}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Close Add Budget"
+                      onPress={dismissBudgetAddFlow}
+                      style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                    >
+                      <Text style={[ui.heading, { fontSize: 24 }]}>{"\u00d7"}</Text>
+                    </Pressable>
                   </View>
                 ) : (
                   <SheetFormHeader centered title="Add Budget" closeLabel="Close Add Budget" onClose={closeBudgetAddPage} />
@@ -2882,7 +2902,7 @@ function BudgetScreenInner({
           householdTimeZone={householdTimeZone}
           canEdit={canEdit}
           externalError={saveError}
-          onClose={() => setNewAccountType(null)}
+          onClose={dismissBudgetAddFlow}
           onSaveNewDebt={saveBudgetAccount}
           onUpsertCashAccount={onUpsertCashAccount}
         />

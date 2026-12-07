@@ -1,15 +1,14 @@
 import { transactionHasBillId } from '../finance/bill-identity';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import * as Crypto from 'expo-crypto';
 import { Alert, FlatList, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
+import { Pressable, ScrollView, Switch, Text, TextInput, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
 import type { AppearancePalette } from '../components/appearance-theme';
 import Svg, { Defs, LinearGradient, Path, Rect, Stop, Circle } from 'react-native-svg';
 import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHorizontalArea, snapshot, ui, useScrollFadeOpacity } from '../components/FinancialScreen';
 import { HeroGradient } from '../components/HeroGradient';
 import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
-import { AppIcon, type AppIconName } from '../components/AppIcon';
+import { AppIcon } from '../components/AppIcon';
 import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, validateLoanPaymentBreakdownDraft, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type LoanPaymentBreakdownDefault, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
 import { CashAccountsSection } from '../components/CashAccountsSection';
 import { DebtAccountTransactionsPanel } from '../components/DebtAccountTransactionsPanel';
@@ -18,17 +17,15 @@ import { scopedCardLayoutOwnerKey } from '../components/card-layout';
 import { UnifiedAccountEditorModal } from '../components/UnifiedAccountEditorModal';
 import { calculateNetWorth, type CashAccount, type SavingsGoal } from '../finance/cash-accounts';
 import { resolveAccountsHeroState } from '../finance/focus-scope';
-import { currentHouseholdDate, currentHouseholdMonth, getNextMonthString, parseDateOnly, type DateOnly } from '../finance/calendar';
-import { getObligationCycle, type ObligationSchedules } from '../finance/obligation-schedule';
-import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
+import { currentHouseholdDate, parseDateOnly, type DateOnly } from '../finance/calendar';
+import { type ObligationSchedules } from '../finance/obligation-schedule';
+import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, type Money } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
-import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor, type TransactionCategory } from '../finance/ledger';
-import { PURCHASE_TAG_OPTIONS, type PurchaseTag } from '../finance/purchase-tags';
+import { isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor } from '../finance/ledger';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
 import { historicalBillIdsByDebtId, uniqueHistoricalBillIdByDebtId } from '../finance/loan-bill-pairing';
-import { resolveRecurringBillDate, type RecurringBill } from '../finance/recurring-bills';
-import { resolveEffectiveDebtSchedule } from '../finance/payment-matching';
+import { type RecurringBill } from '../finance/recurring-bills';
 import { FormField } from '../components/FormField';
 import { formatDayOrdinal, formatDueDayOfMonth } from '../finance/ordinals';
 import type { DebtDetailsDraft } from './HomeScreen';
@@ -36,7 +33,6 @@ import { AmountText } from '../components/AmountText';
 import { AccountMark } from '../components/AccountMark';
 import { InformationButton as InfoButton, useInformationSheet } from '../components/InformationSheet';
 import { AdaptiveModal } from '../components/ModalOverlay';
-import { SheetFormHeader, SheetModal } from '../components/SheetModal';
 import { bottomInsetPadding } from '../components/bottom-inset';
 import { DEFAULT_TAB_UI_PREFERENCES, useAccountsUiPreferences, useSetTabUiPreferences, type AccountsCategoryFilter, type TabUiPreferences } from '../components/TabShellContext';
 
@@ -193,21 +189,6 @@ const detailCategoryOptions: readonly DropdownOption<DebtCategory>[] = [
   { value: 'Medical debt', label: 'Medical debt', subtitle: 'Healthcare balance', icon: 'debt' },
   { value: 'Other loan', label: 'Other loan', subtitle: 'General debt obligation', icon: 'debt' },
 ];
-const ACCOUNT_TX_CATEGORY_CHOICES: readonly {
-  label: string;
-  subtitle: string;
-  category: TransactionCategory;
-  icon: AppIconName;
-}[] = [
-  { label: 'Payment', subtitle: 'Reduces this account balance', category: 'payment', icon: 'check' },
-  { label: 'Purchase', subtitle: 'Adds a charge to this account', category: 'purchase', icon: 'creditCard' },
-  { label: 'Subscription', subtitle: 'Recurring charge on this account', category: 'subscription', icon: 'creditCard' },
-  { label: 'Utilities', subtitle: 'Utility charge on this account', category: 'utilities', icon: 'creditCard' },
-  { label: 'Interest', subtitle: 'Interest charge accrued', category: 'interest', icon: 'creditCard' },
-  { label: 'Fee', subtitle: 'Account fee or annual fee', category: 'fee', icon: 'creditCard' },
-  { label: 'Refund', subtitle: 'Credit or refund reducing balance', category: 'refund', icon: 'check' },
-];
-
 const DETAIL_MONEY_FORMATTERS = new Map<number, Intl.NumberFormat>();
 function getDetailMoneyFormatter(scale: number): Intl.NumberFormat {
   let formatter = DETAIL_MONEY_FORMATTERS.get(scale);
@@ -236,6 +217,10 @@ function BalanceSparkline({
   currencySymbol: string;
 }) {
   const { palette } = useNativeAppearance();
+  const [pointSelection, setPointSelection] = useState<{ accountId: string; index: number } | null>(null);
+  const [pointAccountId, setPointAccountId] = useState(selected.id);
+  if (pointAccountId !== selected.id) { setPointAccountId(selected.id); setPointSelection(null); }
+  const selectedPointIdx = pointSelection?.accountId === selected.id ? pointSelection.index : null;
   const sparkColor = palette.posInk;
   const lossColor = palette.neg;
   const startBalance = selected.originalBalance != null && selected.originalBalance > 0
@@ -247,13 +232,10 @@ function BalanceSparkline({
     .filter(a => a.accountId === selected.id)
     .sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
 
-  const points: { label: string; value: number }[] = [
-    { label: 'Start', value: startBalance },
-    ...accountAnchors.map(a => ({
-      label: a.asOfDate.slice(5),
-      value: moneyToMajor(a.verifiedBalance),
-    })),
-    { label: 'Now', value: currentBalance },
+  const points = [
+    { label: 'Starting balance', value: startBalance },
+    ...accountAnchors.map(a => ({ label: `Statement \u00b7 ${formatShortDate(a.asOfDate)}`, value: moneyToMajor(a.verifiedBalance) })),
+    { label: 'Current balance', value: currentBalance },
   ];
 
   const width = 300;
@@ -291,7 +273,13 @@ function BalanceSparkline({
         </View>
       </View>
 
+      {selectedPointIdx !== null && points[selectedPointIdx] ? (
+        <Text numberOfLines={1} adjustsFontSizeToFit style={{ alignSelf: 'center', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: palette.raised, color: palette.text, fontSize: 11, fontWeight: '700' }}>
+          {`${points[selectedPointIdx].label} \u00b7 ${formatCurrency(points[selectedPointIdx].value, currencySymbol, 2)}`}
+        </Text>
+      ) : null}
       <View style={{ alignItems: 'center', marginVertical: 6 }}>
+        <View style={{ width, height }}>
         <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
           <Defs>
             <LinearGradient id="sparklineGrad" x1="0" y1="0" x2="0" y2="1">
@@ -301,15 +289,14 @@ function BalanceSparkline({
           </Defs>
           <Path d={areaPath} fill="url(#sparklineGrad)" />
           <Path d={linePath} fill="none" stroke={sparkColor} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-          {coords.map((c, i) => {
-            const isLast = i === coords.length - 1;
-            return isLast ? (
-              <Circle key={i} cx={c.x} cy={c.y} r={4.5} fill={sparkColor} stroke={palette.surface} strokeWidth={2} />
-            ) : (
-              <Circle key={i} cx={c.x} cy={c.y} r={3} fill={palette.surface} stroke={sparkColor} strokeWidth={1.5} />
-            );
-          })}
+          {coords.map((c, i) => (
+            <Circle key={i} cx={c.x} cy={c.y} r={selectedPointIdx === i ? 7 : i === coords.length - 1 ? 4.5 : 3} fill={selectedPointIdx === i || i === coords.length - 1 ? sparkColor : palette.surface} stroke={selectedPointIdx === i ? palette.raised : sparkColor} strokeWidth={selectedPointIdx === i ? 3 : 1.5} />
+          ))}
         </Svg>
+        {coords.map((c, i) => (
+          <Pressable key={i} accessibilityRole="button" accessibilityLabel={`${c.label} \u00b7 ${formatCurrency(c.value, currencySymbol, 2)}`} accessibilityState={{ selected: selectedPointIdx === i }} onPress={() => setPointSelection(selectedPointIdx === i ? null : { accountId: selected.id, index: i })} style={{ position: 'absolute', left: c.x - 16, top: c.y - 16, width: 32, height: 32 }} />
+        ))}
+        </View>
       </View>
 
       <View style={[ui.row, { justifyContent: 'space-between', marginTop: 4 }]}>
@@ -340,6 +327,7 @@ export const DebtScreen = memo(function DebtScreen({
   canEdit = true,
   onAddTransaction,
   renderTransactionDetails,
+  renderAccountAddTransaction,
   promoTermsByDebtId, onSavePromoTerms, customPayoffOrder, onCustomPayoffOrder,
   minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
@@ -399,6 +387,7 @@ export const DebtScreen = memo(function DebtScreen({
   onAddTransaction?: (tx: LedgerTransaction) => Promise<unknown> | unknown;
   onRecordBillPayment?: (bill: RecurringBill, dueCycle: DateOnly, amount?: Money) => Promise<unknown> | unknown;
   renderTransactionDetails?: (tx: LedgerTransaction, close: () => void) => ReactNode;
+  renderAccountAddTransaction?: (account: DebtItem, close: () => void) => ReactNode;
   onDismiss?: () => void;
   promoTermsByDebtId?: Readonly<Record<string, PromoRateTerms>>;
   onSavePromoTerms?: (debtId: string, terms: PromoRateTerms | null) => Promise<void>;
@@ -1099,6 +1088,10 @@ export const DebtScreen = memo(function DebtScreen({
   const selectedEscrow = selected ? mortgageEscrowByDebtId[selected.id] : undefined;
   const selectedBreakdown = selected ? loanPaymentBreakdownByDebtId[selected.id] : undefined;
   const selectedPromo = selected ? promoTermsByDebtId?.[selected.id] : undefined;
+  const [promoToggle, setPromoToggle] = useState<{ accountId: string; enabled: boolean } | null>(null);
+  const [promoAccountId, setPromoAccountId] = useState<string | null>(selected?.id ?? null);
+  if (promoAccountId !== (selected?.id ?? null)) { setPromoAccountId(selected?.id ?? null); setPromoToggle(null); }
+  const promoEnabled = promoToggle && promoToggle.accountId === selected?.id ? promoToggle.enabled : Boolean(selectedPromo && (selectedPromo.promoApr != null || selectedPromo.promoEndDate || selectedPromo.postPromoApr != null));
   const expectedDetailKey = selected
     ? `${selected.id}:${selected.updatedAt}:${selected.serverVersion ?? ''}:${selectedEscrow ?? ''}:${selectedBreakdown?.principal ?? ''}:${selectedBreakdown?.interest ?? ''}:${selected.balance}:${selected.apr}:${selected.minimumPayment}:${selected.name}:${selected.category}:${selected.dueDay ?? ''}:${selected.originalBalance ?? ''}:${selected.creditLimit ?? ''}:${selected.annualFeeAmount ?? ''}:${selected.annualFeeNextDueDate ?? ''}:${currencyCode}:${JSON.stringify(selectedPromo)}`
     : '';
@@ -2327,7 +2320,7 @@ export const DebtScreen = memo(function DebtScreen({
               ui.screen,
               {
                 paddingTop: 8,
-                paddingBottom: Math.max(insets.bottom, 20) + (section === 'Transactions' && canEdit && onAddTransaction ? 104 : 16),
+                paddingBottom: Math.max(insets.bottom, 24) + (section === 'Transactions' && canEdit && onAddTransaction ? 120 : 16),
               },
             ]}
             keyboardShouldPersistTaps="handled"
@@ -3006,9 +2999,9 @@ export const DebtScreen = memo(function DebtScreen({
                     </Pressable>
                     <View style={[detailRowStyle, detailRowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted, fontWeight: '700' }]}>Promotional APR</Text>
-                      {canEdit && (detailDraft.promoApr || detailDraft.promoEndDate || detailDraft.postPromoApr) ? <Pressable accessibilityRole="button" onPress={() => updateDetailDraft(prev => ({ ...prev, promoApr: '', promoEndDate: '', postPromoApr: '' }))}><Text style={{ color: palette.brand, fontWeight: '600' }}>Clear</Text></Pressable> : null}
+                      <Switch accessibilityLabel="Promotional APR" disabled={!canEdit} value={promoEnabled} onValueChange={enabled => { if (selected) setPromoToggle({ accountId: selected.id, enabled }); if (!enabled) updateDetailDraft(prev => ({ ...prev, promoApr: '', promoEndDate: '', postPromoApr: '' })); }} />
                     </View>
-                    {(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
+                    {promoEnabled ? <>{(['promoApr', 'postPromoApr'] as const).map(field => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
                       <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>{field === 'promoApr' ? 'Promo APR' : 'After promo APR'}</Text>
                       <View style={detailRightPillStyle}>
                         <TextInput editable={canEdit} accessibilityLabel={field === 'promoApr' ? 'Promo APR %' : 'After promo APR %'} style={detailMoneyInputStyle} keyboardType="decimal-pad" value={detailDraft[field]} onChangeText={value => updateDetailDraft(prev => ({ ...prev, [field]: acceptAprEdit(prev[field], value) }))} placeholder="Optional" placeholderTextColor={palette.muted} />
@@ -3023,7 +3016,7 @@ export const DebtScreen = memo(function DebtScreen({
                         </Text>
                         {canEdit ? <AppIcon name="calendar" size={16} color={palette.brand} /> : null}
                       </View>
-                    </Pressable>
+                    </Pressable></> : null}
                   </>
                 ) : null}
               </>
@@ -3196,6 +3189,8 @@ export const DebtScreen = memo(function DebtScreen({
               scale={detailFabScale}
               translateX={detailFabTranslateX}
               translateY={detailFabTranslateY}
+              bottom={bottomInsetPadding(Math.max(insets.bottom, 24), 32)}
+              right={16}
             />
           ) : null}
         </View>}
@@ -3357,22 +3352,7 @@ export const DebtScreen = memo(function DebtScreen({
 
 
       {selected && detailTransaction ? renderTransactionDetails?.(detailTransaction, () => setDetailTransaction(null)) : null}
-      {selected && canEdit && onAddTransaction && showAccountTxModal ? (
-        <AccountQuickTransactionModal
-          key={selected.id}
-          selected={selected}
-          currencyCode={currencyCode}
-          currencySymbol={currencySymbol}
-          householdTimeZone={householdTimeZone}
-          selectedEscrow={selectedEscrow}
-          obligationSchedules={obligationSchedules}
-          linkedPairBillId={identityLinkedPairs[selected.id]}
-          transactions={transactions}
-          linkedBillIds={selectedLinkedBillIds}
-          onAddTransaction={onAddTransaction}
-          onClose={closeAccountTxModal}
-        />
-      ) : null}
+      {selected && canEdit && showAccountTxModal ? renderAccountAddTransaction?.(selected, closeAccountTxModal) : null}
     </AdaptiveModal>
     {showOneTimeDatePicker ? (
       <CalendarDatePickerModal
@@ -3401,512 +3381,6 @@ export const DebtScreen = memo(function DebtScreen({
       onUpsertCashAccount={onUpsertCashAccount}
     />
     </>
-  );
-});
-
-const AccountQuickTransactionModal = memo(function AccountQuickTransactionModal({
-  selected,
-  currencyCode,
-  currencySymbol,
-  householdTimeZone,
-  selectedEscrow,
-  obligationSchedules,
-  linkedPairBillId,
-  transactions,
-  linkedBillIds,
-  onAddTransaction,
-  onClose,
-}: {
-  selected: DebtItem;
-  currencyCode: string;
-  currencySymbol: string;
-  householdTimeZone?: string;
-  selectedEscrow?: number;
-  obligationSchedules?: ObligationSchedules;
-  linkedPairBillId?: string;
-  transactions: readonly LedgerTransaction[];
-  linkedBillIds?: readonly string[];
-  onAddTransaction: (tx: LedgerTransaction) => Promise<unknown> | unknown;
-  onClose: () => void;
-}) {
-  const insets = useSafeAreaInsets();
-  const { isLight, palette, ctaBg, ctaFg } = useNativeAppearance();
-  const [accountTxCategoryIdx, setAccountTxCategoryIdx] = useState(0);
-  const [accountTxDate, setAccountTxDate] = useState(() => currentHouseholdDate(householdTimeZone));
-  const [accountTxAppliesToDate, setAccountTxAppliesToDate] = useState('');
-  const [accountTxAmount, setAccountTxAmount] = useState('');
-  const [accountTxPayee, setAccountTxPayee] = useState('');
-  const [accountTxPurchaseTag, setAccountTxPurchaseTag] = useState<PurchaseTag | null>(null);
-  const [accountTxPrincipal, setAccountTxPrincipal] = useState('');
-  const [accountTxInterest, setAccountTxInterest] = useState('');
-  const [accountTxEscrow, setAccountTxEscrow] = useState('');
-  const [accountTxFee, setAccountTxFee] = useState('');
-  const [accountTxShowMoreDetails, setAccountTxShowMoreDetails] = useState(false);
-  const [showAccountTxCategoryPicker, setShowAccountTxCategoryPicker] = useState(false);
-  const [showAccountTxDatePicker, setShowAccountTxDatePicker] = useState(false);
-  const [savingAccountTx, setSavingAccountTx] = useState(false);
-  const savingAccountTxRef = useRef(false);
-  const [accountTxError, setAccountTxError] = useState('');
-
-  const chosenCat = ACCOUNT_TX_CATEGORY_CHOICES[accountTxCategoryIdx] ?? ACCOUNT_TX_CATEGORY_CHOICES[0];
-  const isPurchaseTagEligible = selected.category === 'Credit card' && chosenCat.category === 'purchase';
-  const effectiveAccountTxPurchaseTag = isPurchaseTagEligible ? accountTxPurchaseTag : null;
-  const dueCycleOptions = useMemo<readonly DropdownOption<string>[]>(() => {
-    const hhMonth = currentHouseholdMonth(householdTimeZone);
-    const schedule = resolveEffectiveDebtSchedule(obligationSchedules, selected.id, linkedPairBillId ? [linkedPairBillId] : []);
-    return [
-      { value: '', label: 'No due cycle', subtitle: 'Leave this payment unassigned to a due date' },
-      ...[0, 1, 2].flatMap(monthOffset => {
-        let month = hhMonth;
-        for (let offset = 0; offset < monthOffset; offset++) month = getNextMonthString(month);
-        const cycle = schedule ? getObligationCycle(schedule, month) : undefined;
-        if (cycle === null || (!schedule && !selected.dueDay)) return [];
-        const date = cycle?.dueDate ?? resolveRecurringBillDate(month, selected.dueDay!);
-        const label = formatShortDate(date);
-        return {
-          value: date,
-          label: `Due ${label}`,
-          subtitle: selected.dueDay ? `Apply this payment to ${label}` : `Link this payment to the ${label} cycle`,
-        };
-      }),
-    ];
-  }, [householdTimeZone, linkedPairBillId, obligationSchedules, selected.dueDay, selected.id]);
-
-  const saveAccountTx = async () => {
-    if (savingAccountTx || savingAccountTxRef.current) return;
-    setAccountTxError('');
-    const parsedAmt = parseMoneyInput(accountTxAmount, currencyCode, false);
-    if (parsedAmt === null || parsedAmt <= 0) {
-      setAccountTxError('Please enter a valid amount');
-      return;
-    }
-
-    savingAccountTxRef.current = true;
-    setSavingAccountTx(true);
-    try {
-      const actualDate = parseDateOnly(accountTxDate.trim());
-      const appliesToDate = accountTxAppliesToDate.trim() ? parseDateOnly(accountTxAppliesToDate.trim()) : null;
-      const moneyAmount = parseMoney(accountTxAmount, currencyCode);
-
-      const principalAmount = accountTxPrincipal.trim() ? parseMoney(accountTxPrincipal.trim(), currencyCode) : null;
-      const interestAmount = accountTxInterest.trim() ? parseMoney(accountTxInterest.trim(), currencyCode) : null;
-      const escrowAmount = accountTxEscrow.trim() ? parseMoney(accountTxEscrow.trim(), currencyCode) : null;
-      const feeAmount = accountTxFee.trim() ? parseMoney(accountTxFee.trim(), currencyCode) : null;
-
-      const tx: LedgerTransaction = {
-        id: `tx:${Crypto.randomUUID()}`,
-        accountId: selected.id,
-        date: actualDate,
-        appliesToDate,
-        amount: moneyAmount,
-        category: chosenCat.category,
-        purchaseTag: effectiveAccountTxPurchaseTag,
-        payee: accountTxPayee.trim() || (chosenCat.category === 'payment' ? 'Payment' : chosenCat.label),
-        memo: `Manual entry (${chosenCat.label})`,
-        source: 'manual',
-        reconciled: false,
-        createdAt: new Date().toISOString(),
-        deletedAt: null,
-        principalAmount,
-        interestAmount,
-        escrowAmount,
-        feeAmount,
-      };
-
-      const res = await onAddTransaction(tx);
-      if (res && (res as { outcome?: string }).outcome === 'pending') {
-        Alert.alert(
-          'Saved Locally (Pending Confirmation)',
-          'Transaction recorded locally. Confirmation will be verified upon connecting to the server.',
-        );
-      }
-      onClose();
-    } catch (e) {
-      const msg = (e as Error).message || 'Unable to save transaction';
-      setAccountTxError(msg);
-      if (msg.includes('conflict') || msg.includes('Conflict')) {
-        Alert.alert('Save Conflict', msg);
-      }
-    } finally {
-      savingAccountTxRef.current = false;
-      setSavingAccountTx(false);
-    }
-  };
-
-  return (
-    <SheetModal
-      visible
-      onClose={onClose}
-      contentSized
-      closeLabel="Dismiss form"
-      footer={(
-        <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18, borderTopWidth: 1, borderTopColor: palette.border, backgroundColor: palette.surface }}>
-          <Pressable
-            accessibilityRole="button"
-            disabled={savingAccountTx}
-            onPress={() => { void saveAccountTx(); }}
-            style={[ui.button, { minHeight: 46, backgroundColor: ctaBg, borderColor: ctaBg, justifyContent: 'center', opacity: savingAccountTx ? 0.65 : 1 }]}
-          >
-            <Text style={[ui.buttonText, { color: ctaFg, fontSize: 15, fontWeight: '700', textAlign: 'center' }]}>
-              {savingAccountTx ? 'Saving\u2026' : 'Save Transaction'}
-            </Text>
-          </Pressable>
-        </View>
-      )}
-    >
-      <View style={{ gap: 10 }}>
-        <SheetFormHeader
-          title="Add transaction"
-          subtitle={`${selected.name} \u00b7 ${selected.category}`}
-          centered
-          onClose={onClose}
-          closeLabel="Dismiss form"
-        />
-
-        {!!accountTxError && (
-          <Text accessibilityRole="alert" style={[ui.small, { color: appearanceColor('#F08B78', isLight) }]}>{accountTxError}</Text>
-        )}
-
-        <View style={{ borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: isLight ? palette.surface : palette.raised, paddingHorizontal: 15, overflow: 'hidden' }}>
-          <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8 }}>
-            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Account</Text>
-            <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 15, fontWeight: '600', flexShrink: 1, textAlign: 'right' }}>
-              {selected.name}
-            </Text>
-          </View>
-
-          <View style={{ height: 1, backgroundColor: palette.border }} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Transaction category: ${chosenCat.label}`}
-            accessibilityHint="Required"
-            onPress={() => setShowAccountTxCategoryPicker(true)}
-            style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8 }}
-          >
-            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Transaction category *</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
-              <Text numberOfLines={1} style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>{chosenCat.label}</Text>
-              <AppIcon name="chevronDown" size={14} color={palette.muted} />
-            </View>
-          </Pressable>
-
-          <View style={{ height: 1, backgroundColor: palette.border }} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Transaction date: ${accountTxDate}`}
-            accessibilityHint="Required"
-            onPress={() => setShowAccountTxDatePicker(true)}
-            style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8 }}
-          >
-            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Transaction date *</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-              <Text style={{ color: palette.brand, fontSize: 15, fontWeight: '600' }}>
-                {formatShortDate(accountTxDate)}
-              </Text>
-              <AppIcon name="calendar" size={16} color={palette.brand} />
-            </View>
-          </Pressable>
-
-          <View style={{ height: 1, backgroundColor: palette.border }} />
-          <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 2 }}>
-            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Amount *</Text>
-            <TextInput
-              accessibilityLabel="Transaction amount"
-              accessibilityHint="Required"
-              placeholder={formatEditableMoney(0, currencyCode)}
-              placeholderTextColor={palette.muted}
-              keyboardType="decimal-pad"
-              textAlign="right"
-              value={accountTxAmount}
-              onChangeText={val => setAccountTxAmount(prev => acceptMoneyEdit(prev, val, currencyCode))}
-              style={{ flex: 1, minWidth: 96, minHeight: 44, paddingVertical: 8, paddingHorizontal: 0, textAlign: 'right', color: palette.text, fontSize: 15, fontWeight: '600' }}
-            />
-          </View>
-
-          <View style={{ height: 1, backgroundColor: palette.border }} />
-          <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 2 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
-              <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Add a note</Text>
-              <Text style={{ color: palette.muted, fontSize: 12 }}>optional</Text>
-            </View>
-            <TextInput
-              accessibilityLabel="Add a note"
-              placeholder="Optional note"
-              placeholderTextColor={palette.muted}
-              textAlign="right"
-              value={accountTxPayee}
-              onChangeText={setAccountTxPayee}
-              style={{ flex: 1, minWidth: 96, minHeight: 44, paddingVertical: 8, paddingHorizontal: 0, textAlign: 'right', color: palette.text, fontSize: 14 }}
-            />
-          </View>
-          {isPurchaseTagEligible ? (
-            <>
-              <View style={{ height: 1, backgroundColor: palette.border }} />
-              <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 8 }}>
-                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '500' }}>Tag</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
-                  {([null, ...PURCHASE_TAG_OPTIONS.map(option => option.value)] as readonly (PurchaseTag | null)[]).map(tagValue => {
-                    const label = tagValue === null
-                      ? 'None'
-                      : PURCHASE_TAG_OPTIONS.find(option => option.value === tagValue)!.label;
-                    const isSelectedTag = effectiveAccountTxPurchaseTag === tagValue;
-                    return (
-                      <Pressable
-                        key={tagValue ?? 'none'}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Tag: ${label}`}
-                        accessibilityState={{ selected: isSelectedTag }}
-                        onPress={() => setAccountTxPurchaseTag(tagValue)}
-                        style={{
-                          minHeight: 32,
-                          paddingHorizontal: 11,
-                          borderRadius: 16,
-                          borderWidth: 1,
-                          borderColor: isSelectedTag ? palette.brand : palette.border,
-                          backgroundColor: isSelectedTag ? palette.tint : palette.surface,
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <Text style={{ color: isSelectedTag ? palette.brand : palette.muted, fontSize: 12.5, fontWeight: isSelectedTag ? '700' : '600' }}>
-                          {label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            </>
-          ) : null}
-        </View>
-
-        {accountTxAmount ? (() => {
-          try {
-            const amount = parseMoney(accountTxAmount, currencyCode);
-            if (moneyToMajor(amount) <= 0) return null;
-            const preview: LedgerTransaction = {
-              id: 'preview',
-              accountId: selected.id,
-              date: parseDateOnly(accountTxDate.trim()),
-              appliesToDate: null,
-              amount,
-              category: chosenCat.category,
-              payee: '',
-              memo: '',
-              source: 'manual',
-              reconciled: false,
-              createdAt: '',
-              deletedAt: null,
-              principalAmount: accountTxPrincipal.trim() ? parseMoney(accountTxPrincipal, currencyCode) : null,
-              interestAmount: accountTxInterest.trim() ? parseMoney(accountTxInterest, currencyCode) : null,
-              escrowAmount: accountTxEscrow.trim() ? parseMoney(accountTxEscrow, currencyCode) : null,
-              feeAmount: accountTxFee.trim() ? parseMoney(accountTxFee, currencyCode) : null,
-            };
-            const after = addMoney(moneyFromMajor(selected.balance, currencyCode), calculateTransactionBalanceDelta(preview, selected.category));
-            return (
-              <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: palette.tint }]}>
-                <View><Text style={ui.small}>Current balance</Text><Text style={ui.heading}>{formatCurrency(selected.balance, currencySymbol)}</Text></View>
-                <AppIcon name="chevronRight" size={16} color={palette.brand} />
-                <View style={{ alignItems: 'flex-end' }}><Text style={ui.small}>After saving</Text><Text style={ui.heading}>{formatCurrency(moneyToMajor(after), currencySymbol)}</Text></View>
-              </View>
-            );
-          } catch {
-            return null;
-          }
-        })() : null}
-
-        {chosenCat.category === 'payment' ? (
-          <View style={{ gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: accountTxShowMoreDetails }}
-              onPress={() => setAccountTxShowMoreDetails(prev => !prev)}
-              style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 }}
-            >
-              <Text style={{ color: palette.brand, fontSize: 14, fontWeight: '600' }}>More details</Text>
-              <AppIcon name={accountTxShowMoreDetails ? 'chevronDown' : 'chevronRight'} size={15} color={palette.brand} />
-            </Pressable>
-
-            {accountTxShowMoreDetails ? (
-              <View style={{ gap: 10 }}>
-                <SelectDropdown
-                  label="Applies to payment cycle (optional)"
-                  sheetTitle="Choose Payment Due Cycle"
-                  value={accountTxAppliesToDate}
-                  options={dueCycleOptions}
-                  onSelect={setAccountTxAppliesToDate}
-                  placeholder="Choose a due cycle"
-                />
-
-                {(selected.category === 'Mortgage' || selected.category === 'Auto loan') ? (
-                  <View style={{ padding: 12, backgroundColor: palette.raised, borderRadius: 12, borderWidth: 1, borderColor: palette.border, gap: 6 }}>
-                    <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
-                      <Text style={[ui.small, { color: appearanceColor('#76DCB9', isLight), fontWeight: '700', flex: 1 }]}>PAYMENT BREAKDOWN (OPTIONAL)</Text>
-                      {canSuggestLoanPaymentSplit(selected, selected.category === 'Mortgage' ? selectedEscrow : undefined) ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="Suggest principal and interest split"
-                          onPress={() => {
-                            const parsedAmt = parseMoneyInput(accountTxAmount, currencyCode, false);
-                            const targetAmount = parsedAmt !== null && parsedAmt > 0 ? parsedAmt : selected.minimumPayment;
-                            if (!Number.isFinite(targetAmount) || targetAmount <= 0) return;
-                            if (parsedAmt === null || parsedAmt <= 0) {
-                              setAccountTxAmount(formatEditableMoney(targetAmount, currencyCode));
-                            }
-                            let suggestion;
-                            if (selected.category === 'Auto loan') {
-                              let paymentDate = currentHouseholdDate(householdTimeZone);
-                              try {
-                                paymentDate = parseDateOnly(accountTxDate.trim());
-                              } catch {
-                                // Fallback to household today if draft date is invalid.
-                              }
-                              suggestion = resolveAutoLoanSplitSuggestion({
-                                debt: selected,
-                                paymentAmount: targetAmount,
-                                paymentDate,
-                                transactions,
-                                currencyCode,
-                                linkedBillIds,
-                              }).suggestion;
-                            } else {
-                              suggestion = suggestLoanPaymentSplit({
-                                balance: selected.balance,
-                                aprPercent: selected.apr,
-                                paymentAmount: targetAmount,
-                                escrowAmount: selected.category === 'Mortgage' ? selectedEscrow : undefined,
-                                currencyCode,
-                              });
-                            }
-                            setAccountTxPrincipal(formatEditableMoney(suggestion.principal, currencyCode));
-                            setAccountTxInterest(formatEditableMoney(suggestion.interest, currencyCode));
-                            if (selected.category === 'Mortgage') {
-                              setAccountTxEscrow(formatEditableMoney(suggestion.escrow, currencyCode));
-                            }
-                          }}
-                          style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 999,
-                            borderWidth: 1,
-                            borderColor: palette.brand,
-                            backgroundColor: palette.tint,
-                          }}
-                        >
-                          <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>Suggest P/I split</Text>
-                        </Pressable>
-                      ) : selected.category === 'Mortgage' && selectedEscrow === undefined ? (
-                        <Text style={[ui.small, { color: palette.muted }]}>Set monthly escrow to suggest split</Text>
-                      ) : null}
-                    </View>
-                    <Text style={[ui.small, { color: palette.muted, marginBottom: 4 }]}>
-                      If unknown, full payment is recorded in cashflow while loan principal remains unchanged.
-                    </Text>
-                    <Text style={ui.small}>Principal reduction</Text>
-                    <TextInput
-                      placeholder={formatEditableMoney(0, currencyCode)}
-                      placeholderTextColor={palette.muted}
-                      keyboardType="decimal-pad"
-                      value={accountTxPrincipal}
-                      onChangeText={val => setAccountTxPrincipal(prev => acceptMoneyEdit(prev, val, currencyCode))}
-                      style={[ui.input, { backgroundColor: palette.surface, borderColor: palette.inputBorder, color: palette.text }]}
-                    />
-                    <Text style={[ui.small, { marginTop: 4 }]}>Interest paid</Text>
-                    <TextInput
-                      placeholder={formatEditableMoney(0, currencyCode)}
-                      placeholderTextColor={palette.muted}
-                      keyboardType="decimal-pad"
-                      value={accountTxInterest}
-                      onChangeText={val => setAccountTxInterest(prev => acceptMoneyEdit(prev, val, currencyCode))}
-                      style={[ui.input, { backgroundColor: palette.surface, borderColor: palette.inputBorder, color: palette.text }]}
-                    />
-                    {selected.category === 'Mortgage' ? (
-                      <>
-                        <Text style={[ui.small, { marginTop: 4 }]}>Escrow (taxes & insurance)</Text>
-                        <TextInput
-                          placeholder={formatEditableMoney(0, currencyCode)}
-                          placeholderTextColor={palette.muted}
-                          keyboardType="decimal-pad"
-                          value={accountTxEscrow}
-                          onChangeText={val => setAccountTxEscrow(prev => acceptMoneyEdit(prev, val, currencyCode))}
-                          style={[ui.input, { backgroundColor: palette.surface, borderColor: palette.inputBorder, color: palette.text }]}
-                        />
-                      </>
-                    ) : null}
-                    <Text style={[ui.small, { marginTop: 4 }]}>Fees</Text>
-                    <TextInput
-                      placeholder={formatEditableMoney(0, currencyCode)}
-                      placeholderTextColor={palette.muted}
-                      keyboardType="decimal-pad"
-                      value={accountTxFee}
-                      onChangeText={val => setAccountTxFee(prev => acceptMoneyEdit(prev, val, currencyCode))}
-                      style={[ui.input, { backgroundColor: palette.surface, borderColor: palette.inputBorder, color: palette.text }]}
-                    />
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        <AdaptiveModal visible={showAccountTxCategoryPicker} transparent animationType="fade" onRequestClose={() => setShowAccountTxCategoryPicker(false)}>
-          <TouchableWithoutFeedback onPress={() => setShowAccountTxCategoryPicker(false)}>
-            <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.72)', justifyContent: 'flex-end' }}>
-              <TouchableWithoutFeedback>
-                <View style={{ backgroundColor: palette.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, borderColor: palette.border, maxHeight: '75%', paddingBottom: bottomInsetPadding(insets.bottom, 16) }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 18, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: palette.border }}>
-                    <Text style={{ fontSize: 17, fontWeight: '700', color: palette.text }}>Select Transaction Category</Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Close picker"
-                      onPress={() => setShowAccountTxCategoryPicker(false)}
-                      style={{ width: 44, height: 44, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <AppIcon name="close" size={20} color={palette.muted} />
-                    </Pressable>
-                  </View>
-                  <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 10 }} keyboardShouldPersistTaps="handled">
-                    {ACCOUNT_TX_CATEGORY_CHOICES.map((option, idx) => {
-                      const isSelected = idx === accountTxCategoryIdx;
-                      return (
-                        <Pressable
-                          key={option.category}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isSelected }}
-                          onPress={() => {
-                            setAccountTxCategoryIdx(idx);
-                            if (option.category !== 'purchase') setAccountTxPurchaseTag(null);
-                            setShowAccountTxCategoryPicker(false);
-                          }}
-                          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, marginVertical: 3, ...(isSelected ? { backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border } : {}) }}
-                        >
-                          <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                            <AppIcon name={option.icon} size={20} color={isSelected ? palette.brand : palette.muted} style={{ marginRight: 12 }} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ fontSize: 15, fontWeight: isSelected ? '700' : '500', color: isSelected ? palette.brand : palette.text }}>{option.label}</Text>
-                              <Text style={{ fontSize: 12, color: palette.muted, marginTop: 2 }}>{option.subtitle}</Text>
-                            </View>
-                          </View>
-                          {isSelected ? <AppIcon name="check" size={20} color={palette.brand} /> : null}
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
-              </TouchableWithoutFeedback>
-            </View>
-          </TouchableWithoutFeedback>
-        </AdaptiveModal>
-
-        <CalendarDatePickerModal
-          visible={showAccountTxDatePicker}
-          value={accountTxDate}
-          timeZone={householdTimeZone}
-          title="Transaction date"
-          onSelect={date => { if (date) setAccountTxDate(date); }}
-          onClose={() => setShowAccountTxDatePicker(false)}
-        />
-      </View>
-    </SheetModal>
   );
 });
 

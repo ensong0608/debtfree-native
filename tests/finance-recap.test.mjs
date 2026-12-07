@@ -15,6 +15,7 @@ registerHooks({ resolve(specifier, context, next) {
 const {
   resolveDefaultRecapMonth,
   resolveFirstTrackedMonth,
+  resolveSnapshotAccountPaymentLabel,
   summarizeMonthlyDebtRecap,
   summarizeMonthlyDebtRecapTrend,
 } = await import('../src/finance/recap.ts');
@@ -130,16 +131,43 @@ test('first tracked month is earliest confirmed linked debt activity, capped at 
   assert.equal(resolveFirstTrackedMonth([], debts, '2026-11'), '2026-11');
 });
 
-test('default month selects latest completed tracked month, falling back to current', () => {
+test('fresh Snapshot entry defaults to current month while prior tracked months remain selectable', () => {
   const transactions = [
     tx('payment', 10, '2026-08'),
     tx('payment', 10, '2026-10', 'a', { isPending: true }),
     tx('payment', 10, '2026-11', 'other'),
     tx('payment', 10, '2026-12'),
   ];
-  assert.equal(resolveDefaultRecapMonth(transactions, debts, '2026-11'), '2026-08');
+  assert.equal(resolveDefaultRecapMonth(transactions, debts, '2026-11'), '2026-11');
+  assert.equal(resolveFirstTrackedMonth(transactions, debts, '2026-11'), '2026-08');
   assert.equal(resolveDefaultRecapMonth([tx('payment', 10, '2026-11')], debts, '2026-11'), '2026-11');
   assert.equal(resolveDefaultRecapMonth([], debts, '2026-11'), '2026-11');
+});
+
+test('Snapshot account payment labels use confirmed payments and scheduled commitments only', () => {
+  const card = debts[0];
+  const loan = { id: 'loan', name: 'Loan', category: 'Auto loan', minimumPayment: 300 };
+  const row = (debt, { status = 'unpaid', required = 100, paid = 0, kind = 'debt' } = {}) => ({
+    id: `${kind}:${debt.id}`, kind, dueCycleMonth: '2026-11', requiredAmount: moneyFromMajor(required, 'USD'),
+    debt: kind === 'debt' ? debt : undefined,
+    bill: kind === 'bill' ? { id: 'paired-bill' } : undefined,
+    state: { status, confirmedMatch: { totalPaid: moneyFromMajor(paid, 'USD') } },
+  });
+  const label = (debt, scheduledRow, confirmedPaid = 0) => resolveSnapshotAccountPaymentLabel({
+    debt, month: '2026-11', currencyCode: 'USD', currencySymbol: '$', confirmedPaid, scheduledRow,
+  });
+
+  assert.equal(label(card, row(card)), 'Min $100.00');
+  assert.equal(label(loan, row(loan)), 'Due $100.00');
+  assert.equal(label(loan, row(loan, { kind: 'bill' })), 'Due $100.00');
+  assert.equal(label(card, row(card, { status: 'paid', required: 50, paid: 125 }), 100), 'Paid $125.00');
+  assert.equal(label(loan, row(loan, { status: 'paid', required: 300, paid: 350 }), 300), 'Paid $350.00');
+  const pendingRecap = summarize([tx('payment', 95, '2026-11', card.id, { isPending: true })]);
+  const pendingConfirmedPaid = pendingRecap.accountBreakdowns.find(account => account.accountId === card.id)?.paid ?? 0;
+  assert.equal(label(card, row(card), pendingConfirmedPaid), 'Min $100.00');
+  assert.equal(label(card, undefined), null);
+  assert.equal(label(card, undefined, 0), null);
+  assert.equal(label(card, undefined, 45), 'Paid $45.00');
 });
 
 test('mortgage and auto loan balance changes use principal only, separate interest/escrow, and reflect balance adjustments', () => {
@@ -222,12 +250,27 @@ test('unknown loan split is not treated as confirmed principal and yields honest
   assert.equal(emptyRecap.accountHealth.headline, 'Record a payment this month to see your progress.');
 });
 
-test('MonthlyRecapView uses Paid down wording, slim 3-month picker, AccountMark logos, filtered drilldown, and omits loan-split/escrow clutter', () => {
+test('MonthlyRecapView scopes paid down totals, milestones, scheduled dots, and preserves snapshot navigation', () => {
   const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
   assert.match(src, /Paid down/);
-  assert.match(src, /\$\{paidCount\} of \$\{scheduledRows\.length\} paid so far/);
-  assert.match(src, /transactionsAccountIds: \[`debt:\$\{accountId\}`\]/);
+  assert.match(src, /\$\{paidCount\} of \$\{allScheduledRows\.length\} paid so far/);
+  assert.match(src, /useState<'non_mortgage' \| 'all'>\('non_mortgage'\)/);
+  assert.match(src, /'Cards & Loans'/);
+  assert.match(src, /'All Debt'/);
+  assert.match(src, /const hasMortgage = debts\.some\(debt => !isPaidOffAccountArchived\(debt, archivedPaidOffDebtIds\) && debt\.category === 'Mortgage'\)/);
+  assert.match(src, /const heroEndingBalance = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.endingBalance, 0\)/);
+  assert.match(src, /const heroDebtBalanceDown = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.netReduction, 0\)/);
+  assert.match(src, /const paidPercent = \(\(totalStarting - totalRemaining\) \/ totalStarting\) \* 100/);
+  assert.match(src, /const target = \[25, 50, 75, 100\]\.find\(value => paidPercent < value\)/);
+  assert.match(src, /resolveMilestoneGapLabel\(accountRows, debts, effectiveScope, currencySymbol\)/);
+  assert.match(src, /if \(tx\.date\.slice\(0, 7\) <= month\) continue/);
+  assert.match(src, /const endingMinor = Math\.max\(0, currentMinor - afterDeltaMinor\)/);
+  assert.match(src, /endingBalance: row\.endingBalance/);
+  assert.match(src, /dots: allScheduledRows\.slice\(0, 8\)\.map\(row => row\.state\.status === 'paid'\)/);
+  assert.match(src, /healthStrip\.dots\.map\(\(paid, index\)/);
+  assert.doesNotMatch(src, /formatCurrency\(paidTotal[\s\S]*?chevronRight/);
+  assert.match(src, /transactionsAccountIds: useMatched && latest\.accountId !== accountId \? \[\] : \[`debt:\$\{accountId\}`\]/);
   assert.match(src, /snapshotSelectedMonth: month/);
   assert.match(src, /accessibilityLabel=\{monthLong\}[\s\S]*?\{monthShort\}/);
   assert.match(src, /<AppIcon name="chevronLeft"/);
