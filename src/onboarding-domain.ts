@@ -891,6 +891,13 @@ export function resolveOneTimePaymentPeriod(
 export function homeDebtFreeEstimateDate(label: string): string {
   return label.replace(/^Entered debts projected paid off:\s*/, '');
 }
+type PayoffPlanRuntime = Readonly<{
+  raw: PayoffResult;
+  inclusionById: Map<string, PayoffAccountInput['inclusion']>;
+}>;
+
+const planRuntimeCache = new WeakMap<PayoffPlanResult, PayoffPlanRuntime>();
+
 function runPayoffPlan(
   debts: readonly DebtItem[],
   strategy: PayoffStrategy,
@@ -1035,27 +1042,29 @@ function runPayoffPlan(
     : totalStartingDebt > 0
       ? Math.max(0, Math.min(100, Math.round((totalStartingDebt - totalDebt) / totalStartingDebt * 100)))
       : 0;
+  const plan: PayoffPlanResult = {
+    strategy,
+    status: displayStatus,
+    unusedBudget: allEnteredPaidOff ? safeExtra : result.status === 'paidOff' ? result.unusedBudget.minorUnits / scale : (lastPeriod?.unusedBudget.minorUnits ?? 0) / scale,
+    totalDebt,
+    totalStartingDebt,
+    progressPercent,
+    totalMinimums,
+    extraMonthlyPayment: safeExtra,
+    monthlyTotalPayment: !hasOpenObligations ? 0 : common ? common.monthlyCommitment.minorUnits / scale : totalMinimums + safeExtra,
+    totalInterest: result.status === 'paidOff' ? result.totalInterest.minorUnits / scale : result.status === 'paymentShortfall' || result.status === 'notAmortizingUnderAssumptions' || result.status === 'horizonReached' ? result.partialInterest.minorUnits / scale : 0,
+    monthsToPayoff: allEnteredPaidOff ? 0 : (hasOpenObligations && result.status === 'paidOff' ? result.monthsToPayoff : null),
+    debtFreeDateLabel: displayPayoffLabel,
+    stalled: displayStatus !== 'paidOff',
+    firstTarget: payoffOrder[0] ?? null,
+    payoffOrder,
+    allProjections: [...payoffOrder, ...excludedProjections],
+  };
+  planRuntimeCache.set(plan, { raw: result, inclusionById });
   return {
     raw: result,
     inclusionById,
-    plan: {
-      strategy,
-      status: displayStatus,
-      unusedBudget: allEnteredPaidOff ? safeExtra : result.status === 'paidOff' ? result.unusedBudget.minorUnits / scale : (lastPeriod?.unusedBudget.minorUnits ?? 0) / scale,
-      totalDebt,
-      totalStartingDebt,
-      progressPercent,
-      totalMinimums,
-      extraMonthlyPayment: safeExtra,
-      monthlyTotalPayment: !hasOpenObligations ? 0 : common ? common.monthlyCommitment.minorUnits / scale : totalMinimums + safeExtra,
-      totalInterest: result.status === 'paidOff' ? result.totalInterest.minorUnits / scale : result.status === 'paymentShortfall' || result.status === 'notAmortizingUnderAssumptions' || result.status === 'horizonReached' ? result.partialInterest.minorUnits / scale : 0,
-      monthsToPayoff: allEnteredPaidOff ? 0 : (hasOpenObligations && result.status === 'paidOff' ? result.monthsToPayoff : null),
-      debtFreeDateLabel: displayPayoffLabel,
-      stalled: displayStatus !== 'paidOff',
-      firstTarget: payoffOrder[0] ?? null,
-      payoffOrder,
-      allProjections: [...payoffOrder, ...excludedProjections],
-    },
+    plan,
   };
 }
 
@@ -1129,39 +1138,52 @@ export type StrategyScenarioInput = Readonly<{
   customPayoffOrder?: readonly string[];
 }>;
 
-function runScenarioComparison(params: {
+export type SummarizeStrategyScenarioInput = Readonly<{
+  baselinePlan: PayoffPlanResult;
+  scenarioPlan: PayoffPlanResult;
   debts: readonly DebtItem[];
   strategy: PayoffStrategy;
   baselineExtraMonthlyPayment: number;
   monthlyExtraAmount: number;
-  oneTimeExtraAmount: number;
-  mode: 'oneTime' | 'monthly';
-  scenarioAmount: number;
+  oneTimeExtraAmount?: number;
   oneTimeDate?: DateOnly;
-  baseDate: Date;
-  currencyCode: string;
-  householdTimeZone: string;
-  archivedPaidOffDebtIds: readonly string[];
+  mode?: 'oneTime' | 'monthly';
+  scenarioAmount?: number;
+  baseDate?: Date;
+  currencyCode?: string;
+  householdTimeZone?: string;
+  archivedPaidOffDebtIds?: readonly string[];
   inclusionByDebtId?: Readonly<Record<string, PayoffAccountInput['inclusion']>>;
   promoTermsByDebtId?: Readonly<Record<string, PromoRateTerms>>;
   customPayoffOrder?: readonly string[];
-}): ExtraPaymentScenarioResult {
+}>;
+
+/**
+ * Summarize a strategy scenario comparison directly from precomputed baseline and
+ * scenario plans without re-running amortization loops when cached runtime schedules exist.
+ */
+export function summarizeStrategyScenarioFromPlans(
+  input: SummarizeStrategyScenarioInput,
+): ExtraPaymentScenarioResult {
   const {
+    baselinePlan,
+    scenarioPlan,
     debts,
     strategy,
     baselineExtraMonthlyPayment,
     monthlyExtraAmount,
-    oneTimeExtraAmount,
-    mode,
-    scenarioAmount,
+    oneTimeExtraAmount = 0,
     oneTimeDate,
-    baseDate,
-    currencyCode,
-    householdTimeZone,
-    archivedPaidOffDebtIds,
+    baseDate = new Date(),
+    currencyCode = 'USD',
+    householdTimeZone = 'UTC',
+    archivedPaidOffDebtIds = [],
     inclusionByDebtId,
-    promoTermsByDebtId, customPayoffOrder,
-  } = params;
+    promoTermsByDebtId,
+    customPayoffOrder,
+  } = input;
+  const mode = input.mode ?? (oneTimeExtraAmount > 0 && monthlyExtraAmount === baselineExtraMonthlyPayment ? 'oneTime' : 'monthly');
+  const scenarioAmount = input.scenarioAmount ?? monthlyExtraAmount;
   const scale = 10 ** getCurrency(currencyCode).scale;
   const toMinor = (value: number) => Math.round(value * scale);
   const roundCurrency = (value: number) => Math.round((value + Number.EPSILON) * scale) / scale;
@@ -1181,18 +1203,7 @@ function runScenarioComparison(params: {
         };
       })();
 
-  const baselineRun = runPayoffPlan(
-    debts,
-    strategy,
-    safeBaselineExtra,
-    baseDate,
-    currencyCode,
-    householdTimeZone,
-    archivedPaidOffDebtIds,
-    0,
-    inclusionByDebtId, 0, 1, promoTermsByDebtId, customPayoffOrder,
-  );
-  const projectedRun = runPayoffPlan(
+  const projectedRuntime = planRuntimeCache.get(scenarioPlan) ?? runPayoffPlan(
     debts,
     strategy,
     safeMonthlyExtra,
@@ -1203,22 +1214,24 @@ function runScenarioComparison(params: {
     0,
     inclusionByDebtId,
     safeOneTimeExtra,
-    cycleInfo.period, promoTermsByDebtId, customPayoffOrder,
+    cycleInfo.period,
+    promoTermsByDebtId,
+    customPayoffOrder,
   );
 
   const debtById = new Map(debts.map(d => [d.id, d]));
-  const projectedSchedule = 'schedule' in projectedRun.raw ? projectedRun.raw.schedule : [];
+  const projectedSchedule = 'schedule' in projectedRuntime.raw ? projectedRuntime.raw.schedule : [];
 
   const summarizePeriod = (periodIndex: number): ScenarioPeriodSummary | null => {
     const period = projectedSchedule[periodIndex];
     if (!period) return null;
     const receiving = period.accounts.filter(acc => {
-      const inclusion = projectedRun.inclusionById.get(acc.accountId);
+      const inclusion = projectedRuntime.inclusionById.get(acc.accountId);
       return (inclusion === 'accelerated' || inclusion === 'minimum-only') && acc.totalPaid.minorUnits > 0 && debtById.has(acc.accountId);
     });
     receiving.sort((a, b) => {
-      const aInc = projectedRun.inclusionById.get(a.accountId);
-      const bInc = projectedRun.inclusionById.get(b.accountId);
+      const aInc = projectedRuntime.inclusionById.get(a.accountId);
+      const bInc = projectedRuntime.inclusionById.get(b.accountId);
       if (aInc !== bInc) return aInc === 'accelerated' ? -1 : 1;
       const aDebt = debtById.get(a.accountId)!;
       const bDebt = debtById.get(b.accountId)!;
@@ -1243,7 +1256,7 @@ function runScenarioComparison(params: {
 
     const allocations: ScenarioPaymentAccount[] = receiving.map(acc => {
       const debt = debtById.get(acc.accountId)!;
-      const inclusion = projectedRun.inclusionById.get(acc.accountId) === 'minimum-only' ? 'minimum-only' : 'accelerated';
+      const inclusion = projectedRuntime.inclusionById.get(acc.accountId) === 'minimum-only' ? 'minimum-only' : 'accelerated';
       const extraMinor = acc.extraPaid.minorUnits;
       const scenarioExtraMinor = Math.min(extraMinor, remainingScenarioExtraMinor);
       remainingScenarioExtraMinor -= scenarioExtraMinor;
@@ -1289,15 +1302,15 @@ function runScenarioComparison(params: {
     };
   };
 
-  const bothPaidOff = baselineRun.plan.status === 'paidOff'
-    && projectedRun.plan.status === 'paidOff'
-    && baselineRun.plan.monthsToPayoff !== null
-    && projectedRun.plan.monthsToPayoff !== null;
+  const bothPaidOff = baselinePlan.status === 'paidOff'
+    && scenarioPlan.status === 'paidOff'
+    && baselinePlan.monthsToPayoff !== null
+    && scenarioPlan.monthsToPayoff !== null;
   const monthsSaved = bothPaidOff
-    ? baselineRun.plan.monthsToPayoff! - projectedRun.plan.monthsToPayoff!
+    ? baselinePlan.monthsToPayoff! - scenarioPlan.monthsToPayoff!
     : null;
   const interestSaved = bothPaidOff
-    ? roundCurrency(baselineRun.plan.totalInterest - projectedRun.plan.totalInterest)
+    ? roundCurrency(baselinePlan.totalInterest - scenarioPlan.totalInterest)
     : null;
 
   return {
@@ -1305,8 +1318,8 @@ function runScenarioComparison(params: {
     scenarioAmount: safeScenarioAmount,
     baselineExtraMonthlyPayment: safeBaselineExtra,
     totalScenarioMonthlyExtra: safeMonthlyExtra,
-    baseline: baselineRun.plan,
-    projected: projectedRun.plan,
+    baseline: baselinePlan,
+    projected: scenarioPlan,
     firstPayment: summarizePeriod(0),
     nextPayment: summarizePeriod(1),
     monthsSaved,
@@ -1318,6 +1331,110 @@ function runScenarioComparison(params: {
     oneTimeClampedToFirstCycle: cycleInfo.clampedToFirstCycle,
     oneTimePayment: safeOneTimeExtra > 0 ? summarizePeriod(cycleInfo.period - 1) : null,
   };
+}
+
+function runScenarioComparison(params: {
+  debts: readonly DebtItem[];
+  strategy: PayoffStrategy;
+  baselineExtraMonthlyPayment: number;
+  monthlyExtraAmount: number;
+  oneTimeExtraAmount: number;
+  mode: 'oneTime' | 'monthly';
+  scenarioAmount: number;
+  oneTimeDate?: DateOnly;
+  baseDate: Date;
+  currencyCode: string;
+  householdTimeZone: string;
+  archivedPaidOffDebtIds: readonly string[];
+  inclusionByDebtId?: Readonly<Record<string, PayoffAccountInput['inclusion']>>;
+  promoTermsByDebtId?: Readonly<Record<string, PromoRateTerms>>;
+  customPayoffOrder?: readonly string[];
+}): ExtraPaymentScenarioResult {
+  const {
+    debts,
+    strategy,
+    baselineExtraMonthlyPayment,
+    monthlyExtraAmount,
+    oneTimeExtraAmount,
+    mode,
+    scenarioAmount,
+    oneTimeDate,
+    baseDate,
+    currencyCode,
+    householdTimeZone,
+    archivedPaidOffDebtIds,
+    inclusionByDebtId,
+    promoTermsByDebtId,
+    customPayoffOrder,
+  } = params;
+  const scale = 10 ** getCurrency(currencyCode).scale;
+  const roundCurrency = (value: number) => Math.round((value + Number.EPSILON) * scale) / scale;
+  const safeBaselineExtra = Math.max(0, roundCurrency(Number.isFinite(baselineExtraMonthlyPayment) ? baselineExtraMonthlyPayment : 0));
+  const safeScenarioAmount = Math.max(0, roundCurrency(Number.isFinite(scenarioAmount) ? scenarioAmount : 0));
+  const safeMonthlyExtra = Math.max(0, roundCurrency(Number.isFinite(monthlyExtraAmount) ? monthlyExtraAmount : 0));
+  const safeOneTimeExtra = Math.max(0, roundCurrency(Number.isFinite(oneTimeExtraAmount) ? oneTimeExtraAmount : 0));
+  const cycleInfo = oneTimeDate
+    ? resolveOneTimePaymentPeriod(oneTimeDate, baseDate, householdTimeZone)
+    : (() => {
+        const firstDate = defaultFirstPaymentDate(baseDate, householdTimeZone);
+        return {
+          period: 1,
+          cycleDate: firstDate,
+          cycleLabel: formatDateOnlyMonthYear(firstDate),
+          clampedToFirstCycle: false,
+        };
+      })();
+
+  const baselineRun = runPayoffPlan(
+    debts,
+    strategy,
+    safeBaselineExtra,
+    baseDate,
+    currencyCode,
+    householdTimeZone,
+    archivedPaidOffDebtIds,
+    0,
+    inclusionByDebtId,
+    0,
+    1,
+    promoTermsByDebtId,
+    customPayoffOrder,
+  );
+  const projectedRun = runPayoffPlan(
+    debts,
+    strategy,
+    safeMonthlyExtra,
+    baseDate,
+    currencyCode,
+    householdTimeZone,
+    archivedPaidOffDebtIds,
+    0,
+    inclusionByDebtId,
+    safeOneTimeExtra,
+    cycleInfo.period,
+    promoTermsByDebtId,
+    customPayoffOrder,
+  );
+
+  return summarizeStrategyScenarioFromPlans({
+    baselinePlan: baselineRun.plan,
+    scenarioPlan: projectedRun.plan,
+    debts,
+    strategy,
+    baselineExtraMonthlyPayment: safeBaselineExtra,
+    monthlyExtraAmount: safeMonthlyExtra,
+    oneTimeExtraAmount: safeOneTimeExtra,
+    mode,
+    scenarioAmount: safeScenarioAmount,
+    oneTimeDate,
+    baseDate,
+    currencyCode,
+    householdTimeZone,
+    archivedPaidOffDebtIds,
+    inclusionByDebtId,
+    promoTermsByDebtId,
+    customPayoffOrder,
+  });
 }
 
 export function calculateExtraPaymentScenario(
@@ -1474,6 +1591,12 @@ function toVariantSummary(plan: PayoffPlanResult): StrategyVariantSummary {
   };
 }
 
+export type PrecomputedStrategyPlans = Readonly<{
+  minimumsPlan?: PayoffPlanResult;
+  snowballPlan?: PayoffPlanResult;
+  avalanchePlan?: PayoffPlanResult;
+}>;
+
 /** Compare active payoff plan against minimums-only baseline and Snowball vs. Avalanche. */
 export function comparePayoffStrategies(
   debts: DebtItem[],
@@ -1487,10 +1610,11 @@ export function comparePayoffStrategies(
   extraOneTimePeriod = 1,
   promoTermsByDebtId?: Record<string, PromoRateTerms>,
   customPayoffOrder?: readonly string[],
+  precomputed?: PrecomputedStrategyPlans,
 ): StrategyComparisonSummary {
   const factor = 10 ** getCurrency(currencyCode).scale;
   const roundToCurrency = (value: number) => Math.round((value + Number.EPSILON) * factor) / factor;
-  const minimumsPlan = calculatePayoffPlan(
+  const minimumsPlan = precomputed?.minimumsPlan ?? calculatePayoffPlan(
     debts,
     strategy,
     0,
@@ -1504,7 +1628,7 @@ export function comparePayoffStrategies(
     promoTermsByDebtId,
     customPayoffOrder,
   );
-  const snowballPlan = calculatePayoffPlan(
+  const snowballPlan = precomputed?.snowballPlan ?? calculatePayoffPlan(
     debts,
     'snowball',
     extraMonthlyPayment,
@@ -1517,7 +1641,7 @@ export function comparePayoffStrategies(
     extraOneTimePeriod,
     promoTermsByDebtId,
   );
-  const avalanchePlan = calculatePayoffPlan(
+  const avalanchePlan = precomputed?.avalanchePlan ?? calculatePayoffPlan(
     debts,
     'avalanche',
     extraMonthlyPayment,

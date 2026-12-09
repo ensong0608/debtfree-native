@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -908,5 +909,101 @@ test('confirmed transaction and soft-delete survive full cache write failure or 
     await storageModule.flushFinanceCacheWrites();
     assert.equal(storageModule.getLastFinanceCacheError(), null);
   } finally { restore(); }
+});
+
+test('persistRecurringBill, deleteRecurringBill, and persistTransaction avoid duplicate cacheKey reads per mutation', async () => {
+  const store = memoryStore();
+  const baseGetItem = store.getItem.bind(store);
+  const readCounts = new Map();
+  store.getItem = async key => {
+    readCounts.set(key, (readCounts.get(key) ?? 0) + 1);
+    return baseGetItem(key);
+  };
+  const resetReads = () => readCounts.clear();
+
+  const b = { ...bill('bill-no-double-read'), updatedAt: '2026-11-01T00:00:00.000Z' };
+  const serverBillRow = { ...encodeRecurringBillRow(b, 'user-a', ctx.householdId), updated_at: '2026-11-01T00:00:00.000Z' };
+  const baseClient = fakeSupabase({ rows: { recurring_bills: [serverBillRow], transactions: [] } });
+  const preRpcReads = {};
+  const client = {
+    from: baseClient.from.bind(baseClient),
+    async rpc(name, args) {
+      preRpcReads[name] = {
+        bills: readCounts.get(billsKey) ?? 0,
+        txs: readCounts.get(txsKey) ?? 0,
+      };
+      return baseClient.rpc(name, args);
+    },
+  };
+  const restore = storageModule.__configureFinanceStorageForTests({ storage: store, getClient: () => client });
+  try {
+    resetReads();
+    const saveRes = await storageModule.persistRecurringBill({
+      session,
+      userId: 'user-a',
+      householdContext: ctx,
+      bill: b,
+      currentBills: [b],
+    });
+    assert.equal(saveRes.outcome, 'confirmed');
+    assert.equal(preRpcReads.debtfree_upsert_household_bill_atomic?.bills, 1, 'persistRecurringBill should read billsKey once before RPC (no double-read in mergeRowsIntoCache)');
+    await storageModule.flushFinanceCacheWrites();
+    assert.equal(readCounts.get(billsKey) ?? 0, 2, 'persistRecurringBill should read billsKey at most once more during flush');
+
+    const savedBill = saveRes.data;
+    resetReads();
+    const deleteRes = await storageModule.deleteRecurringBill({
+      session,
+      userId: 'user-a',
+      householdContext: ctx,
+      billId: savedBill.id,
+      currentBills: [savedBill],
+    });
+    assert.equal(deleteRes.outcome, 'confirmed');
+    assert.equal(preRpcReads.debtfree_delete_household_bill_atomic?.bills, 1, 'deleteRecurringBill should read billsKey once before RPC (no double-read in mergeRowsIntoCache)');
+    await storageModule.flushFinanceCacheWrites();
+    assert.equal(readCounts.get(billsKey) ?? 0, 2, 'deleteRecurringBill should read billsKey at most once more during flush');
+
+    const newTx = tx('tx-single-read');
+    resetReads();
+    const txRes = await storageModule.persistTransaction({
+      session,
+      userId: 'user-a',
+      householdContext: ctx,
+      transaction: newTx,
+      allTransactions: [newTx],
+    });
+    assert.equal(txRes.outcome, 'confirmed');
+    assert.equal(preRpcReads.debtfree_record_household_transaction_atomic?.txs, 0, 'authenticated persistTransaction should not pre-read txsKey');
+    await storageModule.flushFinanceCacheWrites();
+    assert.equal(readCounts.get(txsKey) ?? 0, 1, 'authenticated persistTransaction should read txsKey once during flush');
+  } finally { restore(); }
+});
+
+test('handleDeleteRecurringBill parallelizes reloads, skips redundant 2nd reload when no future transactions, and coalesces metadata cleanup', () => {
+  const src = readFileSync(new URL('../src/OnboardingAndHome.tsx', import.meta.url), 'utf8');
+  const start = src.indexOf('const handleDeleteRecurringBill = useCallback(');
+  const end = src.indexOf('const handleSaveObligationSchedule =', start);
+  assert.ok(start > 0 && end > start, 'handleDeleteRecurringBill block should exist as a useCallback');
+  const fn = src.slice(start, end);
+
+  const parallelReloads = fn.match(/Promise\.all\(\[\s*loadUserOnboardingData\(session\),\s*loadFinanceRecords\(/g) ?? [];
+  assert.equal(parallelReloads.length, 2, 'both initial and post-loop reloads should parallelize loadUserOnboardingData and loadFinanceRecords');
+  assert.match(fn, /if \(futureTransactions\.length > 0\) \{\s*setTransactions\(currentTransactions\);\s*setRecurringBills\(freshRecords\.recurringBills\);\s*onUpdateOnboardingData\(currentData\);\s*\}/);
+  assert.match(fn, /if \(futureTransactions\.length > 0\) \{\s*\/\/ Re-read immediately before ending the bill/);
+
+  for (const field of [
+    'obligationSchedules',
+    'loanBillPairingByDebtId',
+    'billPaymentSplitPlansByBillId',
+    'recurringBillCategoryLabelByBillId',
+    'irregularBillScheduleByBillId',
+  ]) {
+    assert.match(fn, new RegExp(`patch\\.${field}\\s*=`));
+  }
+  const patchCalls = fn.match(/saveUserOnboardingSettingsPatch\(/g) ?? [];
+  assert.equal(patchCalls.length, 2, 'post-delete metadata cleanup should have one primary coalesced patch plus one FinancialSettingsConflictError retry');
+  assert.match(fn, /error\.name === 'FinancialSettingsConflictError'/);
+  assert.doesNotMatch(fn, /removeObligationEditorSchedule\(/);
 });
 

@@ -366,6 +366,126 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
   );
 });
 
+type HistoryTransactionRowEntry = {
+  tx: LedgerTransaction;
+  targetDebt: DebtItem | undefined;
+  identifiedBillName: string | undefined;
+  linkedDebtName: string | undefined;
+};
+
+type HistoryTransactionGroup = {
+  key: string;
+  dateLabel: string;
+  rows: HistoryTransactionRowEntry[];
+};
+
+const historyListStyles = StyleSheet.create({
+  groupCard: {
+    padding: 0,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  groupDateHeader: {
+    paddingHorizontal: 14,
+    paddingTop: 9,
+    paddingBottom: 2,
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: '#A6B2AA',
+    includeFontPadding: false,
+  },
+  rowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#28372e',
+  },
+  showMoreButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  showMoreText: {
+    fontWeight: '600',
+  },
+});
+
+const HistoryTransactionList = memo(function HistoryTransactionList({
+  groupedHistoryRows,
+  remainingCount,
+  isInspire,
+  isLight,
+  debtById,
+  cashAccountById,
+  savingsGoalById,
+  currencySymbol,
+  mutedColor,
+  textColor,
+  brandColor,
+  canEdit,
+  onPressRow,
+  onShowMore,
+}: {
+  groupedHistoryRows: readonly HistoryTransactionGroup[];
+  remainingCount: number;
+  isInspire: boolean;
+  isLight: boolean;
+  debtById: Map<string, DebtItem>;
+  cashAccountById: Map<string, CashAccount>;
+  savingsGoalById: Map<string, SavingsGoal>;
+  currencySymbol: string;
+  mutedColor: string;
+  textColor: string;
+  brandColor: string;
+  canEdit: boolean;
+  onPressRow: (tx: LedgerTransaction) => void;
+  onShowMore: () => void;
+}) {
+  return (
+    <>
+      {groupedHistoryRows.map((group, groupIndex) => (
+        <Card key={group.key} style={historyListStyles.groupCard}>
+          {isInspire ? <InspireCornerArt kind={groupIndex % 2 === 0 ? 'corner-wave' : 'corner-leaf'} borderRadius={16} /> : null}
+          <Text accessibilityRole="header" style={historyListStyles.groupDateHeader}>
+            {group.dateLabel}
+          </Text>
+          {group.rows.map(({ tx, targetDebt, identifiedBillName, linkedDebtName }, rowIndex) => (
+            <View key={tx.id} style={rowIndex > 0 ? historyListStyles.rowDivider : undefined}>
+              <TransactionHistoryRow
+                tx={tx}
+                targetDebt={targetDebt}
+                debtById={debtById}
+                cashAccountById={cashAccountById}
+                savingsGoalById={savingsGoalById}
+                identifiedBillName={identifiedBillName}
+                linkedDebtName={linkedDebtName}
+                currencySymbol={currencySymbol}
+                isLight={isLight}
+                mutedColor={mutedColor}
+                textColor={textColor}
+                canEdit={canEdit}
+                onPress={onPressRow}
+              />
+            </View>
+          ))}
+        </Card>
+      ))}
+      {remainingCount > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Show more transactions, ${remainingCount} remaining`}
+          onPress={onShowMore}
+          style={[ui.button, historyListStyles.showMoreButton]}
+        >
+          <Text style={[ui.buttonText, historyListStyles.showMoreText, { color: brandColor }]}>
+            {`Show more (${remainingCount} more)`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+});
+
 const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
   row,
   showTopBorder,
@@ -1578,6 +1698,46 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     [sorted, visibleLimit],
   );
 
+  const groupedHistoryRows = useMemo<HistoryTransactionGroup[]>(() => {
+    const groups: HistoryTransactionGroup[] = [];
+    let currentDate: string | null = null;
+    for (const tx of visibleHistoryRows) {
+      const targetDebt = tx.accountId ? debtById.get(tx.accountId) : undefined;
+      let identifiedBillName: string | undefined;
+      let linkedDebtName: string | undefined;
+      if (tx.accountId === null && (tx.id.startsWith('bill:') || tx.memo?.includes('bill:'))) {
+        const idBillId = extractBillIdFromTxId(tx.id);
+        const memoBillIds = tx.memo && tx.memo.includes('bill:') ? extractBillIdsFromMemo(tx.memo) : EMPTY_BILL_ID_SET;
+        if (idBillId) {
+          identifiedBillName = billNameById.get(idBillId);
+          linkedDebtName = linkedDebtNameByBillId.get(idBillId);
+        }
+        if ((!identifiedBillName || !linkedDebtName) && memoBillIds.size > 0) {
+          for (const billId of memoBillIds) {
+            if (!identifiedBillName) identifiedBillName = billNameById.get(billId);
+            if (!linkedDebtName) linkedDebtName = linkedDebtNameByBillId.get(billId);
+            if (identifiedBillName && linkedDebtName) break;
+          }
+        }
+      }
+      const entry: HistoryTransactionRowEntry = { tx, targetDebt, identifiedBillName, linkedDebtName };
+      if (currentDate === tx.date && groups.length > 0) {
+        groups[groups.length - 1].rows.push(entry);
+      } else {
+        currentDate = tx.date;
+        groups.push({ key: tx.id, dateLabel: formatHistoryDate(tx.date), rows: [entry] });
+      }
+    }
+    return groups;
+  }, [visibleHistoryRows, debtById, billNameById, linkedDebtNameByBillId]);
+
+  const handleShowMore = useCallback(() => {
+    setVisibleState(current => {
+      const baseLimit = current.filterKey === historyFilterKey ? current.limit : HISTORY_PAGE_SIZE;
+      return { filterKey: historyFilterKey, limit: baseLimit + HISTORY_PAGE_SIZE };
+    });
+  }, [historyFilterKey]);
+
   const handleSegmentScrollNearEnd = useCallback(
     (segment: string) => {
       if (segment === 'History') {
@@ -1732,10 +1892,10 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     return () => cancelAnimationFrame(frameId);
   }, [initialTransactionId, transactions, handleOpenEdit]);
 
-  const closeTransactionDetails = () => {
+  const closeTransactionDetails = useCallback(() => {
     setEditingTx(null);
     onEditDismiss?.();
-  };
+  }, [onEditDismiss]);
 
   const handleRememberPayee = useCallback((entry: { payee: string; category: TransactionCategory; accountId?: string | null }) => {
     if (!entry.payee.trim()) return;
@@ -2033,75 +2193,22 @@ export const TransactionsScreen = memo(function TransactionsScreen({
               </Text>
             </Card>
           ) : (
-            <>
-              {visibleHistoryRows.reduce<LedgerTransaction[][]>((groups, tx) => {
-                const last = groups[groups.length - 1];
-                if (last && last[0].date === tx.date) last.push(tx);
-                else groups.push([tx]);
-                return groups;
-              }, []).map((group, groupIndex) => (
-                <Card key={group[0].id} style={{ padding: 0, borderRadius: 16, overflow: 'hidden' }}>
-                  {isInspire ? <InspireCornerArt kind={groupIndex % 2 === 0 ? 'corner-wave' : 'corner-leaf'} borderRadius={16} /> : null}
-                  <Text accessibilityRole="header" style={[ui.small, { paddingHorizontal: 14, paddingTop: 9, paddingBottom: 2, fontSize: 11.5, lineHeight: 15, fontWeight: '600', color: palette.muted, includeFontPadding: false }]}>
-                    {formatHistoryDate(group[0].date)}
-                  </Text>
-                  {group.map((tx, rowIndex) => {
-                    const targetDebt = tx.accountId ? debtById.get(tx.accountId) : undefined;
-                    let identifiedBillName: string | undefined;
-                    let linkedDebtName: string | undefined;
-                    if (tx.accountId === null && (tx.id.startsWith('bill:') || tx.memo?.includes('bill:'))) {
-                      const idBillId = extractBillIdFromTxId(tx.id);
-                      const memoBillIds = tx.memo && tx.memo.includes('bill:') ? extractBillIdsFromMemo(tx.memo) : EMPTY_BILL_ID_SET;
-                      if (idBillId) {
-                        identifiedBillName = billNameById.get(idBillId);
-                        linkedDebtName = linkedDebtNameByBillId.get(idBillId);
-                      }
-                      if ((!identifiedBillName || !linkedDebtName) && memoBillIds.size > 0) {
-                        for (const billId of memoBillIds) {
-                          if (!identifiedBillName) identifiedBillName = billNameById.get(billId);
-                          if (!linkedDebtName) linkedDebtName = linkedDebtNameByBillId.get(billId);
-                          if (identifiedBillName && linkedDebtName) break;
-                        }
-                      }
-                    }
-                    return (
-                      <View key={tx.id} style={rowIndex > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : undefined}>
-                        <TransactionHistoryRow
-                          tx={tx}
-                          targetDebt={targetDebt}
-                          debtById={debtById}
-                          cashAccountById={cashAccountById}
-                          savingsGoalById={savingsGoalById}
-                          identifiedBillName={identifiedBillName}
-                          linkedDebtName={linkedDebtName}
-                          currencySymbol={currencySymbol}
-                          isLight={isLight}
-                          mutedColor={palette.muted}
-                          textColor={palette.text}
-                          canEdit={canEdit}
-                          onPress={handleOpenEdit}
-                        />
-                      </View>
-                    );
-                  })}
-                </Card>
-              ))}
-              {visibleHistoryRows.length < sorted.length ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Show more transactions, ${sorted.length - visibleHistoryRows.length} remaining`}
-                  onPress={() => setVisibleState(current => {
-                    const baseLimit = current.filterKey === historyFilterKey ? current.limit : HISTORY_PAGE_SIZE;
-                    return { filterKey: historyFilterKey, limit: baseLimit + HISTORY_PAGE_SIZE };
-                  })}
-                  style={[ui.button, { minHeight: 44, justifyContent: 'center', alignItems: 'center', marginTop: 4 }]}
-                >
-                  <Text style={[ui.buttonText, { color: palette.brand, fontWeight: '600' }]}>
-                    {`Show more (${sorted.length - visibleHistoryRows.length} more)`}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </>
+            <HistoryTransactionList
+              groupedHistoryRows={groupedHistoryRows}
+              remainingCount={sorted.length - visibleHistoryRows.length}
+              isInspire={isInspire}
+              isLight={isLight}
+              debtById={debtById}
+              cashAccountById={cashAccountById}
+              savingsGoalById={savingsGoalById}
+              currencySymbol={currencySymbol}
+              mutedColor={palette.muted}
+              textColor={palette.text}
+              brandColor={palette.brand}
+              canEdit={canEdit}
+              onPressRow={handleOpenEdit}
+              onShowMore={handleShowMore}
+            />
           )}
         </>
       ))}
@@ -2546,6 +2653,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
           tx={editingTx}
           debts={debts}
           cashAccounts={cashAccounts}
+          debtById={debtById}
+          cashAccountById={cashAccountById}
           transactions={transactions}
           cashAccountCount={cashAccounts.length}
           recurringBills={recurringBills}
@@ -3550,12 +3659,14 @@ export const AccountAddTransactionSheet = memo(function AccountAddTransactionShe
 });
 
 export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
-  cashAccounts = EMPTY_CASH_ACCOUNTS, cashAccountCount, recurringBills, obligationSchedules, onUpdateTransaction, onDeleteTransaction, ...editor
+  cashAccounts = EMPTY_CASH_ACCOUNTS, cashAccountCount, recurringBills, obligationSchedules, debtById: debtByIdProp, cashAccountById: cashAccountByIdProp, onUpdateTransaction, onDeleteTransaction, ...editor
 }: Omit<React.ComponentProps<typeof EditTransactionModal>, 'debtById' | 'cashAccountById' | 'deletingTx' | 'categoryDropdownOptions' | 'debtAccountDropdownOptions' | 'spendAccountDropdownOptions' | 'onSave' | 'onRequestDelete'> & {
   cashAccounts?: readonly CashAccount[];
   cashAccountCount?: number;
   recurringBills: readonly RecurringBill[];
   obligationSchedules?: ObligationSchedules;
+  debtById?: Map<string, DebtItem>;
+  cashAccountById?: Map<string, CashAccount>;
   onUpdateTransaction?: (tx: LedgerTransaction) => unknown;
   onDeleteTransaction?: (id: string) => unknown;
 }) {
@@ -3563,8 +3674,10 @@ export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
   const { tx, debts, currencySymbol, canEdit, onClose } = editor;
   const effectiveCashAccountCount = cashAccountCount ?? cashAccounts.length;
   const options = useTransactionEditorOptions(debts, cashAccounts, effectiveCashAccountCount, currencySymbol, trackingMode !== 'assets');
-  const debtById = useMemo(() => new Map(debts.map(debt => [debt.id, debt])), [debts]);
-  const cashAccountById = useMemo(() => new Map(cashAccounts.map(acc => [acc.id, acc])), [cashAccounts]);
+  const fallbackDebtById = useMemo(() => (debtByIdProp ? undefined : new Map(debts.map(debt => [debt.id, debt]))), [debtByIdProp, debts]);
+  const fallbackCashAccountById = useMemo(() => (cashAccountByIdProp ? undefined : new Map(cashAccounts.map(acc => [acc.id, acc]))), [cashAccountByIdProp, cashAccounts]);
+  const debtById = debtByIdProp ?? fallbackDebtById!;
+  const cashAccountById = cashAccountByIdProp ?? fallbackCashAccountById!;
   const [confirmDelete, setConfirmDelete] = useState<LedgerTransaction | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);

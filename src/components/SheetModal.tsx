@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Dimensions, PanResponder, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, Text, View, useNativeAppearance } from './NativeAppearance';
@@ -16,14 +16,14 @@ export function SheetFormHeader({ title, subtitle, centered = false, onClose, cl
 }) {
   const { palette } = useNativeAppearance();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
-      {centered ? <View style={{ width: 44, height: 44 }} accessible={false} /> : null}
-      <View style={{ flex: 1, alignItems: centered ? 'center' : 'flex-start' }}>
-        <Text accessibilityRole="header" style={{ color: palette.text, fontSize: 18, fontWeight: '700', textAlign: centered ? 'center' : 'left' }}>{title}</Text>
-        {subtitle ? <Text style={{ color: palette.muted, fontSize: 13, marginTop: 2, textAlign: centered ? 'center' : 'left' }}>{subtitle}</Text> : null}
+    <View style={styles.headerRow}>
+      {centered ? <View style={styles.headerSpacer} accessible={false} /> : null}
+      <View style={centered ? styles.headerTextWrapCenter : styles.headerTextWrapLeft}>
+        <Text accessibilityRole="header" style={[styles.headerTitle, centered && styles.headerTitleCentered, { color: palette.text }]}>{title}</Text>
+        {subtitle ? <Text style={[styles.headerSubtitle, centered && styles.headerSubtitleCentered, { color: palette.muted }]}>{subtitle}</Text> : null}
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} hitSlop={10} onPress={onClose}
-        style={{ width: 44, height: 44, borderRadius: 18, alignItems: 'center', justifyContent: 'center' }}>
+        style={styles.closeButton}>
         <Svg width={20} height={20} viewBox="0 0 24 24" accessible={false}><Path d="m6 6 12 12M6 18 18 6" fill="none" stroke={palette.muted} strokeWidth={1.8} strokeLinecap="round" /></Svg>
       </Pressable>
     </View>
@@ -105,23 +105,39 @@ export function SheetModal({
     onPanResponderTerminationRequest: () => false,
   }), [atScrollTop, finishSwipe, translateY]);
 
+  const wasVisibleRef = useRef(false);
   useEffect(() => {
     translateY.stopAnimation();
+    if (visible && !wasVisibleRef.current) {
+      wasVisibleRef.current = true;
+      translateY.setValue(120);
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 130,
+        useNativeDriver: true,
+      }).start();
+      return;
+    }
+    wasVisibleRef.current = visible;
     translateY.setValue(0);
   }, [contentKey, translateY, visible]);
 
   return (
-    <AdaptiveModal visible={visible} transparent animationType="slide" presentationStyle="overFullScreen" onRequestClose={closeSheet} swipeToDismiss={false}>
-      <View style={{ flex: 1, justifyContent: 'flex-end' }}>
-        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.62)', opacity: backdropOpacity }]} />
-        <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={closeSheet} style={{ flex: 1 }} />
+    <AdaptiveModal visible={visible} transparent animationType="none" presentationStyle="overFullScreen" onRequestClose={closeSheet} swipeToDismiss={false}>
+      <View style={styles.overlay}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: backdropOpacity }]} />
+        <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={closeSheet} style={styles.dismissArea} />
         <Animated.View
           {...sheetPanResponder.panHandlers}
           accessibilityViewIsModal
-          style={{ ...(contentSized ? { maxHeight: '90%' as const } : { height }), backgroundColor: palette.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden', transform: [{ translateY }] }}
+          style={[
+            styles.sheetBase,
+            contentSized ? styles.sheetContentSized : { height },
+            { backgroundColor: palette.surface, transform: [{ translateY }] },
+          ]}
         >
-          <View {...handlePanResponder.panHandlers} accessible={false} style={{ height: 42, alignItems: 'center', justifyContent: 'center' }}>
-            <View style={{ width: 42, height: 5, borderRadius: 3, backgroundColor: palette.border }} />
+          <View {...handlePanResponder.panHandlers} accessible={false} style={styles.handleBarContainer}>
+            <View style={[styles.handleBar, { backgroundColor: palette.border }]} />
           </View>
           <ScrollView
             key={contentKey}
@@ -130,7 +146,7 @@ export function SheetModal({
               setScrolledContentKey(event.nativeEvent.contentOffset.y <= 2 ? null : contentKey);
             }}
             scrollEventThrottle={16}
-            style={contentSized ? (footer ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : { flexGrow: 0 }) : footer ? { flex: 1, minHeight: 0 } : undefined}
+            style={contentSized ? (footer ? styles.scrollGrowZeroShrink : styles.scrollGrowZero) : footer ? styles.scrollFlexOne : undefined}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             contentContainerStyle={{ padding: 16, paddingBottom: footer ? 16 : bottomInsetPadding(insets.bottom, 24) }}
@@ -143,3 +159,88 @@ export function SheetModal({
     </AdaptiveModal>
   );
 }
+
+const styles = StyleSheet.create({
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 8,
+  },
+  headerSpacer: {
+    width: 44,
+    height: 44,
+  },
+  headerTextWrapLeft: {
+    flex: 1,
+    alignItems: 'flex-start',
+  },
+  headerTextWrapCenter: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    textAlign: 'left',
+  },
+  headerTitleCentered: {
+    textAlign: 'center',
+  },
+  headerSubtitle: {
+    fontSize: 13,
+    marginTop: 2,
+    textAlign: 'left',
+  },
+  headerSubtitleCentered: {
+    textAlign: 'center',
+  },
+  closeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  overlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  backdrop: {
+    backgroundColor: 'rgba(0,0,0,0.62)',
+  },
+  dismissArea: {
+    flex: 1,
+  },
+  sheetBase: {
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    overflow: 'hidden',
+  },
+  sheetContentSized: {
+    maxHeight: '90%',
+  },
+  handleBarContainer: {
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  handleBar: {
+    width: 42,
+    height: 5,
+    borderRadius: 3,
+  },
+  scrollGrowZero: {
+    flexGrow: 0,
+  },
+  scrollGrowZeroShrink: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  scrollFlexOne: {
+    flex: 1,
+    minHeight: 0,
+  },
+});

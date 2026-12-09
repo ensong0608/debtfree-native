@@ -262,7 +262,8 @@ export function appearanceColor(color: string, isLight: boolean, accentColor: Ac
   return resolveAppearanceColor(color, isLight, palette);
 }
 function remapFlattenedStyle<T>(style: T, isLight: boolean, palette: AppearancePalette): MappedStyleEntry {
-  const flattened = StyleSheet.flatten(style as any) as Record<string, unknown> | undefined;
+  const isPlainObject = typeof style === 'object' && style !== null && !Array.isArray(style);
+  const flattened = (isPlainObject ? style : StyleSheet.flatten(style as any)) as Record<string, unknown> | undefined;
   if (!flattened) return { mapped: style, flattened: undefined };
   let cloned: Record<string, unknown> | null = null;
   for (let i = 0; i < COLOR_STYLE_KEYS.length; i += 1) {
@@ -310,6 +311,11 @@ View.displayName = 'NativeAppearanceView';
 type FontWeight = 'regular' | 'medium' | 'bold';
 const InheritedFontWeight = createContext<FontWeight>('regular');
 const NestedTextContext = createContext(false);
+const scaledTypographyCache = new Map<string, TextStyle>();
+const MONTSERRAT_REGULAR = { fontFamily: 'Montserrat_400Regular', fontWeight: 'normal' as const };
+const MONTSERRAT_MEDIUM = { fontFamily: 'Montserrat_500Medium', fontWeight: 'normal' as const };
+const MONTSERRAT_BOLD = { fontFamily: 'Montserrat_700Bold', fontWeight: 'normal' as const };
+
 function scaledTypographyStyle(
   flattened: Record<string, unknown> | undefined,
   fontSizeScale: FontSizeScale,
@@ -317,6 +323,10 @@ function scaledTypographyStyle(
 ): TextStyle | undefined {
   const rawFontSize = typeof flattened?.fontSize === 'number' ? flattened.fontSize : undefined;
   const rawLineHeight = typeof flattened?.lineHeight === 'number' ? flattened.lineHeight : undefined;
+  if (rawFontSize == null && rawLineHeight == null && isNested) return undefined;
+  const cacheKey = `${fontSizeScale}:${rawFontSize ?? (isNested ? 'n' : 'd')}:${rawLineHeight ?? ''}`;
+  const cached = scaledTypographyCache.get(cacheKey);
+  if (cached) return cached;
   // Nested <Text> without an explicit fontSize inherits its parent's already-scaled size.
   const fontSize = rawFontSize != null
     ? Math.round(rawFontSize * fontSizeScale * 10) / 10
@@ -325,17 +335,19 @@ function scaledTypographyStyle(
       : undefined;
   const lineHeight = rawLineHeight != null ? Math.round(rawLineHeight * fontSizeScale * 10) / 10 : undefined;
   if (fontSize === undefined && lineHeight === undefined) return undefined;
-  return {
+  const next: TextStyle = {
     ...(fontSize !== undefined ? { fontSize } : null),
     ...(lineHeight !== undefined ? { lineHeight } : null),
   };
+  scaledTypographyCache.set(cacheKey, next);
+  return next;
 }
 function montserratStyleFromFlattened(flattened: TextStyle | undefined, inherited: FontWeight) {
   const weight = flattened?.fontWeight;
   const numeric = weight === 'bold' ? 700 : weight === 'normal' ? 400 : Number(weight);
   const resolved: FontWeight = weight == null ? inherited : numeric >= 600 ? 'bold' : numeric >= 500 ? 'medium' : 'regular';
-  const family = resolved === 'bold' ? 'Montserrat_700Bold' : resolved === 'medium' ? 'Montserrat_500Medium' : 'Montserrat_400Regular';
-  return { resolved, style: flattened?.fontFamily ? { fontFamily: flattened.fontFamily, fontWeight: weight } : { fontFamily: family, fontWeight: 'normal' as const } };
+  const defaultStyle = resolved === 'bold' ? MONTSERRAT_BOLD : resolved === 'medium' ? MONTSERRAT_MEDIUM : MONTSERRAT_REGULAR;
+  return { resolved, style: flattened?.fontFamily ? { fontFamily: flattened.fontFamily, fontWeight: weight } : defaultStyle };
 }
 function hasNestedElements(children: React.ReactNode): boolean {
   if (children == null || typeof children === 'string' || typeof children === 'number' || typeof children === 'boolean') return false;

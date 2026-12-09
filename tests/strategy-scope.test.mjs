@@ -11,7 +11,7 @@ registerHooks({ resolve(specifier, context, next) {
   }
   return next(specifier, context);
 } });
-const { ACTIVE_DEBT_CATEGORIES, calculateStrategyScenario } = await import('../src/onboarding-domain.ts');
+const { ACTIVE_DEBT_CATEGORIES, calculatePayoffPlan, calculateStrategyScenario, comparePayoffStrategies, resolveOneTimePaymentPeriod, summarizeStrategyScenarioFromPlans } = await import('../src/onboarding-domain.ts');
 const { filterActiveDebtsForStrategyScope, filterCustomPayoffOrderForScope, mergeScopedCustomPayoffOrder, prepareDebtsForScopedStrategyEngine } = await import('../src/finance/strategy-scope.ts');
 
 const debt = (id, category, balance, apr, minimumPayment) => ({ id, name: id, category, balance, apr, minimumPayment, originalBalance: balance, dueDay: 15, creditLimit: null, createdAt: '2026-01-01', updatedAt: '2026-01-01' });
@@ -56,4 +56,269 @@ test('screen retains scoped selector, explicit preview actions and Promo Shield'
   const helper = readFileSync(new URL('../src/finance/strategy-scope.ts', import.meta.url), 'utf8');
   for (const label of ['Credit cards', 'Cards & loans', 'Mortgage']) assert.ok(helper.includes(label));
   for (const token of ['STRATEGY_SCOPES.map', 'Unsaved Preview', 'Discard', 'Save to Strategy', 'evaluatePromoShield', 'formatMergedPromoBadge', 'onSavePromoShieldEntry', 'mergeScopedCustomPayoffOrder']) assert.ok(screen.includes(token), token);
+});
+
+const mortgageHousehold = [
+  debt('card', 'Credit card', 6500, 23.99, 195),
+  debt('card2', 'Credit card', 3200, 17.5, 95),
+  debt('loan', 'Auto loan', 14500, 7.25, 380),
+  debt('home', 'Mortgage', 250000, 6.0, 1898.88),
+];
+const mortgageEscrow = { home: 400 };
+const promoTerms = {
+  card2: { promoApr: 0, promoEndDate: '2026-09-01', postPromoApr: 22.99 },
+};
+const customOrder = ['card2', 'card', 'loan', 'home'];
+
+test('T-460b: comparePayoffStrategies with precomputed plans matches fresh calls across strategies and scopes', () => {
+  const baseDate = new Date('2026-01-15T12:00:00Z');
+  for (const scope of ['credit_cards', 'cards_and_loans', 'mortgage']) {
+    const scopedDebts = prepareDebtsForScopedStrategyEngine(mortgageHousehold, scope, [], mortgageEscrow).debts;
+    const scopedOrder = filterCustomPayoffOrderForScope(customOrder, scopedDebts);
+    const savedSnowball = calculatePayoffPlan(scopedDebts, 'snowball', 250, baseDate, 'USD', 'UTC', [], 0, 0, 1, promoTerms);
+    const savedAvalanche = calculatePayoffPlan(scopedDebts, 'avalanche', 250, baseDate, 'USD', 'UTC', [], 0, 0, 1, promoTerms);
+
+    for (const strategy of ['snowball', 'avalanche', 'custom']) {
+      const minimumsPlan = calculatePayoffPlan(scopedDebts, strategy, 0, baseDate, 'USD', 'UTC', [], 0, 0, 1, promoTerms, scopedOrder);
+      const freshSaved = comparePayoffStrategies(scopedDebts, strategy, 250, baseDate, 'USD', 'UTC', [], 0, 1, promoTerms, scopedOrder);
+      const precomputedSaved = comparePayoffStrategies(
+        scopedDebts,
+        strategy,
+        250,
+        baseDate,
+        'USD',
+        'UTC',
+        [],
+        0,
+        1,
+        promoTerms,
+        scopedOrder,
+        { minimumsPlan, snowballPlan: savedSnowball, avalanchePlan: savedAvalanche },
+      );
+      assert.deepEqual(precomputedSaved, freshSaved, `${scope}/${strategy} saved`);
+
+      const freshPreview = comparePayoffStrategies(scopedDebts, strategy, 400, baseDate, 'USD', 'UTC', [], 600, 2, promoTerms, scopedOrder);
+      const precomputedPreview = comparePayoffStrategies(
+        scopedDebts,
+        strategy,
+        400,
+        baseDate,
+        'USD',
+        'UTC',
+        [],
+        600,
+        2,
+        promoTerms,
+        scopedOrder,
+        { minimumsPlan },
+      );
+      assert.deepEqual(precomputedPreview, freshPreview, `${scope}/${strategy} preview`);
+    }
+  }
+});
+
+test('T-460b: summarizeStrategyScenarioFromPlans matches calculateStrategyScenario for saved-vs-preview and instantDelta', () => {
+  const baseDate = new Date('2026-01-15T12:00:00Z');
+  for (const scope of ['credit_cards', 'cards_and_loans', 'mortgage']) {
+    const scopedDebts = prepareDebtsForScopedStrategyEngine(mortgageHousehold, scope, [], mortgageEscrow).debts;
+    const scopedOrder = filterCustomPayoffOrderForScope(customOrder, scopedDebts);
+
+    for (const strategy of ['snowball', 'avalanche', 'custom']) {
+      for (const oneTimeDate of ['2026-03-10', '2025-12-15']) {
+        const minimumsPlan = calculatePayoffPlan(scopedDebts, strategy, 0, baseDate, 'USD', 'UTC', [], 0, 0, 1, promoTerms, scopedOrder);
+        const savedComparison = comparePayoffStrategies(
+          scopedDebts,
+          strategy,
+          200,
+          baseDate,
+          'USD',
+          'UTC',
+          [],
+          0,
+          1,
+          promoTerms,
+          scopedOrder,
+          { minimumsPlan },
+        );
+        const oneTimePeriod = resolveOneTimePaymentPeriod(oneTimeDate, baseDate, 'UTC').period;
+        const previewComparison = comparePayoffStrategies(
+          scopedDebts,
+          strategy,
+          350,
+          baseDate,
+          'USD',
+          'UTC',
+          [],
+          500,
+          oneTimePeriod,
+          promoTerms,
+          scopedOrder,
+          { minimumsPlan },
+        );
+
+        const freshScenario = calculateStrategyScenario({
+          debts: scopedDebts,
+          strategy,
+          baselineExtraMonthlyPayment: 200,
+          monthlyExtraAmount: 350,
+          oneTimeExtraAmount: 500,
+          oneTimeDate,
+          baseDate,
+          currencyCode: 'USD',
+          householdTimeZone: 'UTC',
+          promoTermsByDebtId: promoTerms,
+          customPayoffOrder: scopedOrder,
+        });
+        const summarizedScenario = summarizeStrategyScenarioFromPlans({
+          baselinePlan: savedComparison.activePlan,
+          scenarioPlan: previewComparison.activePlan,
+          debts: scopedDebts,
+          strategy,
+          baselineExtraMonthlyPayment: 200,
+          monthlyExtraAmount: 350,
+          oneTimeExtraAmount: 500,
+          oneTimeDate,
+          baseDate,
+          currencyCode: 'USD',
+          householdTimeZone: 'UTC',
+          promoTermsByDebtId: promoTerms,
+          customPayoffOrder: scopedOrder,
+        });
+        assert.deepEqual(summarizedScenario, freshScenario, `${scope}/${strategy}/${oneTimeDate} scenario`);
+
+        const freshInstantDelta = calculateStrategyScenario({
+          debts: scopedDebts,
+          strategy,
+          baselineExtraMonthlyPayment: 0,
+          monthlyExtraAmount: 350,
+          oneTimeExtraAmount: 500,
+          oneTimeDate,
+          baseDate,
+          currencyCode: 'USD',
+          householdTimeZone: 'UTC',
+          promoTermsByDebtId: promoTerms,
+          customPayoffOrder: scopedOrder,
+        });
+        const summarizedInstantDelta = summarizeStrategyScenarioFromPlans({
+          baselinePlan: minimumsPlan,
+          scenarioPlan: previewComparison.activePlan,
+          debts: scopedDebts,
+          strategy,
+          baselineExtraMonthlyPayment: 0,
+          monthlyExtraAmount: 350,
+          oneTimeExtraAmount: 500,
+          oneTimeDate,
+          baseDate,
+          currencyCode: 'USD',
+          householdTimeZone: 'UTC',
+          promoTermsByDebtId: promoTerms,
+          customPayoffOrder: scopedOrder,
+        });
+        assert.deepEqual(summarizedInstantDelta, freshInstantDelta, `${scope}/${strategy}/${oneTimeDate} instantDelta`);
+
+        // Uncached plan clones exercise the runtime fallback cleanly.
+        const uncachedSummarized = summarizeStrategyScenarioFromPlans({
+          baselinePlan: { ...minimumsPlan },
+          scenarioPlan: { ...previewComparison.activePlan },
+          debts: scopedDebts,
+          strategy,
+          baselineExtraMonthlyPayment: 0,
+          monthlyExtraAmount: 350,
+          oneTimeExtraAmount: 500,
+          oneTimeDate,
+          baseDate,
+          currencyCode: 'USD',
+          householdTimeZone: 'UTC',
+          promoTermsByDebtId: promoTerms,
+          customPayoffOrder: scopedOrder,
+        });
+        assert.deepEqual(uncachedSummarized, freshInstantDelta, `${scope}/${strategy}/${oneTimeDate} fallback`);
+      }
+    }
+  }
+});
+
+test('T-460b: precomputed Strategy memos sharply reduce 360-month amortization loop cost', t => {
+  const baseDate = new Date('2026-01-15T12:00:00Z');
+  const mortgageDebts = prepareDebtsForScopedStrategyEngine(mortgageHousehold, 'mortgage', [], mortgageEscrow).debts;
+  const iterations = 12;
+
+  const uncachedStart = performance.now();
+  let uncachedBaseline;
+  for (let i = 0; i < iterations; i++) {
+    const strategy = i % 2 === 0 ? 'snowball' : 'avalanche';
+    const saved = comparePayoffStrategies(mortgageDebts, strategy, 150, baseDate, 'USD', 'UTC');
+    const preview = comparePayoffStrategies(mortgageDebts, strategy, 150, baseDate, 'USD', 'UTC');
+    const scenario = calculateStrategyScenario({
+      debts: mortgageDebts,
+      strategy,
+      baselineExtraMonthlyPayment: 150,
+      monthlyExtraAmount: 150,
+      oneTimeExtraAmount: 0,
+      oneTimeDate: '2026-02-01',
+      baseDate,
+      currencyCode: 'USD',
+      householdTimeZone: 'UTC',
+    });
+    const delta = calculateStrategyScenario({
+      debts: mortgageDebts,
+      strategy,
+      baselineExtraMonthlyPayment: 0,
+      monthlyExtraAmount: 150,
+      oneTimeExtraAmount: 0,
+      oneTimeDate: '2026-02-01',
+      baseDate,
+      currencyCode: 'USD',
+      householdTimeZone: 'UTC',
+    });
+    uncachedBaseline = { saved, preview, scenario, delta };
+  }
+  const uncachedMs = performance.now() - uncachedStart;
+
+  const savedSnowball = calculatePayoffPlan(mortgageDebts, 'snowball', 150, baseDate, 'USD', 'UTC');
+  const savedAvalanche = calculatePayoffPlan(mortgageDebts, 'avalanche', 150, baseDate, 'USD', 'UTC');
+  const optimizedStart = performance.now();
+  let optimizedLast;
+  for (let i = 0; i < iterations; i++) {
+    const strategy = i % 2 === 0 ? 'snowball' : 'avalanche';
+    const minimumsPlan = calculatePayoffPlan(mortgageDebts, strategy, 0, baseDate, 'USD', 'UTC');
+    const saved = comparePayoffStrategies(mortgageDebts, strategy, 150, baseDate, 'USD', 'UTC', [], 0, 1, undefined, undefined, {
+      minimumsPlan,
+      snowballPlan: savedSnowball,
+      avalanchePlan: savedAvalanche,
+    });
+    const preview = saved;
+    const scenario = summarizeStrategyScenarioFromPlans({
+      baselinePlan: saved.activePlan,
+      scenarioPlan: preview.activePlan,
+      debts: mortgageDebts,
+      strategy,
+      baselineExtraMonthlyPayment: 150,
+      monthlyExtraAmount: 150,
+      oneTimeExtraAmount: 0,
+      oneTimeDate: '2026-02-01',
+      baseDate,
+      currencyCode: 'USD',
+      householdTimeZone: 'UTC',
+    });
+    const delta = summarizeStrategyScenarioFromPlans({
+      baselinePlan: minimumsPlan,
+      scenarioPlan: preview.activePlan,
+      debts: mortgageDebts,
+      strategy,
+      baselineExtraMonthlyPayment: 0,
+      monthlyExtraAmount: 150,
+      oneTimeExtraAmount: 0,
+      oneTimeDate: '2026-02-01',
+      baseDate,
+      currencyCode: 'USD',
+      householdTimeZone: 'UTC',
+    });
+    optimizedLast = { saved, preview, scenario, delta };
+  }
+  const optimizedMs = performance.now() - optimizedStart;
+
+  assert.deepEqual(optimizedLast, uncachedBaseline);
+  assert.ok(optimizedMs < uncachedMs, `Expected precomputed (${optimizedMs.toFixed(2)}ms) < uncached (${uncachedMs.toFixed(2)}ms)`);
+  t.diagnostic(`360-mo Strategy toggle (${iterations}x): uncached=${uncachedMs.toFixed(2)}ms vs precomputed=${optimizedMs.toFixed(2)}ms`);
 });

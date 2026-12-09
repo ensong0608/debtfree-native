@@ -98,7 +98,6 @@ import {
   prepareObligationEditorSchedule,
   shouldAskPaidToday,
   saveObligationEditorSchedule,
-  removeObligationEditorSchedule,
 } from './finance/obligation-editor';
 import { obligationScheduleKey } from './finance/obligation-schedule';
 import { getScheduledObligationRows } from './finance/payment-matching';
@@ -884,13 +883,31 @@ function DebtFreeFlowContent({
     }
   };
 
-  const handleDeleteRecurringBill = async (billId: string, expectedSnapshotToken: string) => {
-    if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');
-    if (!session || session.user.id !== onboardingData.userId) throw new Error('The signed-in owner could not be verified. Reconnect and review the bill before retrying; nothing was changed.');
-    const freshData = await loadUserOnboardingData(session);
+  const handleDeleteRecurringBill = useCallback(async (billId: string, expectedSnapshotToken: string) => {
+    const currentOnboarding = latestOnboardingDataRef.current;
+    if (!currentOnboarding) throw new Error('Onboarding settings are unavailable. Reload and retry.');
+    if (!session || session.user.id !== currentOnboarding.userId) throw new Error('The signed-in owner could not be verified. Reconnect and review the bill before retrying; nothing was changed.');
+    const initialCurrency = currencyCode;
+    const [freshData, initialFreshRecords] = await Promise.all([
+      loadUserOnboardingData(session),
+      loadFinanceRecords({
+        session,
+        userId: currentOnboarding.userId,
+        currency: initialCurrency,
+        householdContext: currentOnboarding.householdContext,
+      }),
+    ]);
     if (freshData.userId !== session.user.id) throw new Error('The refreshed owner does not match this session. Review the bill again; nothing was changed.');
     if (Object.values(freshData.loanBillPairingByDebtId ?? {}).some(relation => relation?.status === 'linked' && relation.billId === billId)) throw new Error('This recurring item belongs to a loan history. Remove the loan through its account confirmation; no records were changed.');
-    const freshRecords = await loadFinanceRecords({ session, userId: freshData.userId, currency: resolveCurrencyOption(freshData).code, householdContext: freshData.householdContext });
+    const freshCurrency = resolveCurrencyOption(freshData).code;
+    const needsFreshRecordsReload =
+      freshData.userId !== currentOnboarding.userId
+      || freshCurrency !== initialCurrency
+      || freshData.householdContext?.householdId !== currentOnboarding.householdContext?.householdId
+      || freshData.householdContext?.membershipVersion !== currentOnboarding.householdContext?.membershipVersion;
+    const freshRecords = needsFreshRecordsReload
+      ? await loadFinanceRecords({ session, userId: freshData.userId, currency: freshCurrency, householdContext: freshData.householdContext })
+      : initialFreshRecords;
     if (freshRecords.snapshotStatus !== 'authoritative' || freshRecords.pendingWriteCount !== 0 || freshRecords.syncStatus !== 'synced') {
       throw new Error('A complete authoritative finance snapshot is unavailable. Reload financial records and review the bill again; nothing was changed.');
     }
@@ -916,9 +933,11 @@ function DebtFreeFlowContent({
     }
     let currentData = freshData;
     let currentTransactions = freshRecords.transactions;
-    setTransactions(currentTransactions);
-    setRecurringBills(freshRecords.recurringBills);
-    onUpdateOnboardingData(currentData);
+    if (futureTransactions.length > 0) {
+      setTransactions(currentTransactions);
+      setRecurringBills(freshRecords.recurringBills);
+      onUpdateOnboardingData(currentData);
+    }
     let confirmedTransactionCount = 0;
     try {
       for (const transaction of futureTransactions) {
@@ -943,34 +962,56 @@ function DebtFreeFlowContent({
         }
         confirmedTransactionCount += 1;
       }
-      // Re-read immediately before ending the bill. This catches transactions or
-      // balance revisions that changed while the transaction deletions ran.
-      const latestData = await loadUserOnboardingData(session);
-      const latestRecords = await loadFinanceRecords({ session, userId: latestData.userId, currency: resolveCurrencyOption(latestData).code, householdContext: latestData.householdContext });
-      if (latestData.userId !== session.user.id || latestRecords.snapshotStatus !== 'authoritative' || latestRecords.pendingWriteCount !== 0 || latestRecords.syncStatus !== 'synced') {
-        throw new Error('A complete authoritative finance snapshot is unavailable after processing linked transactions. The recurring item was not ended; reload and review again.');
-      }
-      const latestBill = latestRecords.recurringBills.find(bill => bill.id === billId);
-      if (!latestBill || !latestBill.active) throw new Error('The recurring item changed while linked transactions were processed. Review the refreshed bill before retrying.');
-      const expectedRemainder = createRecurringBillDeletionPreview({
-        transactions: currentTransactions, bill: freshBill, debts: currentData.debts,
-        ownerId: currentData.userId, asOfDate: today,
-      });
-      const latestRemainder = createRecurringBillDeletionPreview({
-        transactions: latestRecords.transactions, bill: latestBill, debts: latestData.debts,
-        ownerId: latestData.userId, asOfDate: today,
-      });
-      if (expectedRemainder.snapshotToken !== latestRemainder.snapshotToken) {
-        setTransactions(latestRecords.transactions);
+      let latestData = freshData;
+      let latestRecords = freshRecords;
+      if (futureTransactions.length > 0) {
+        // Re-read immediately before ending the bill. This catches transactions or
+        // balance revisions that changed while the transaction deletions ran.
+        const postLoopCurrency = resolveCurrencyOption(currentData).code;
+        const [reloadedData, initialLatestRecords] = await Promise.all([
+          loadUserOnboardingData(session),
+          loadFinanceRecords({
+            session,
+            userId: currentData.userId,
+            currency: postLoopCurrency,
+            householdContext: currentData.householdContext,
+          }),
+        ]);
+        const latestCurrency = resolveCurrencyOption(reloadedData).code;
+        const needsLatestRecordsReload =
+          reloadedData.userId !== currentData.userId
+          || latestCurrency !== postLoopCurrency
+          || reloadedData.householdContext?.householdId !== currentData.householdContext?.householdId
+          || reloadedData.householdContext?.membershipVersion !== currentData.householdContext?.membershipVersion;
+        latestData = reloadedData;
+        latestRecords = needsLatestRecordsReload
+          ? await loadFinanceRecords({ session, userId: latestData.userId, currency: latestCurrency, householdContext: latestData.householdContext })
+          : initialLatestRecords;
+        if (latestData.userId !== session.user.id || latestRecords.snapshotStatus !== 'authoritative' || latestRecords.pendingWriteCount !== 0 || latestRecords.syncStatus !== 'synced') {
+          throw new Error('A complete authoritative finance snapshot is unavailable after processing linked transactions. The recurring item was not ended; reload and review again.');
+        }
+        const latestBill = latestRecords.recurringBills.find(bill => bill.id === billId);
+        if (!latestBill || !latestBill.active) throw new Error('The recurring item changed while linked transactions were processed. Review the refreshed bill before retrying.');
+        const expectedRemainder = createRecurringBillDeletionPreview({
+          transactions: currentTransactions, bill: freshBill, debts: currentData.debts,
+          ownerId: currentData.userId, asOfDate: today,
+        });
+        const latestRemainder = createRecurringBillDeletionPreview({
+          transactions: latestRecords.transactions, bill: latestBill, debts: latestData.debts,
+          ownerId: latestData.userId, asOfDate: today,
+        });
+        if (expectedRemainder.snapshotToken !== latestRemainder.snapshotToken) {
+          setTransactions(latestRecords.transactions);
+          setRecurringBills(latestRecords.recurringBills);
+          onUpdateOnboardingData(latestData);
+          throw new Error('Linked transactions, the bill revision, or a debt balance revision changed during processing. The recurring item was not ended; review the refreshed details and confirm again.');
+        }
+        currentData = latestData;
+        currentTransactions = latestRecords.transactions;
+        setTransactions(currentTransactions);
         setRecurringBills(latestRecords.recurringBills);
-        onUpdateOnboardingData(latestData);
-        throw new Error('Linked transactions, the bill revision, or a debt balance revision changed during processing. The recurring item was not ended; review the refreshed details and confirm again.');
+        onUpdateOnboardingData(currentData);
       }
-      currentData = latestData;
-      currentTransactions = latestRecords.transactions;
-      setTransactions(currentTransactions);
-      setRecurringBills(latestRecords.recurringBills);
-      onUpdateOnboardingData(currentData);
       const result = await executeDeleteRecurringBill({
         session,
         userId: currentData.userId,
@@ -979,54 +1020,67 @@ function DebtFreeFlowContent({
         currentBills: latestRecords.recurringBills,
       });
       setRecurringBills(result.bills);
+      if (futureTransactions.length === 0) {
+        setTransactions(currentTransactions);
+      }
       if (result.syncResult.outcome === 'confirmed') {
         const scheduleKey = obligationScheduleKey('bill', billId);
-        let cleanupData = currentData;
+        const buildBillCleanupPatch = (source: UserOnboardingData): Partial<UserOnboardingData> => {
+          const patch: Partial<UserOnboardingData> = {};
+          if (source.obligationSchedules?.[scheduleKey]) {
+            const obligationSchedules = { ...(source.obligationSchedules ?? {}) };
+            delete obligationSchedules[scheduleKey];
+            patch.obligationSchedules = obligationSchedules;
+          }
+          const loanBillPairingByDebtId = withoutDeletedBillPairings(source.loanBillPairingByDebtId, billId);
+          if (Object.keys(loanBillPairingByDebtId).length !== Object.keys(source.loanBillPairingByDebtId ?? {}).length) {
+            patch.loanBillPairingByDebtId = loanBillPairingByDebtId;
+          }
+          if (Object.prototype.hasOwnProperty.call(source.billPaymentSplitPlansByBillId ?? {}, billId)) {
+            const billPaymentSplitPlansByBillId = { ...(source.billPaymentSplitPlansByBillId ?? {}) };
+            delete billPaymentSplitPlansByBillId[billId];
+            patch.billPaymentSplitPlansByBillId = billPaymentSplitPlansByBillId;
+          }
+          if (Object.prototype.hasOwnProperty.call(source.recurringBillCategoryLabelByBillId ?? {}, billId)) {
+            const recurringBillCategoryLabelByBillId = { ...(source.recurringBillCategoryLabelByBillId ?? {}) };
+            delete recurringBillCategoryLabelByBillId[billId];
+            patch.recurringBillCategoryLabelByBillId = recurringBillCategoryLabelByBillId;
+          }
+          if (Object.prototype.hasOwnProperty.call(source.irregularBillScheduleByBillId ?? {}, billId)) {
+            const irregularBillScheduleByBillId = { ...(source.irregularBillScheduleByBillId ?? {}) };
+            delete irregularBillScheduleByBillId[billId];
+            patch.irregularBillScheduleByBillId = irregularBillScheduleByBillId;
+          }
+          return patch;
+        };
+        const cleanupPatch = buildBillCleanupPatch(currentData);
         const cleanupFailures: string[] = [];
-        try {
-          cleanupData = await removeObligationEditorSchedule({ current: cleanupData, key: scheduleKey, session });
-          onUpdateOnboardingData(cleanupData);
-        } catch (error) {
-          cleanupFailures.push(`Schedule cleanup: ${error instanceof Error ? error.message : String(error)}`);
-        }
-        const loanBillPairingByDebtId = withoutDeletedBillPairings(cleanupData.loanBillPairingByDebtId, billId);
-        if (Object.keys(loanBillPairingByDebtId).length !== Object.keys(cleanupData.loanBillPairingByDebtId ?? {}).length) {
+        if (Object.keys(cleanupPatch).length > 0) {
           try {
-            cleanupData = await saveUserOnboardingSettingsPatch(cleanupData, { loanBillPairingByDebtId }, session!);
+            const cleanupData = await saveUserOnboardingSettingsPatch(currentData, cleanupPatch, session!);
             onUpdateOnboardingData(cleanupData);
           } catch (error) {
-            cleanupFailures.push(`Loan/bill link cleanup: ${error instanceof Error ? error.message : String(error)}`);
+            if (error instanceof Error && error.name === 'FinancialSettingsConflictError') {
+              try {
+                const freshForCleanup = await loadUserOnboardingData(session!);
+                const retryPatch = buildBillCleanupPatch(freshForCleanup);
+                if (Object.keys(retryPatch).length > 0) {
+                  const retriedData = await saveUserOnboardingSettingsPatch(freshForCleanup, retryPatch, session!);
+                  onUpdateOnboardingData(retriedData);
+                } else {
+                  onUpdateOnboardingData(freshForCleanup);
+                }
+              } catch (retryError) {
+                cleanupFailures.push(`Metadata cleanup: ${retryError instanceof Error ? retryError.message : String(retryError)}`);
+                if (futureTransactions.length === 0) onUpdateOnboardingData(currentData);
+              }
+            } else {
+              cleanupFailures.push(`Metadata cleanup: ${error instanceof Error ? error.message : String(error)}`);
+              if (futureTransactions.length === 0) onUpdateOnboardingData(currentData);
+            }
           }
-        }
-        const billPaymentSplitPlansByBillId = { ...(cleanupData.billPaymentSplitPlansByBillId ?? {}) };
-        delete billPaymentSplitPlansByBillId[billId];
-        if (Object.keys(billPaymentSplitPlansByBillId).length !== Object.keys(cleanupData.billPaymentSplitPlansByBillId ?? {}).length) {
-          try {
-            cleanupData = await saveUserOnboardingSettingsPatch(cleanupData, { billPaymentSplitPlansByBillId }, session!);
-            onUpdateOnboardingData(cleanupData);
-          } catch (error) {
-            cleanupFailures.push(`Bill split plan cleanup: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
-        const recurringBillCategoryLabelByBillId = { ...(cleanupData.recurringBillCategoryLabelByBillId ?? {}) };
-        delete recurringBillCategoryLabelByBillId[billId];
-        if (Object.keys(recurringBillCategoryLabelByBillId).length !== Object.keys(cleanupData.recurringBillCategoryLabelByBillId ?? {}).length) {
-          try {
-            cleanupData = await saveUserOnboardingSettingsPatch(cleanupData, { recurringBillCategoryLabelByBillId }, session!);
-            onUpdateOnboardingData(cleanupData);
-          } catch (error) {
-            cleanupFailures.push(`Custom category cleanup: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
-        const irregularBillScheduleByBillId = { ...(cleanupData.irregularBillScheduleByBillId ?? {}) };
-        if (Object.prototype.hasOwnProperty.call(irregularBillScheduleByBillId, billId)) {
-          delete irregularBillScheduleByBillId[billId];
-          try {
-            cleanupData = await saveUserOnboardingSettingsPatch(cleanupData, { irregularBillScheduleByBillId }, session!);
-            onUpdateOnboardingData(cleanupData);
-          } catch (error) {
-            cleanupFailures.push(`Irregular schedule cleanup: ${error instanceof Error ? error.message : String(error)}`);
-          }
+        } else if (futureTransactions.length === 0) {
+          onUpdateOnboardingData(currentData);
         }
         if (cleanupFailures.length) {
           return {
@@ -1039,6 +1093,7 @@ function DebtFreeFlowContent({
         }
         return { status: 'confirmed' as const, deletedTransactions: confirmedTransactionCount, totalTransactions: futureTransactions.length, billDeleted: true, message: `The recurring item ended. ${confirmedTransactionCount} future-cycle transaction(s) were confirmed deleted. ${preservedHistorySummary} Unrelated transactions were preserved.` };
       }
+      if (futureTransactions.length === 0) onUpdateOnboardingData(currentData);
       return {
         status: 'pending' as const,
         deletedTransactions: confirmedTransactionCount,
@@ -1060,7 +1115,7 @@ function DebtFreeFlowContent({
       }
       throw err;
     }
-  };
+  }, [currencyCode, onUpdateOnboardingData, session]);
 
   const handleSaveObligationSchedule = async (key: ObligationScheduleKey, schedule: ObligationSchedule) => {
     if (!onboardingData) throw new Error('Onboarding settings are unavailable. Reload and retry.');

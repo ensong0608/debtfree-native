@@ -10,7 +10,7 @@ import { Card, FinancialScreen, FloatingAddButton, Segments, SwipeProtectedHoriz
 import { HeroGradient } from '../components/HeroGradient';
 import { InspireCornerArt, InspireQuote, type InspireArtKind } from '../components/InspireArt';
 import { AppIcon } from '../components/AppIcon';
-import { acceptAprEdit, calculateIndependentMortgageProjections, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, validateExtraPaymentInput, validateLoanPaymentBreakdownDraft, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type LoanPaymentBreakdownDefault, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
+import { acceptAprEdit, calculateIndependentMortgageProjections, calculatePayoffPlan, calculateStrategyScenario, canSuggestLoanPaymentSplit, comparePayoffStrategies, estimateMinimumPayment, findPreviousLoanPaymentDate, formatCurrency, homeDebtFreeEstimateDate, isActiveDebtItem, acceptMoneyEdit, projectedLoanBalanceAfterPrincipal, resolveAutoLoanSplitSuggestion, resolveNextAutoDueDate, resolveOneTimePaymentPeriod, suggestLoanPaymentSplit, summarizeStrategyScenarioFromPlans, validateExtraPaymentInput, validateLoanPaymentBreakdownDraft, formatEditableMoney, parseMoneyInput, parsePercentInput, type AdditionalIncomeSource, type DebtCategory, type DebtItem, type IrregularBillSchedule, type LoanBillPairing, type LoanPaymentBreakdownDefault, type PayFrequency, type PayoffPlanResult, type PayoffStrategy, type PromoRateTerms } from '../onboarding-domain';
 import { CashAccountsSection } from '../components/CashAccountsSection';
 import { DebtAccountTransactionsPanel } from '../components/DebtAccountTransactionsPanel';
 import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
@@ -574,6 +574,10 @@ export const DebtScreen = memo(function DebtScreen({
   const currencyCodeRef = useRef(currencyCode);
   const extraInFlightRef = useRef<Promise<boolean> | null>(null);
   const extraPendingTargetRef = useRef<number | null>(null);
+  const strategyRef = useRef(strategy);
+  const onStrategyRef = useRef(onStrategy);
+  const strategyInFlightRef = useRef<Promise<void> | null>(null);
+  const strategyPendingTargetRef = useRef<PayoffStrategy | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useLayoutEffect(() => {
@@ -581,7 +585,44 @@ export const DebtScreen = memo(function DebtScreen({
     extraMonthlyPaymentRef.current = extraMonthlyPayment;
     onExtraRef.current = onExtra;
     currencyCodeRef.current = currencyCode;
-  }, [extraDraft, extraMonthlyPayment, onExtra, currencyCode]);
+    strategyRef.current = strategy;
+    onStrategyRef.current = onStrategy;
+  }, [extraDraft, extraMonthlyPayment, onExtra, currencyCode, strategy, onStrategy]);
+
+  const handleToggleStrategy = useCallback(async (nextStrategy: PayoffStrategy): Promise<void> => {
+    extraInputRef.current?.blur();
+    oneTimeInputRef.current?.blur();
+    Keyboard.dismiss();
+    if (!canEdit || !onStrategyRef.current) return;
+    setStrategyError('');
+
+    let waitedOnInFlight = false;
+    if (strategyInFlightRef.current) {
+      if (strategyPendingTargetRef.current === nextStrategy) return;
+      strategyPendingTargetRef.current = nextStrategy;
+      waitedOnInFlight = true;
+      await strategyInFlightRef.current.catch(() => undefined);
+      if (strategyPendingTargetRef.current !== nextStrategy) return;
+      strategyPendingTargetRef.current = null;
+    }
+
+    if ((!waitedOnInFlight && nextStrategy === strategyRef.current) || !onStrategyRef.current) return;
+
+    let savePromise: Promise<void> | null = null;
+    savePromise = (async () => {
+      try {
+        await onStrategyRef.current!(nextStrategy);
+      } catch (err) {
+        setStrategyError(err instanceof Error ? err.message : 'Unable to save payoff strategy.');
+      } finally {
+        if (strategyInFlightRef.current === savePromise) {
+          strategyInFlightRef.current = null;
+        }
+      }
+    })();
+    strategyInFlightRef.current = savePromise;
+    await savePromise;
+  }, [canEdit]);
 
   const commitExtraPayment = useCallback(async (): Promise<boolean> => {
     if (!canEdit) return false;
@@ -866,6 +907,67 @@ export const DebtScreen = memo(function DebtScreen({
   const scopedEngineInput = useMemo(() => prepareDebtsForScopedStrategyEngine(debts, strategyScope, archivedPaidOffDebtIds, mortgageEscrowByDebtId), [debts, strategyScope, archivedPaidOffDebtIds, mortgageEscrowByDebtId]);
   const scopedActiveDebts = useMemo(() => filterActiveDebtsForStrategyScope(debts, strategyScope, archivedPaidOffDebtIds), [debts, strategyScope, archivedPaidOffDebtIds]);
   const scopedOrder = useMemo(() => filterCustomPayoffOrderForScope(customPayoffOrder, scopedEngineInput.debts), [customPayoffOrder, scopedEngineInput.debts]);
+  const scopedMinimumsPlan = useMemo(
+    () => (view === 'Strategy'
+      ? calculatePayoffPlan(
+          scopedEngineInput.debts,
+          strategy,
+          0,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          0,
+          0,
+          1,
+          promoTermsByDebtId,
+          scopedOrder,
+        )
+      : null),
+    // Invalidate on household date rollover alongside inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, scopedEngineInput.debts, strategy, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
+  );
+  const savedSnowballPlan = useMemo(
+    () => (view === 'Strategy'
+      ? calculatePayoffPlan(
+          scopedEngineInput.debts,
+          'snowball',
+          extraMonthlyPayment,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          0,
+          0,
+          1,
+          promoTermsByDebtId,
+        )
+      : null),
+    // Invalidate on household date rollover alongside inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, scopedEngineInput.debts, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, projectionDay],
+  );
+  const savedAvalanchePlan = useMemo(
+    () => (view === 'Strategy'
+      ? calculatePayoffPlan(
+          scopedEngineInput.debts,
+          'avalanche',
+          extraMonthlyPayment,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          0,
+          0,
+          1,
+          promoTermsByDebtId,
+        )
+      : null),
+    // Invalidate on household date rollover alongside inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, scopedEngineInput.debts, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, projectionDay],
+  );
   const savedStrategyComparison = useMemo(
     () => (view === 'Strategy'
       ? comparePayoffStrategies(
@@ -880,11 +982,16 @@ export const DebtScreen = memo(function DebtScreen({
           1,
           promoTermsByDebtId,
           scopedOrder,
+          {
+            minimumsPlan: scopedMinimumsPlan ?? undefined,
+            snowballPlan: savedSnowballPlan ?? undefined,
+            avalanchePlan: savedAvalanchePlan ?? undefined,
+          },
         )
       : null),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [view, scopedEngineInput.debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
+    [view, scopedEngineInput.debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, scopedMinimumsPlan, savedSnowballPlan, savedAvalanchePlan, projectionDay],
   );
   const monthlyParsed = useMemo(() => parseMoneyDraft(extraDraft, currencyCode), [extraDraft, currencyCode]);
   const oneTimeParsed = useMemo(() => parseMoneyDraft(oneTimeDraft, currencyCode), [oneTimeDraft, currencyCode]);
@@ -892,27 +999,36 @@ export const DebtScreen = memo(function DebtScreen({
   const previewMonthlyAmount = monthlyParsed.valid ? monthlyParsed.amount : extraMonthlyPayment;
   const previewOneTimeAmount = oneTimeParsed.valid ? oneTimeParsed.amount : 0;
   const strategyComparison = useMemo(
-    () => (view === 'Strategy'
-      ? comparePayoffStrategies(
-          scopedEngineInput.debts,
-          strategy,
-          previewMonthlyAmount,
-          new Date(),
-          currencyCode,
-          householdTimeZone,
-          archivedPaidOffDebtIds,
-          previewOneTimeAmount,
-          oneTimeCycleInfo.period,
-          promoTermsByDebtId,
-          scopedOrder,
-        )
-      : null),
+    () => {
+      if (view !== 'Strategy') return null;
+      if (previewMonthlyAmount === extraMonthlyPayment && previewOneTimeAmount === 0) {
+        return savedStrategyComparison;
+      }
+      return comparePayoffStrategies(
+        scopedEngineInput.debts,
+        strategy,
+        previewMonthlyAmount,
+        new Date(),
+        currencyCode,
+        householdTimeZone,
+        archivedPaidOffDebtIds,
+        previewOneTimeAmount,
+        oneTimeCycleInfo.period,
+        promoTermsByDebtId,
+        scopedOrder,
+        {
+          minimumsPlan: scopedMinimumsPlan ?? undefined,
+        },
+      );
+    },
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       view,
+      savedStrategyComparison,
       scopedEngineInput.debts,
       strategy,
+      extraMonthlyPayment,
       previewMonthlyAmount,
       currencyCode,
       householdTimeZone,
@@ -921,12 +1037,31 @@ export const DebtScreen = memo(function DebtScreen({
       oneTimeCycleInfo.period,
       promoTermsByDebtId,
       scopedOrder,
+      scopedMinimumsPlan,
       projectionDay,
     ],
   );
   const scenarioComparison = useMemo(
-    () => (view === 'Strategy'
-      ? calculateStrategyScenario({
+    () => (!savedStrategyComparison || !strategyComparison
+      ? (view === 'Strategy'
+          ? calculateStrategyScenario({
+              debts: scopedEngineInput.debts,
+              strategy,
+              baselineExtraMonthlyPayment: extraMonthlyPayment,
+              monthlyExtraAmount: previewMonthlyAmount,
+              oneTimeExtraAmount: previewOneTimeAmount,
+              oneTimeDate,
+              baseDate: new Date(),
+              currencyCode,
+              householdTimeZone,
+              archivedPaidOffDebtIds,
+              promoTermsByDebtId,
+              customPayoffOrder: scopedOrder,
+            })
+          : null)
+      : summarizeStrategyScenarioFromPlans({
+          baselinePlan: savedStrategyComparison.activePlan,
+          scenarioPlan: strategyComparison.activePlan,
           debts: scopedEngineInput.debts,
           strategy,
           baselineExtraMonthlyPayment: extraMonthlyPayment,
@@ -939,12 +1074,13 @@ export const DebtScreen = memo(function DebtScreen({
           archivedPaidOffDebtIds,
           promoTermsByDebtId,
           customPayoffOrder: scopedOrder,
-        })
-      : null),
+        })),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       view,
+      savedStrategyComparison,
+      strategyComparison,
       scopedEngineInput.debts,
       strategy,
       extraMonthlyPayment,
@@ -960,11 +1096,26 @@ export const DebtScreen = memo(function DebtScreen({
     ],
   );
   const instantDelta = useMemo(
-    () => (view === 'Strategy' && (previewMonthlyAmount > 0 || previewOneTimeAmount > 0) && scenarioValid
-      ? calculateStrategyScenario({ debts: scopedEngineInput.debts, strategy, baselineExtraMonthlyPayment: 0, monthlyExtraAmount: previewMonthlyAmount, oneTimeExtraAmount: previewOneTimeAmount, oneTimeDate, baseDate: new Date(), currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder: scopedOrder })
+    () => (view === 'Strategy' && (previewMonthlyAmount > 0 || previewOneTimeAmount > 0) && scenarioValid && scopedMinimumsPlan && strategyComparison
+      ? summarizeStrategyScenarioFromPlans({
+          baselinePlan: scopedMinimumsPlan,
+          scenarioPlan: strategyComparison.activePlan,
+          debts: scopedEngineInput.debts,
+          strategy,
+          baselineExtraMonthlyPayment: 0,
+          monthlyExtraAmount: previewMonthlyAmount,
+          oneTimeExtraAmount: previewOneTimeAmount,
+          oneTimeDate,
+          baseDate: new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          promoTermsByDebtId,
+          customPayoffOrder: scopedOrder,
+        })
       : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [view, scopedEngineInput.debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
+    [view, scopedMinimumsPlan, strategyComparison, scopedEngineInput.debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
   );
   const extraStepAmount = getCurrency(currencyCode).scale === 0 ? 5000 : 50;
   const stepScenarioAmount = (
@@ -1739,24 +1890,8 @@ export const DebtScreen = memo(function DebtScreen({
                   key={value}
                   accessibilityRole="button"
                   accessibilityState={{ selected: selectedMethod }}
-                  disabled={!canEdit || strategyBusy || extraBusy || !onStrategy}
-                  onPress={() => {
-                    if (!canEdit) return;
-                    void (async () => {
-                      extraInputRef.current?.blur();
-                      oneTimeInputRef.current?.blur();
-                      Keyboard.dismiss();
-                      if (!onStrategy || strategyBusy) return;
-                      setStrategyBusy(true); setStrategyError('');
-                      try {
-                        await onStrategy(value);
-                      } catch (err) {
-                        setStrategyError(err instanceof Error ? err.message : 'Unable to save payoff strategy.');
-                      } finally {
-                        setStrategyBusy(false);
-                      }
-                    })();
-                  }}
+                  disabled={!canEdit || extraBusy || !onStrategy}
+                  onPress={() => { void handleToggleStrategy(value); }}
                   style={{
                     position: 'relative',
                     overflow: 'hidden',
@@ -1770,7 +1905,7 @@ export const DebtScreen = memo(function DebtScreen({
                     borderWidth: selectedMethod ? 1.8 : (isInspire ? 1.5 : 1),
                     borderColor: selectedMethod ? palette.brand : palette.cardBorder,
                     backgroundColor: selectedMethod ? palette.selection : palette.surface,
-                    opacity: !canEdit || strategyBusy ? 0.65 : 1,
+                    opacity: !canEdit ? 0.65 : 1,
                   }}
                 >
                   {isInspire ? <InspireCornerArt kind={value === 'snowball' ? 'corner-wave' : 'corner-ridge'} borderRadius={15} /> : null}
