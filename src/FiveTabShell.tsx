@@ -129,12 +129,14 @@ function FiveTabShellContent({
     setTabScrollResetKeys(current => ({ ...current, [tab]: current[tab] + 1 }));
   }, []);
 
+  const prevSelectedTabRef = useRef<NavigationTabIconName>(selectedTab);
+
   const resetTabSection = useCallback((tab: NavigationTabIconName) => {
     if (tab === 'debt') {
-      setDebtSection('Cards & Loans');
+      setDebtSection(prev => (prev === 'Cards & Loans' ? prev : 'Cards & Loans'));
       setUiPreferences(current => (current.debtSection === 'Accounts' ? current : { ...current, debtSection: 'Accounts' }));
     } else if (tab === 'transactions') {
-      setTransactionSection('History');
+      setTransactionSection(prev => (prev === 'History' ? prev : 'History'));
       setUiPreferences(current => (current.transactionsSection === 'History' ? current : { ...current, transactionsSection: 'History' }));
     } else if (tab === 'budget') {
       setUiPreferences(current => (current.budgetSection === 'Budget' ? current : { ...current, budgetSection: 'Budget' }));
@@ -143,13 +145,18 @@ function FiveTabShellContent({
     }
   }, []);
 
+  useEffect(() => {
+    const prev = prevSelectedTabRef.current;
+    if (prev !== selectedTab) {
+      prevSelectedTabRef.current = selectedTab;
+      resetTabSection(prev);
+    }
+  }, [selectedTab, resetTabSection]);
+
   const activateTab = useCallback((tab: NavigationTabIconName) => {
     setVisitedTabs(current => (current[tab] ? current : { ...current, [tab]: true }));
-    setSelectedTab(prev => {
-      if (prev !== tab) resetTabSection(prev);
-      return tab;
-    });
-  }, [resetTabSection]);
+    setSelectedTab(prev => (prev === tab ? prev : tab));
+  }, []);
 
   const navigate = useCallback<Navigate>((tab, section) => {
     if (tab === 'debt' && section === 'Scheduled') {

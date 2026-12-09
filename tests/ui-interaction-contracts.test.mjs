@@ -173,7 +173,7 @@ test('Tab switching and Transactions screen keep visited panes alive, defer seco
   assert.match(tx, /const HISTORY_PAGE_SIZE\s*=\s*30/);
   assert.match(tx, /const ScheduledSegment\s*=\s*memo\(/);
   assert.match(tx, /const TransactionHistoryRow\s*=\s*memo\(/);
-  assert.match(tx, /visibleHistoryRows\.reduce<LedgerTransaction\[\]\[\]>\(/);
+  assert.match(tx, /const groupedHistoryRows = useMemo<HistoryTransactionGroup\[\]>/);
   assert.match(tx, /Show more \(/);
   assert.match(tx, /\{showFilters \?/);
   assert.match(tx, /\{showHistoryDatePicker \?/);
@@ -625,4 +625,43 @@ test('T-454c / T-459b: History import lives in the History + speed-dial, keeps l
   assert.match(modal, /createEncodedSecureStoreAdapter\(\)/);
   assert.match(modal, /loadAuthoritativeTransactionsForReplay\(/);
   assert.match(modal, /readback\.authoritative === false[^]*return false;[^]*reconcileImportManifestAfterCrash/);
+});
+
+test('T-460a: NativeAppearance, SheetModal, FiveTabShell, and HistoryTransactionList keep hot paths allocation-light and isolated', () => {
+  const appearance = readFileSync(new URL('../src/components/NativeAppearance.tsx', import.meta.url), 'utf8');
+  const sheet = readFileSync(new URL('../src/components/SheetModal.tsx', import.meta.url), 'utf8');
+  const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
+  const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const debtPanel = readFileSync(new URL('../src/components/DebtAccountTransactionsPanel.tsx', import.meta.url), 'utf8');
+
+  // NativeAppearance zero-allocation plain-object fast-path & constant font styles
+  assert.match(appearance, /const isPlainObject = typeof style === 'object' && style !== null && !Array\.isArray\(style\);/);
+  assert.match(appearance, /isPlainObject \? style : StyleSheet\.flatten/);
+  assert.match(appearance, /const scaledTypographyCache = new Map<string, TextStyle>\(\);/);
+  assert.match(appearance, /const MONTSERRAT_REGULAR =/);
+  assert.match(appearance, /const MONTSERRAT_MEDIUM =/);
+  assert.match(appearance, /const MONTSERRAT_BOLD =/);
+  assert.match(appearance, /scaledTypographyCache\.get\(cacheKey\)/);
+
+  // SheetModal uses animationType="none" + 130ms native-driver GPU slide-up from 120 -> 0
+  assert.match(sheet, /<AdaptiveModal[^>]*animationType="none"/);
+  assert.match(sheet, /translateY\.setValue\(120\)/);
+  assert.match(sheet, /duration:\s*130,\s*useNativeDriver:\s*true/);
+  assert.match(sheet, /const styles = StyleSheet\.create\(/);
+
+  // FiveTabShell avoids calling resetTabSection inside setSelectedTab updater and guards default resets
+  assert.doesNotMatch(shell, /setSelectedTab\(prev =>\s*\{[^}]*resetTabSection\(prev\)/);
+  assert.match(shell, /setDebtSection\(prev => \(prev === 'Cards & Loans' \? prev : 'Cards & Loans'\)\)/);
+  assert.match(shell, /setTransactionSection\(prev => \(prev === 'History' \? prev : 'History'\)\)/);
+
+  // TransactionsScreen hoists groupedHistoryRows, isolates HistoryTransactionList, and passes Maps to TransactionDetailsSheet
+  assert.match(tx, /const historyListStyles = StyleSheet\.create\(/);
+  assert.match(tx, /const HistoryTransactionList = memo\(function HistoryTransactionList\(/);
+  assert.match(tx, /const groupedHistoryRows = useMemo<HistoryTransactionGroup\[\]>/);
+  assert.match(tx, /<HistoryTransactionList\s+groupedHistoryRows=\{groupedHistoryRows\}/);
+  assert.match(tx, /<TransactionDetailsSheet[\s\S]*?debtById=\{debtById\}[\s\S]*?cashAccountById=\{cashAccountById\}/);
+
+  // DebtAccountTransactionsPanel memoizes individual rows with StyleSheet.create
+  assert.match(debtPanel, /const DebtAccountTransactionRow = memo\(function DebtAccountTransactionRow\(/);
+  assert.match(debtPanel, /const rowStyles = StyleSheet\.create\(/);
 });

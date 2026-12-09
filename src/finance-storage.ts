@@ -914,9 +914,19 @@ async function restoreCache(key: string, raw: string | null): Promise<void> {
   if (raw === null) await chunkedStore.removeItem(key);
   else await chunkedStore.setItem(key, raw);
 }
-async function mergeRowsIntoCache<T extends { id: string }>(key: string, supplied: readonly T[], overrides: readonly T[] = [], removeIds: readonly string[] = [], strict = false): Promise<T[]> {
+async function mergeRowsIntoCache<T extends { id: string }>(
+  key: string,
+  supplied: readonly T[],
+  overrides: readonly T[] = [],
+  removeIds: readonly string[] = [],
+  strict = false,
+  existingRaw?: string | null,
+): Promise<T[]> {
   let cached: T[] = [];
-  try { cached = JSON.parse(await chunkedStore.getItem(key) ?? '[]') as T[]; } catch { /* start from caller snapshot */ }
+  try {
+    const raw = existingRaw !== undefined ? existingRaw : await chunkedStore.getItem(key);
+    cached = JSON.parse(raw ?? '[]') as T[];
+  } catch { /* start from caller snapshot */ }
   const merged = rebaseFinanceCacheRows(cached, supplied, overrides, removeIds);
   if (strict) await chunkedStore.setItem(key, JSON.stringify(merged));
   else await chunkedStore.setItem(key, JSON.stringify(merged)).catch(() => {});
@@ -2071,7 +2081,7 @@ async function persistRecurringBillUnlocked(params: {
   bumpMutationGeneration(userId, context);
   const cacheKey = await financeCacheKey(userId, 'bills', context);
   const previousCache = await chunkedStore.getItem(cacheKey);
-  await mergeRowsIntoCache(cacheKey, currentBills.map(item => encodeRecurringBillRow(item, userId, context?.householdId ?? null)), [row]);
+  await mergeRowsIntoCache(cacheKey, currentBills.map(item => encodeRecurringBillRow(item, userId, context?.householdId ?? null)), [row], [], false, previousCache);
   const pending = await readPending(userId, 'bills', context);
   const previousPending = { ...pending };
   pending[bill.id] = row;
@@ -2154,7 +2164,7 @@ async function deleteRecurringBillUnlocked(params: {
   bumpMutationGeneration(userId, context);
   const cacheKey = await financeCacheKey(userId, 'bills', context);
   const previousCache = await chunkedStore.getItem(cacheKey);
-  await mergeRowsIntoCache(cacheKey, currentBills.map(item => encodeRecurringBillRow(item, userId, context?.householdId ?? null)), [], [billId]);
+  await mergeRowsIntoCache(cacheKey, currentBills.map(item => encodeRecurringBillRow(item, userId, context?.householdId ?? null)), [], [billId], false, previousCache);
   if (!session || session.user?.id !== userId) {
     await updatePendingCommand(userId, commandId, { state: 'needs_review', dispatchState: 'not_dispatched', reviewReason: 'Offline bill changes require manual review and are never replayed automatically.' }, context);
     return { data: billId, syncStatus: 'cached_offline', outcome: 'pending' };
@@ -2217,7 +2227,7 @@ async function persistReconciliationAnchorUnlocked(params: {
   bumpMutationGeneration(userId, context);
   const cacheKey = await financeCacheKey(userId, 'anchors', context);
   const previousCache = await chunkedStore.getItem(cacheKey);
-  await mergeRowsIntoCache(cacheKey, allAnchors.map(item => encodeReconciliationAnchorRow(item, userId, context?.householdId ?? null)), [row]);
+  await mergeRowsIntoCache(cacheKey, allAnchors.map(item => encodeReconciliationAnchorRow(item, userId, context?.householdId ?? null)), [row], [], false, previousCache);
   const pending = await readPending(userId, 'anchors', context);
   const previousPending = { ...pending };
   pending[anchor.id] = row;
@@ -2346,8 +2356,8 @@ async function reconcileDebtAtomicUnlocked(params: {
   await Promise.all([
     writePending(userId, 'txs', pendingTxs),
     writePending(userId, 'anchors', pendingAnchors),
-    mergeRowsIntoCache(txCacheKey, allTransactions.map(tx => encodeTransactionRow(tx, userId, context?.householdId ?? null)), adjustmentTx ? [encodeTransactionRow(adjustmentTx, userId, context?.householdId ?? null)] : []),
-    mergeRowsIntoCache(anchorCacheKey, allAnchors.map(a => encodeReconciliationAnchorRow(a, userId, context?.householdId ?? null)), [encodeReconciliationAnchorRow(anchor, userId, context?.householdId ?? null)]),
+    mergeRowsIntoCache(txCacheKey, allTransactions.map(tx => encodeTransactionRow(tx, userId, context?.householdId ?? null)), adjustmentTx ? [encodeTransactionRow(adjustmentTx, userId, context?.householdId ?? null)] : [], [], false, prevTxCache),
+    mergeRowsIntoCache(anchorCacheKey, allAnchors.map(a => encodeReconciliationAnchorRow(a, userId, context?.householdId ?? null)), [encodeReconciliationAnchorRow(anchor, userId, context?.householdId ?? null)], [], false, prevAnchorCache),
   ]);
 
   // 2. If authenticated, call atomic RPC

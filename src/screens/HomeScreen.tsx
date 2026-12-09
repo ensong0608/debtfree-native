@@ -180,6 +180,23 @@ const EMPTY_PAIRINGS: NonNullable<UserOnboardingData['loanBillPairingByDebtId']>
 const EMPTY_ARCHIVED_IDS: readonly string[] = [];
 const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
+const debtDismissHandlerCache = new WeakMap<() => void, WeakMap<() => void, () => void>>();
+function getCachedDebtDismissHandler(clearTarget: () => void, closeDebtEditor: () => void): () => void {
+  let byClose = debtDismissHandlerCache.get(clearTarget);
+  if (!byClose) {
+    byClose = new WeakMap();
+    debtDismissHandlerCache.set(clearTarget, byClose);
+  }
+  let handler = byClose.get(closeDebtEditor);
+  if (!handler) {
+    handler = () => {
+      clearTarget();
+      closeDebtEditor();
+    };
+    byClose.set(closeDebtEditor, handler);
+  }
+  return handler;
+}
 const DEVICE_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 function roundedAmount(value: number, currency: string): number {
   const scale = getCurrency(currency).scale;
@@ -292,7 +309,7 @@ function HomeTabScrollResetEffect({ scrollRef }: { scrollRef: { current: Compone
   return null;
 }
 
-export function HomeScreen({
+export const HomeScreen = memo(function HomeScreen({
   session,
   onboardingData,
   householdSummaries = [],
@@ -478,7 +495,10 @@ export function HomeScreen({
 
   const householdTimeZone = onboardingData?.householdTimeZone || DEVICE_TIME_ZONE;
   const todayKey = currentHouseholdDate(householdTimeZone);
-  const archivedPaidOffIds = onboardingData.archivedPaidOffDebtIds ?? EMPTY_ARCHIVED_IDS;
+  const archivedPaidOffIds = onboardingData.archivedPaidOffDebtIds && onboardingData.archivedPaidOffDebtIds.length > 0
+    ? onboardingData.archivedPaidOffDebtIds
+    : EMPTY_ARCHIVED_IDS;
+  const effectiveCustomPayoffOrder = onboardingData.strategy === 'custom' ? onboardingData.customPayoffOrder : undefined;
   const stableLoanBillPairings = onboardingData.loanBillPairingByDebtId ?? EMPTY_PAIRINGS;
 
   const plan: PayoffPlanResult = useMemo(
@@ -491,11 +511,11 @@ export function HomeScreen({
         currencyCode,
         householdTimeZone,
         archivedPaidOffIds,
-        0, 0, 1, onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder,
+        0, 0, 1, onboardingData.promoTermsByDebtId, effectiveCustomPayoffOrder,
       ),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onboardingData.debts, onboardingData.strategy, onboardingData.extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffIds, todayKey, onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder],
+    [onboardingData.debts, onboardingData.strategy, onboardingData.extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffIds, todayKey, onboardingData.promoTermsByDebtId, effectiveCustomPayoffOrder],
   );
 
   const progressDebts = useMemo(
@@ -516,11 +536,11 @@ export function HomeScreen({
         currencyCode,
         householdTimeZone,
         archivedPaidOffIds,
-        0, 0, 1, onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder,
+        0, 0, 1, onboardingData.promoTermsByDebtId, effectiveCustomPayoffOrder,
       ),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [progressDebts, onboardingData.strategy, onboardingData.extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffIds, todayKey, onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder],
+    [progressDebts, onboardingData.strategy, onboardingData.extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffIds, todayKey, onboardingData.promoTermsByDebtId, effectiveCustomPayoffOrder],
   );
 
   const loanRuntime = useMemo(() => unifiedLoanRuntime({ debts: onboardingData.debts, bills: recurringBills, pairings: onboardingData.loanBillPairingByDebtId, archived: onboardingData.archivedPaidOffDebtIds, currency: currencyCode }), [onboardingData.debts, recurringBills, onboardingData.loanBillPairingByDebtId, onboardingData.archivedPaidOffDebtIds, currencyCode]);
@@ -764,6 +784,12 @@ export function HomeScreen({
   const handleOpenPaydayInStrategy = useCallback((handoff: Omit<StrategyDraftHandoff, 'nonce'>) => {
     setHomeStrategyDraftHandoff({ nonce: ++handoffNonceRef.current, ...handoff });
     setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'debt', section: 'Strategy' }));
+  }, []);
+  const handleOpenCashAccounts = useCallback(() => {
+    setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'debt', section: 'Accounts' }));
+  }, []);
+  const handleCreateBillFromCandidate = useCallback(() => {
+    setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'budget' }));
   }, []);
   const liquidCashTotal = useMemo(() => {
     const liquid = cashAccounts.filter(account => isLiquidCashType(account.accountType));
@@ -1500,7 +1526,6 @@ export function HomeScreen({
     onUpdateOnboardingData(optimistic);
     clearErrors();
     savingRef.current = true;
-    setSaving(true);
     try {
       const updated = await saveUserOnboardingSettingsPatch(priorData, { strategy: nextStrategy }, session);
       latestOnboardingRef.current = updated;
@@ -1516,7 +1541,6 @@ export function HomeScreen({
       throw err;
     } finally {
       savingRef.current = false;
-      setSaving(false);
     }
   }, [requireConfirmedSettings, clearErrors, session, onUpdateOnboardingData, markSettingsUncertain]);
 
@@ -1533,7 +1557,6 @@ export function HomeScreen({
     onUpdateOnboardingData(optimistic);
     clearErrors();
     savingRef.current = true;
-    setSaving(true);
     setLocalError('');
     try {
       const updated = await saveUserOnboardingSettingsPatch(priorData, { extraMonthlyPayment: amount }, session);
@@ -1549,7 +1572,6 @@ export function HomeScreen({
       throw err;
     } finally {
       savingRef.current = false;
-      setSaving(false);
     }
   }, [requireConfirmedSettings, clearErrors, session, onUpdateOnboardingData, markSettingsUncertain]);
 
@@ -1884,6 +1906,11 @@ export function HomeScreen({
       onAddTransaction={onAddTransaction} onClose={close} />
   ), [onboardingData.debts, onboardingData.mortgageEscrowByDebtId, onboardingData.obligationSchedules, cashAccounts, recurringBills, transactions, loanBillPairs, historicalLoanBillIds, currencyCode, currencySymbol, householdTimeZone, onAddTransaction]);
 
+  const getDismissDebtHandler = useCallback(
+    (clearTarget: () => void) => getCachedDebtDismissHandler(clearTarget, closeDebtEditor),
+    [closeDebtEditor],
+  );
+
   const renderDebt = useCallback((
     targetDebtId: string | null,
     clearTarget: () => void,
@@ -1895,7 +1922,7 @@ export function HomeScreen({
       archivedPaidOffDebtIds={archivedPaidOffIds}
       initialSelectedId={targetDebtId}
       initialSection={section}
-      onDismiss={() => { clearTarget(); closeDebtEditor(); }}
+      onDismiss={getDismissDebtHandler(clearTarget)}
       plan={plan}
       promoTermsByDebtId={onboardingData.promoTermsByDebtId}
       onSavePromoTerms={handleSavePromoTerms}
@@ -1965,7 +1992,7 @@ export function HomeScreen({
     onboardingData.primarySemiMonthlyDays,
     onboardingData.additionalIncomes,
     archivedPaidOffIds,
-    closeDebtEditor,
+    getDismissDebtHandler,
     plan,
     onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder, onboardingData.minimumModeByDebtId,
     handleSavePromoTerms, handleSaveCustomPayoffOrder, handleSaveMinimumMode, strategyBoostAmount,
@@ -2037,7 +2064,7 @@ export function HomeScreen({
       primarySemiMonthlyDays={onboardingData.primarySemiMonthlyDays}
       additionalIncomes={onboardingData.additionalIncomes}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
-      onOpenCashAccounts={() => navigate('debt', 'Accounts')}
+      onOpenCashAccounts={handleOpenCashAccounts}
       archivedPaidOffDebtIds={archivedPaidOffIds}
       mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
       transactions={transactions}
@@ -2064,7 +2091,7 @@ export function HomeScreen({
       onUpdateTransaction={onUpdateTransaction}
       onUpdateTransactions={onUpdateTransactions}
       onDeleteTransaction={onDeleteTransaction}
-      onCreateBillFromCandidate={() => navigate('budget')}
+      onCreateBillFromCandidate={handleCreateBillFromCandidate}
       onSettings={openSettings}
     />
   ), [
@@ -2107,6 +2134,8 @@ export function HomeScreen({
     onUpdateTransactions,
     onDeleteTransaction,
     openSettings,
+    handleOpenCashAccounts,
+    handleCreateBillFromCandidate,
     session?.user.id,
     addExpenseTrigger,
   ]);
@@ -3243,7 +3272,7 @@ export function HomeScreen({
       externalNavigationRequest={externalNavRequest}
     />
   );
-}
+});
 
 function HomeAppearance({ children }: { children: (appearance: ReturnType<typeof useNativeAppearance>) => ReactNode }) {
   return <>{children(useNativeAppearance())}</>;

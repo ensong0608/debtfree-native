@@ -1,4 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { StyleSheet } from 'react-native';
 import { AppIcon } from './AppIcon';
 import { AmountText } from './AmountText';
 import { Card, ui } from './FinancialScreen';
@@ -22,6 +23,94 @@ import {
   sortHistoryTransactions,
 } from '../finance/transaction-history-filter';
 import { formatCurrency } from '../onboarding-domain';
+
+const rowStyles = StyleSheet.create({
+  rowLeft: { flex: 1 },
+  titleRow: { gap: 6, alignItems: 'center' },
+  titleText: { fontSize: 16 },
+  badge: { paddingVertical: 2, paddingHorizontal: 8 },
+  badgeText: { fontSize: 12 },
+  pendingBadge: { backgroundColor: '#38321E', borderColor: '#F2C94C', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 8 },
+  pendingBadgeText: { color: '#F2C94C', fontSize: 12 },
+  amountRow: { gap: 6, alignItems: 'center' },
+  pressableRow: { justifyContent: 'space-between', minHeight: 44 },
+  staticRow: { justifyContent: 'space-between' },
+  decreaseAmount: { color: '#86E3B8' },
+  increaseAmount: { color: '#F08B78' },
+});
+
+const DebtAccountTransactionRow = memo(function DebtAccountTransactionRow({
+  tx,
+  accountCategory,
+  currencySymbol,
+  brandColor,
+  mutedColor,
+  tintColor,
+  onSelectTransaction,
+}: {
+  tx: LedgerTransaction;
+  accountCategory?: string;
+  currencySymbol: string;
+  brandColor: string;
+  mutedColor: string;
+  tintColor: string;
+  onSelectTransaction?: (tx: LedgerTransaction) => void;
+}) {
+  const direction = classifyCategoryDirection(tx.category);
+  const amount = moneyToMajor(tx.amount);
+  const signed = direction === 'decrease_debt' ? `\u2212${formatCurrency(amount, currencySymbol)}` : `+${formatCurrency(amount, currencySymbol)}`;
+  const displayDate = formatShortDate(tx.date);
+  const isPaymentLike = direction === 'decrease_debt' && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
+  const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
+  const displayPayee = isPaymentLike ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : tx.payee;
+  const displayCategory = formatTransactionCategoryLabel(tx.category);
+  const purchaseTag = accountCategory === 'Credit card' && tx.category === 'purchase' && isPurchaseTag(tx.purchaseTag) && !transactionHasAnyBillMarker(tx) ? tx.purchaseTag : null;
+  const cycleDate = getTransactionCycleDate(tx);
+  const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
+    ? ` \u00b7 For ${formatShortDate(cycleDate)}`
+    : '';
+  const rowContent = (
+    <>
+      <View style={rowStyles.rowLeft}>
+        <View style={[ui.row, rowStyles.titleRow]}>
+          <Text style={[ui.heading, rowStyles.titleText]}>{displayPayee}</Text>
+          {purchaseTag ? (
+            <View style={[ui.badge, rowStyles.badge, { backgroundColor: tintColor }]}>
+              <Text style={[ui.badgeText, rowStyles.badgeText, { color: brandColor }]}>{formatPurchaseTagLabel(purchaseTag)}</Text>
+            </View>
+          ) : null}
+          {tx.isPending ? (
+            <View style={[ui.badge, rowStyles.pendingBadge]}>
+              <Text style={[ui.badgeText, rowStyles.pendingBadgeText]}>Pending</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={ui.small}>{`${displayDate}${appliesTag} \u00b7 ${displayCategory}`}</Text>
+      </View>
+      <View style={[ui.row, rowStyles.amountRow]}>
+        <AmountText style={[ui.value, direction === 'decrease_debt' ? rowStyles.decreaseAmount : rowStyles.increaseAmount]} value={signed} />
+        {onSelectTransaction ? <AppIcon name="chevronRight" size={16} color={mutedColor} /> : null}
+      </View>
+    </>
+  );
+  if (onSelectTransaction) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${displayPayee}, ${displayDate}, ${signed}`}
+        onPress={() => onSelectTransaction(tx)}
+        style={[ui.divider, ui.row, rowStyles.pressableRow]}
+      >
+        {rowContent}
+      </Pressable>
+    );
+  }
+  return (
+    <View style={[ui.divider, ui.row, rowStyles.staticRow]}>
+      {rowContent}
+    </View>
+  );
+});
 
 /** Account-scoped Transactions panel matching History controls (date range, search, type filter, 4-way sort) without account selection. */
 export const DebtAccountTransactionsPanel = memo(function DebtAccountTransactionsPanel({
@@ -397,63 +486,18 @@ export const DebtAccountTransactionsPanel = memo(function DebtAccountTransaction
             ) : null}
           </View>
         ) : (
-          sortedTransactions.map(tx => {
-            const direction = classifyCategoryDirection(tx.category);
-            const amount = moneyToMajor(tx.amount);
-            const signed = direction === 'decrease_debt' ? `\u2212${formatCurrency(amount, currencySymbol)}` : `+${formatCurrency(amount, currencySymbol)}`;
-            const displayDate = formatShortDate(tx.date);
-            const isPaymentLike = direction === 'decrease_debt' && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
-            const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
-            const displayPayee = isPaymentLike ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : tx.payee;
-            const displayCategory = formatTransactionCategoryLabel(tx.category);
-            const purchaseTag = accountCategory === 'Credit card' && tx.category === 'purchase' && isPurchaseTag(tx.purchaseTag) && !transactionHasAnyBillMarker(tx) ? tx.purchaseTag : null;
-            const cycleDate = getTransactionCycleDate(tx);
-            const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
-              ? ` \u00b7 For ${formatShortDate(cycleDate)}`
-              : '';
-            const rowContent = (
-              <>
-                <View style={{ flex: 1 }}>
-                  <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                    <Text style={[ui.heading, { fontSize: 16 }]}>{displayPayee}</Text>
-                    {purchaseTag ? (
-                      <View style={[ui.badge, { backgroundColor: palette.tint, paddingVertical: 2, paddingHorizontal: 8 }]}>
-                        <Text style={[ui.badgeText, { color: palette.brand, fontSize: 12 }]}>{formatPurchaseTagLabel(purchaseTag)}</Text>
-                      </View>
-                    ) : null}
-                    {tx.isPending ? (
-                      <View style={[ui.badge, { backgroundColor: '#38321E', borderColor: '#F2C94C', borderWidth: 1, paddingVertical: 2, paddingHorizontal: 8 }]}>
-                        <Text style={[ui.badgeText, { color: '#F2C94C', fontSize: 12 }]}>Pending</Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  <Text style={ui.small}>{`${displayDate}${appliesTag} \u00b7 ${displayCategory}`}</Text>
-                </View>
-                <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                  <AmountText style={[ui.value, { color: direction === 'decrease_debt' ? appearanceColor('#86E3B8', isLight) : appearanceColor('#F08B78', isLight) }]} value={signed} />
-                  {onSelectTransaction ? <AppIcon name="chevronRight" size={16} color={palette.muted} /> : null}
-                </View>
-              </>
-            );
-            if (onSelectTransaction) {
-              return (
-                <Pressable
-                  key={tx.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${displayPayee}, ${displayDate}, ${signed}`}
-                  onPress={() => onSelectTransaction(tx)}
-                  style={[ui.divider, ui.row, { justifyContent: 'space-between', minHeight: 44 }]}
-                >
-                  {rowContent}
-                </Pressable>
-              );
-            }
-            return (
-              <View key={tx.id} style={[ui.divider, ui.row, { justifyContent: 'space-between' }]}>
-                {rowContent}
-              </View>
-            );
-          })
+          sortedTransactions.map(tx => (
+            <DebtAccountTransactionRow
+              key={tx.id}
+              tx={tx}
+              accountCategory={accountCategory}
+              currencySymbol={currencySymbol}
+              brandColor={palette.brand}
+              mutedColor={palette.muted}
+              tintColor={palette.tint}
+              onSelectTransaction={onSelectTransaction}
+            />
+          ))
         )}
       </Card>
 
