@@ -1,10 +1,17 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { AmountText } from './AmountText';
 import { AppIcon } from './AppIcon';
 import { Card, ui } from './FinancialScreen';
-import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
+import { Pressable, Text, TextInput, View, useNativeAppearance } from './NativeAppearance';
 import type { HouseholdMonthlyCheckInSummary } from '../finance/phase-c';
-import { formatCurrency } from '../onboarding-domain';
+import { formatCurrency, parseMoneyInput } from '../onboarding-domain';
+import { useCapability } from '../entitlements';
+import { getCurrency } from '../finance/currencies';
+import { moneyFromMajor } from '../finance/money';
+import { calculateMonthlyNetSavedMinorUnits } from '../finance/recap';
+import type { LedgerTransaction } from '../finance/ledger';
+import type { SavingsGoal } from '../finance/cash-accounts';
+import type { MonthlyFollowThroughEntry } from '../finance/v5-extensions';
 
 export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
   summary,
@@ -12,14 +19,44 @@ export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
   compact = false,
   onOpenBudget,
   onOpenProgress,
+  currentMonth, followThroughEntry, savingsGoals = [], transactions = [], dueBeforeNextPaydayMinorUnits,
+  v5Available = false, canEdit = false, onSaveFollowThrough, currencyCode = 'USD',
 }: {
   summary: HouseholdMonthlyCheckInSummary;
   currencySymbol: string;
   compact?: boolean;
   onOpenBudget?: () => void;
   onOpenProgress?: () => void;
+  currentMonth?: string;
+  followThroughEntry?: MonthlyFollowThroughEntry | null;
+  savingsGoals?: readonly SavingsGoal[];
+  transactions?: readonly LedgerTransaction[];
+  dueBeforeNextPaydayMinorUnits?: number | null;
+  v5Available?: boolean;
+  canEdit?: boolean;
+  currencyCode?: string;
+  onSaveFollowThrough?: (entry: { goalKind: 'savings_goal'; targetMinorUnits: number; savingsGoalId: string | null } | null) => Promise<void>;
 }) {
   const { palette, isLight } = useNativeAppearance();
+  const followThroughEnabled = useCapability('monthly_follow_through');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const entry = followThroughEntry?.goalKind === 'savings_goal' ? followThroughEntry : null;
+  const scale = 10 ** getCurrency(currencyCode).scale;
+  const removedGoal = entry?.savingsGoalId != null && !savingsGoals.some(goal => goal.id === entry.savingsGoalId);
+  const netSaved = currentMonth ? calculateMonthlyNetSavedMinorUnits(transactions, currentMonth, entry?.savingsGoalId) : 0;
+  const save = async (clear: boolean) => {
+    const amount = parseMoneyInput(draft, currencyCode);
+    if (!onSaveFollowThrough || (!clear && (amount === null || amount < 0))) return;
+    setSaving(true);
+    setSaveError(false);
+    try {
+      await onSaveFollowThrough(clear ? null : { goalKind: 'savings_goal', targetMinorUnits: moneyFromMajor(amount!, currencyCode).minorUnits, savingsGoalId: entry?.savingsGoalId ?? null });
+      setEditing(false);
+    } catch { setSaveError(true); } finally { setSaving(false); }
+  };
 
   const statusLabel =
     summary.status === 'on_track' ? 'On track' : summary.status === 'tight' ? 'Tight' : summary.status === 'extra_paydown' ? 'Extra Paydown' : 'Overspent';
@@ -43,6 +80,7 @@ export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
           };
 
   const metrics = [
+    ...(dueBeforeNextPaydayMinorUnits != null ? [{ label: 'Due before next payday', value: formatCurrency(dueBeforeNextPaydayMinorUnits / scale, currencySymbol) }] : []),
     { label: 'Planned Income', value: formatCurrency(summary.income, currencySymbol) },
     { label: 'Living & Bills', value: formatCurrency(summary.livingSpending, currencySymbol) },
     ...(summary.debtPaydown > 0 ? [{ label: 'Debt Paydown', value: formatCurrency(summary.debtPaydown, currencySymbol) }] : []),
@@ -122,6 +160,42 @@ export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
         ))}
       </View>
 
+      {followThroughEnabled && currentMonth && (entry || (v5Available && canEdit && onSaveFollowThrough && !followThroughEntry)) ? (
+        <View style={{ gap: 6 }}>
+          {editing ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <Text style={{ color: palette.muted, fontSize: 12.5, fontWeight: '700' }}>Monthly savings target</Text>
+              <TextInput
+                accessibilityLabel="Agreed amount"
+                keyboardType="decimal-pad"
+                placeholder="0"
+                placeholderTextColor={palette.muted}
+                value={draft}
+                onChangeText={setDraft}
+                style={{ color: palette.text, borderWidth: 1, borderColor: palette.border, borderRadius: 8, minWidth: 90, paddingHorizontal: 8, paddingVertical: 5 }}
+              />
+              <Pressable accessibilityRole="button" disabled={saving} onPress={() => void save(false)}><Text style={{ color: palette.brand, fontWeight: '700' }}>Save</Text></Pressable>
+              {entry ? <Pressable accessibilityRole="button" disabled={saving} onPress={() => void save(true)}><Text style={{ color: palette.brand, fontWeight: '700' }}>Clear</Text></Pressable> : null}
+              <Pressable accessibilityRole="button" onPress={() => setEditing(false)}><Text style={{ color: palette.muted, fontWeight: '600' }}>Cancel</Text></Pressable>
+              {saveError ? <Text style={{ color: palette.neg, fontSize: 12 }}>Save failed</Text> : null}
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: entry ? palette.text : palette.muted, fontSize: 13, fontWeight: '600' }}>
+                  {entry ? `Agreed ${formatCurrency(entry.targetMinorUnits / scale, currencySymbol)} · Net saved ${formatCurrency(netSaved / scale, currencySymbol)}` : 'Monthly savings target'}
+                </Text>
+                {removedGoal ? <Text style={{ color: palette.muted, fontSize: 12 }}>{`Goal removed · unavailable${entry?.savingsGoalNameSnapshot ? ` · ${entry.savingsGoalNameSnapshot}` : ''}`}</Text> : null}
+              </View>
+              {canEdit && v5Available && onSaveFollowThrough && (entry || !followThroughEntry) ? (
+                <Pressable accessibilityRole="button" onPress={() => { setDraft(entry ? String(entry.targetMinorUnits / scale) : ''); setSaveError(false); setEditing(true); }}>
+                  <Text style={{ color: palette.brand, fontSize: 13, fontWeight: '700' }}>{entry ? 'Edit' : 'Set'}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
+        </View>
+      ) : null}
       {(onOpenBudget || onOpenProgress) ? (
         <View style={[ui.row, { gap: 16 }]}>
           {onOpenBudget ? (

@@ -105,6 +105,43 @@ export async function loadPrimaryIncomePaydaySchedule(
   return cached ? copyPrimaryPaydaySchedule(cached) : null;
 }
 
+/** Remove both dedicated and legacy fallback anchors after an authoritative reset. */
+export async function purgeLocalPaydayScheduleCaches(userId: string, householdId?: string | null, store: KeyValueStore = chunkedStore): Promise<void> {
+  const ids = householdId ? [householdId] : await householdCacheIds(userId);
+  for (const id of ids) {
+    primaryPaydayScheduleMemory.delete(id);
+    await store.removeItem(primaryPaydayScheduleKey(id));
+  }
+  for (const key of [...ids.map(id => localStateKey(userId, id)), legacyLocalStateKey(userId)]) {
+    const raw = await store.getItem(key);
+    if (!raw) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      await store.removeItem(key);
+      continue;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      await store.removeItem(key);
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    delete record.primaryPaydayDate;
+    delete record.primarySemiMonthlyDays;
+    await store.setItem(key, JSON.stringify(record));
+  }
+}
+
+export async function applyConfirmedRemotePaydaySchedule(userId: string, schedule: { primaryPaydayDate?: string | null; primarySemiMonthlyDays?: [number, number] | null }, householdId?: string | null, store: KeyValueStore = chunkedStore): Promise<void> {
+  if (!householdId) throw new Error('Household ID is required for a payday schedule.');
+  if (schedule.primaryPaydayDate == null && schedule.primarySemiMonthlyDays == null) {
+    await purgeLocalPaydayScheduleCaches(userId, householdId, store);
+    return;
+  }
+  await savePrimaryIncomePaydaySchedule(householdId, { ...schedule, primaryPaydayDate: schedule.primaryPaydayDate ? parseDateOnly(schedule.primaryPaydayDate) : null }, store);
+}
+
 async function rememberHouseholdCache(userId: string, householdId: string): Promise<void> {
   const key = localStateIndexKey(userId);
   const raw = await chunkedStore.getItem(key);
@@ -121,8 +158,24 @@ async function rememberHouseholdCache(userId: string, householdId: string): Prom
 
 async function cacheHouseholdData(data: UserOnboardingData): Promise<void> {
   await rememberHouseholdCache(data.userId, data.householdId);
-  await chunkedStore.setItem(localStateKey(data.userId, data.householdId), JSON.stringify(sanitizeIncomePaydayFields(data)));
-  await savePrimaryIncomePaydaySchedule(data.householdId, data);
+  const key = localStateKey(data.userId, data.householdId);
+  const raw = await chunkedStore.getItem(key);
+  let previous: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) previous = parsed as Record<string, unknown>;
+    } catch {
+      previous = {};
+    }
+  }
+  const next = { ...sanitizeIncomePaydayFields(data) } as Partial<UserOnboardingData>;
+  delete next.primaryPaydayDate;
+  delete next.primarySemiMonthlyDays;
+  for (const field of ['primaryPaydayDate', 'primarySemiMonthlyDays'] as const) {
+    if (Object.hasOwn(previous, field)) Object.assign(next, { [field]: previous[field] });
+  }
+  await chunkedStore.setItem(key, JSON.stringify(next));
 }
 
 async function householdCacheIds(userId: string): Promise<string[]> {
@@ -598,7 +651,7 @@ function sameSharedSettings(a: Record<string, unknown>, b: Record<string, unknow
   return canonicalJson(project(a)) === canonicalJson(project(b));
 }
 
-async function saveHouseholdSettings(data: UserOnboardingData): Promise<{
+async function saveHouseholdSettings(data: UserOnboardingData, options?: { persistLocalPrimaryPayday?: boolean }): Promise<{
   revision: number;
   archivedPaidOffDebtIds?: string[];
 }> {
@@ -635,7 +688,7 @@ async function saveHouseholdSettings(data: UserOnboardingData): Promise<{
     ? (desired.archivedPaidOffDebtIds as string[])
     : undefined;
   const finish = async (revision: number) => {
-    await savePrimaryIncomePaydaySchedule(data.householdId, data);
+    if (options?.persistLocalPrimaryPayday) await savePrimaryIncomePaydaySchedule(data.householdId, data);
     return {
       revision,
       ...(preservedArchivedIds !== undefined ? { archivedPaidOffDebtIds: preservedArchivedIds } : {}),
@@ -670,11 +723,11 @@ async function saveHouseholdSettings(data: UserOnboardingData): Promise<{
 }
 
 /** Shared data uses household CAS; onboarding/profile preferences remain user-scoped. */
-export async function saveUserOnboardingData(data: UserOnboardingData, options?: { personalOnly?: boolean }): Promise<UserOnboardingData> {
+export async function saveUserOnboardingData(data: UserOnboardingData, options?: { personalOnly?: boolean; persistLocalPrimaryPayday?: boolean }): Promise<UserOnboardingData> {
   if (isLocalAcceptanceOwner(data.userId)) {
     validateStoredAmounts(data);
     const saved = await saveLocalAcceptanceFixture(data);
-    await savePrimaryIncomePaydaySchedule(data.householdId, data);
+    if (options?.persistLocalPrimaryPayday && !options?.personalOnly) await savePrimaryIncomePaydaySchedule(data.householdId, data);
     return saved;
   }
   if (!options?.personalOnly) await assertStoredCurrencyUnchanged(data);
@@ -693,7 +746,7 @@ export async function saveUserOnboardingData(data: UserOnboardingData, options?:
   }
   const householdResult = options?.personalOnly
     ? { revision: revisionOf(data), archivedPaidOffDebtIds: data.archivedPaidOffDebtIds }
-    : await saveHouseholdSettings(data);
+    : await saveHouseholdSettings(data, { persistLocalPrimaryPayday: Boolean(options?.persistLocalPrimaryPayday) });
   const householdRevision = householdResult.revision;
   const syncedData = data.archivedPaidOffDebtIds === undefined && householdResult.archivedPaidOffDebtIds !== undefined
     ? { ...data, archivedPaidOffDebtIds: householdResult.archivedPaidOffDebtIds }
@@ -759,16 +812,17 @@ export async function saveUserOnboardingSettingsPatch(
   current: UserOnboardingData,
   patch: Partial<UserOnboardingData>,
   session: Session | null,
+  options?: { persistLocalPrimaryPayday?: boolean },
 ): Promise<UserOnboardingData> {
   if (Object.keys(patch).some(key => !([...SHARED_SETTINGS_FIELDS, 'primaryPaydayDate', 'primarySemiMonthlyDays'] as readonly string[]).includes(key))) {
     throw new Error('This shared-settings change includes an unsupported field. No changes were sent.');
   }
-  if (isLocalAcceptanceOwner(current.userId)) return saveUserOnboardingData({ ...current, ...patch });
+  if (isLocalAcceptanceOwner(current.userId)) return saveUserOnboardingData({ ...current, ...patch }, options);
   const saveShared = async (base: UserOnboardingData) => {
     const candidate = { ...base, ...patch };
     await assertStoredCurrencyUnchanged(candidate);
     validateStoredAmounts(candidate);
-    const { revision: settingsRevision, archivedPaidOffDebtIds } = await saveHouseholdSettings(candidate);
+    const { revision: settingsRevision, archivedPaidOffDebtIds } = await saveHouseholdSettings(candidate, options);
     const confirmed = {
       ...candidate,
       ...(candidate.archivedPaidOffDebtIds === undefined && archivedPaidOffDebtIds !== undefined
@@ -1344,6 +1398,7 @@ export async function resetUserOnboardingData(current: UserOnboardingData): Prom
     throw new Error('Financial reset could not be confirmed. Local household data and the reset operation ID were kept; reconnect and retry the same operation.');
   }
 
+  await purgeLocalPaydayScheduleCaches(userId, householdId);
   const fresh: UserOnboardingData = {
     ...createDefaultOnboardingData(userId),
     ...(settings as Partial<UserOnboardingData>),

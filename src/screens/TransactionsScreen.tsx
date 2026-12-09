@@ -1,3 +1,5 @@
+import { StatementCatchUpModal } from '../components/StatementCatchUpModal';
+import type { HouseholdContext } from '../household-context';
 import { PeriodDateSheet } from '../components/PeriodDateSheet';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -933,6 +935,7 @@ const ScheduledSegment = memo(function ScheduledSegment({
 
 export const TransactionsScreen = memo(function TransactionsScreen({
   userId,
+  householdContext,
   debts,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
   savingsGoals = EMPTY_SAVINGS_GOALS,
@@ -975,6 +978,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   onOpenCashAccounts?: () => void;
   cardLayoutOwnerKey?: string;
   userId?: string;
+  householdContext?: HouseholdContext;
   initialTransactionId?: string | null;
   initialSection?: string;
   openAddTrigger?: number;
@@ -1013,6 +1017,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 }) {
   const { isLight, isInspire, palette, ctaBg, ctaFg, trackingMode } = useNativeAppearance();
   const insets = useSafeAreaInsets();
+  const [showStatementImport, setShowStatementImport] = useState(false);
   const todayStr = useMemo(() => currentHouseholdDate(householdTimeZone), [householdTimeZone]);
   const currentMonthStr = useMemo(() => currentHouseholdMonth(householdTimeZone), [householdTimeZone]);
   const currentYear = todayStr.slice(0, 4);
@@ -1818,6 +1823,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         />
       ) : (
         <>
+          {canEdit ? <View style={{ alignItems: 'flex-end' }}><Pressable accessibilityRole="button" accessibilityLabel="Import" onPress={() => setShowStatementImport(true)} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: palette.border }}><Text style={{ color: palette.text, fontWeight: '600' }}>Import</Text></Pressable></View> : null}
           {!canEdit ? (
             <View style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.tint }}>
               <Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>View-only access · You can review transaction history, while edits and deletions are disabled for Viewers.</Text>
@@ -2584,6 +2590,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
           }}
         />
       ) : null}
+      {canEdit && showStatementImport ? <StatementCatchUpModal key={`${userId}:${householdContext?.householdId}:${householdContext?.membershipVersion}`} visible={showStatementImport} onClose={() => setShowStatementImport(false)} userId={userId} householdContext={householdContext} debts={debts} cashAccounts={cashAccounts} transactions={transactions} currencyCode={currencyCode} onAddTransaction={onAddTransaction} /> : null}
       <ObligationPaySheet
         target={payTarget}
         onClose={() => setPayTarget(null)}

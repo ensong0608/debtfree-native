@@ -9,6 +9,7 @@ import { getCurrency } from './currencies';
 import { moneyFromMajor, type Money } from './money';
 import { calculateTransactionBalanceDelta, type LedgerTransaction } from './ledger';
 import type { ScheduledObligationRow } from './payment-matching';
+import type { MonthlyFollowThroughEntry } from './v5-extensions';
 
 export type AccountHealthSummary = {
   tone: 'positive' | 'caution' | 'neutral';
@@ -353,6 +354,7 @@ export function resolveFirstTrackedMonth(
   transactions: readonly LedgerTransaction[],
   debts: readonly DebtItem[],
   currentMonth: string,
+  monthlyFollowThroughByMonth?: Readonly<Record<string, MonthlyFollowThroughEntry>>,
 ): string {
   monthDate(currentMonth, 'currentMonth');
   const debtById = new Map(debts.map(debt => [debt.id, debt]));
@@ -362,7 +364,43 @@ export function resolveFirstTrackedMonth(
     if (txMonth === null || txMonth > currentMonth || !isConfirmedDebtTransaction(tx, debtById)) continue;
     if (earliestMonth === null || txMonth < earliestMonth) earliestMonth = txMonth;
   }
+  for (const [month, entry] of Object.entries(monthlyFollowThroughByMonth ?? {})) {
+    if (entry.goalKind !== 'debt_extra' || month > currentMonth) continue;
+    try { monthDate(month, 'agreement month'); } catch { continue; }
+    if (earliestMonth === null || month < earliestMonth) earliestMonth = month;
+  }
   return earliestMonth ?? currentMonth;
+}
+
+/** Extra payments assigned to a billing cycle, independent of posting month. */
+export function calculateMonthlyCycleExtraMinorUnits(transactions: readonly LedgerTransaction[], debts: readonly DebtItem[], month: string, currencyCode: string): number {
+  monthDate(month, 'month');
+  const paid = new Map<string, number>();
+  const debtById = new Map(debts.map(debt => [debt.id, debt]));
+  for (const tx of transactions) {
+    if (tx.category !== 'payment' || !isConfirmedDebtTransaction(tx, debtById) || (tx.appliesToDate ?? tx.date).slice(0, 7) !== month) continue;
+    const id = tx.accountId!;
+    paid.set(id, (paid.get(id) ?? 0) + minorUnits(tx.amount, currencyCode));
+  }
+  let extra = 0;
+  for (const [id, amount] of paid) {
+    extra += Math.max(0, amount - moneyFromMajor(Math.max(0, debtById.get(id)!.minimumPayment), currencyCode).minorUnits);
+  }
+  return extra;
+}
+
+export function evaluateMonthlyFollowThrough(entry: MonthlyFollowThroughEntry, actualMinorUnits: number): 'met' | 'ahead' | 'short' {
+  return actualMinorUnits === entry.targetMinorUnits ? 'met' : actualMinorUnits > entry.targetMinorUnits ? 'ahead' : 'short';
+}
+
+export function calculateMonthlyNetSavedMinorUnits(transactions: readonly LedgerTransaction[], month: string, savingsGoalId?: string | null): number {
+  monthDate(month, 'month');
+  return transactions.reduce((total, tx) => {
+    if (tx.isPending || tx.deletedAt !== null || tx.date.slice(0, 7) !== month || (savingsGoalId != null && tx.savingsGoalId !== savingsGoalId)) return total;
+    if (tx.category === 'goal_contribution') return total + tx.amount.minorUnits;
+    if (tx.category === 'goal_withdrawal') return total - tx.amount.minorUnits;
+    return total;
+  }, 0);
 }
 
 /** Selects the latest completed month with confirmed debt activity. */

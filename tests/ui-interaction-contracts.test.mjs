@@ -598,3 +598,21 @@ test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account 
   assert.match(txSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
   assert.match(homeSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
 });
+
+test('T-454c: History import preserves the action dial and fails closed for replay', () => {
+  const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  const modal = readFileSync(new URL('../src/components/StatementCatchUpModal.tsx', import.meta.url), 'utf8');
+  const dial = tx.slice(tx.indexOf('fabMenuItems={canShowTransactionActions'), tx.indexOf('equalFabMenuItems', tx.indexOf('fabMenuItems={canShowTransactionActions')));
+  assert.match(dial, /label: 'Bulk Add'/);
+  assert.match(dial, /label: 'Add Transaction'/);
+  assert.doesNotMatch(dial, /Import/);
+  const history = tx.slice(tx.indexOf('renderSegment={segment =>'), tx.indexOf('showAssetsHistoryTiles ? (', tx.indexOf('renderSegment={segment =>')));
+  assert.match(history, /\{canEdit \? <View[^]*accessibilityLabel="Import"/);
+  assert.match(modal, /useCapability\('statement_catch_up'\)/);
+  assert.match(modal, /pickStatementFile\(\)/);
+  assert.match(modal, /Paste CSV/);
+  assert.match(modal, /planStatementImport\(combinedRows, transactions, pending, state.fitIdProofs, smartReconciliationEnabled/);
+  assert.match(modal, /createEncodedSecureStoreAdapter\(\)/);
+  assert.match(modal, /loadAuthoritativeTransactionsForReplay\(/);
+  assert.match(modal, /readback\.authoritative === false[^]*return false;[^]*reconcileImportManifestAfterCrash/);
+});

@@ -240,7 +240,7 @@ function BudgetScreenInner({
   recurringBills?: RecurringBill[];
   cashAccounts?: CashAccount[];
   savingsGoals?: SavingsGoal[];
-  onSaveIncome: (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>) => Promise<void>;
+  onSaveIncome: (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>, options?: { persistLocalPrimaryPayday?: boolean }) => Promise<void>;
   onSaveLoanBillPairings: (pairings: Record<string, LoanBillPairing>) => Promise<void>;
   onSaveRecurringBillCategoryLabels: (labels: Record<string, string>) => Promise<void>;
   onSaveVariableCategoryCaps?: (caps: Record<string, number>) => Promise<void>;
@@ -790,21 +790,14 @@ function BudgetScreenInner({
     setAddBillError('');
     try {
       if (incomeEditorId === 'primary') {
-        const previousExplicitZero = incomeExplicitZero;
         const nextExplicitZero = amount === 0;
+        await onSaveIncome({ primaryIncomeName: incomeName.trim(), primaryIncomeAmount: amount, primaryPayFrequency: incomeFrequency,
+          primaryGrossIncomeAmount: grossAmount,
+          primaryMonthlyIncome: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode),
+          primaryPaydayDate: paydayDate, primarySemiMonthlyDays: semiMonthlyDays,
+          additionalIncomes: data.additionalIncomes }, { persistLocalPrimaryPayday: true });
         setIncomeExplicitZero(nextExplicitZero);
         void saveIncomeExplicitZero(ownerKey, nextExplicitZero);
-        try {
-          await onSaveIncome({ primaryIncomeName: incomeName.trim(), primaryIncomeAmount: amount, primaryPayFrequency: incomeFrequency,
-            primaryGrossIncomeAmount: grossAmount,
-            primaryMonthlyIncome: normalizeMonthlyIncome(amount, incomeFrequency, currencyCode),
-            primaryPaydayDate: paydayDate, primarySemiMonthlyDays: semiMonthlyDays,
-            additionalIncomes: data.additionalIncomes });
-        } catch (error) {
-          setIncomeExplicitZero(previousExplicitZero);
-          void saveIncomeExplicitZero(ownerKey, previousExplicitZero);
-          throw error;
-        }
       } else {
         const sourceId = incomeEditorId === 'new' ? (draftIncomeIdRef.current ??= Crypto.randomUUID()) : incomeEditorId!;
         const existingSource = data.additionalIncomes.find(item => item.id === sourceId);

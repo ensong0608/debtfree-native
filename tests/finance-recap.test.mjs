@@ -13,6 +13,9 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 
 const {
+  calculateMonthlyCycleExtraMinorUnits,
+  calculateMonthlyNetSavedMinorUnits,
+  evaluateMonthlyFollowThrough,
   resolveDefaultRecapMonth,
   resolveFirstTrackedMonth,
   resolveSnapshotAccountPaymentLabel,
@@ -276,4 +279,26 @@ test('MonthlyRecapView scopes paid down totals, milestones, scheduled dots, and 
   assert.match(src, /<AppIcon name="chevronLeft"/);
   assert.match(src, /<AppIcon name="chevronRight"/);
   assert.doesNotMatch(src, /Loan split missing|Mortgage escrow|Principal unknown|Split needed/);
+});
+
+
+test('agreement-only debt month remains reachable even after debts and transactions are removed', () => {
+  const entry = { goalKind: 'debt_extra', targetMinorUnits: 0, savingsGoalId: null, savingsGoalNameSnapshot: null, agreedAt: '', agreedByUserId: '' };
+  assert.equal(resolveFirstTrackedMonth([], [], '2026-11', { '2026-09': entry }), '2026-09');
+  assert.equal(resolveFirstTrackedMonth([], [], '2026-11'), '2026-11');
+  assert.equal(evaluateMonthlyFollowThrough(entry, 0), 'met');
+  assert.equal(evaluateMonthlyFollowThrough(entry, 1), 'ahead');
+  assert.equal(evaluateMonthlyFollowThrough({ ...entry, targetMinorUnits: 2 }, 1), 'short');
+});
+
+test('cycle extra uses applies-to month while recap extra uses posting month', () => {
+  const transactions = [tx('payment', 160, '2026-10', 'a', { appliesToDate: '2026-11-15' }), tx('payment', 500, '2026-11', 'a', { isPending: true }), tx('payment', 500, '2026-11', 'a', { deletedAt: '2026-11-20' })];
+  assert.equal(calculateMonthlyCycleExtraMinorUnits(transactions, debts, '2026-11', 'USD'), 6000);
+  assert.equal(summarize(transactions).extraPaid, 0);
+});
+
+test('net saved filters pending, deleted, month and optional goal', () => {
+  const transactions = [tx('goal_contribution', 100, '2026-11', null, { savingsGoalId: 'a' }), tx('goal_withdrawal', 30, '2026-11', null, { savingsGoalId: 'a' }), tx('goal_contribution', 20, '2026-11', null, { savingsGoalId: 'b' }), tx('goal_contribution', 50, '2026-11', null, { savingsGoalId: 'a', isPending: true }), tx('goal_withdrawal', 50, '2026-11', null, { savingsGoalId: 'a', deletedAt: 'deleted' }), tx('goal_contribution', 40, '2026-10', null, { savingsGoalId: 'a' })];
+  assert.equal(calculateMonthlyNetSavedMinorUnits(transactions, '2026-11', 'a'), 7000);
+  assert.equal(calculateMonthlyNetSavedMinorUnits(transactions, '2026-11', null), 9000);
 });

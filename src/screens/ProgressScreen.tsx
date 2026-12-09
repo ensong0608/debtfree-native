@@ -5,6 +5,9 @@ import { AmountText } from '../components/AmountText';
 import { MonthlyCheckInCard } from '../components/MonthlyCheckInCard';
 import { MonthlyRecapView } from '../components/MonthlyRecapView';
 import { calculateHouseholdMonthlyCheckIn } from '../finance/phase-c';
+import type { MonthlyFollowThroughEntry } from '../finance/v5-extensions';
+import type { V5ExtensionsStatus } from '../v5-extensions-storage';
+import { useCapability } from '../entitlements';
 import { AccountMark } from '../components/AccountMark';
 import { AppIcon } from '../components/AppIcon';
 import { formatShortDate } from '../components/DatePickerModal';
@@ -239,6 +242,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   onOpenScheduled,
   cardLayoutOwnerKey,
   hapticsEnabled = true,
+  monthlyFollowThroughByMonth, v5Status, canEdit = false, dueBeforeNextPaydayMinorUnits, onSaveMonthlyFollowThrough,
 }: {
   debts: DebtItem[];
   cashAccounts?: CashAccount[];
@@ -271,7 +275,14 @@ export const ProgressScreen = memo(function ProgressScreen({
   onOpenScheduled?: (month: string) => void;
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
+  monthlyFollowThroughByMonth?: Readonly<Record<string, MonthlyFollowThroughEntry>>;
+  v5Status?: V5ExtensionsStatus;
+  canEdit?: boolean;
+  dueBeforeNextPaydayMinorUnits?: number | null;
+  onSaveMonthlyFollowThrough?: (month: string, entry: { goalKind: 'debt_extra'; targetMinorUnits: number } | { goalKind: 'savings_goal'; targetMinorUnits: number; savingsGoalId: string | null } | null) => Promise<void>;
 }) {
+  const followThroughEnabled = useCapability('monthly_follow_through');
+  const hasCashAccounts = cashAccounts.length > 0;
   const progressUi = useProgressUiPreferences();
   const shellSetUiPreferences = useSetTabUiPreferences();
   const [localUiPreferences, setLocalUiPreferences] = useState<TabUiPreferences>(DEFAULT_TAB_UI_PREFERENCES);
@@ -1158,6 +1169,30 @@ export const ProgressScreen = memo(function ProgressScreen({
                       },
                     ]
                   : []),
+                ...(monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts
+                  ? [
+                      {
+                        id: 'monthly_check_in',
+                        title: 'Monthly Check-In',
+                        render: () => (
+                          <MonthlyCheckInCard
+                            summary={monthlyCheckIn}
+                            currencySymbol={currencySymbol}
+                            currencyCode={currencyCode}
+                            onOpenBudget={onOpenBudget}
+                            currentMonth={currentMonth}
+                            followThroughEntry={monthlyFollowThroughByMonth?.[currentMonth]}
+                            savingsGoals={savingsGoals}
+                            transactions={transactions}
+                            dueBeforeNextPaydayMinorUnits={isMonthPeriod ? dueBeforeNextPaydayMinorUnits : null}
+                            v5Available={v5Status === 'available'}
+                            canEdit={canEdit}
+                            onSaveFollowThrough={onSaveMonthlyFollowThrough ? entry => onSaveMonthlyFollowThrough(currentMonth, entry) : undefined}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
               ];
               return (
                 <View style={{ gap: 12 }}>
@@ -1167,6 +1202,20 @@ export const ProgressScreen = memo(function ProgressScreen({
                     hapticsEnabled={hapticsEnabled}
                     cards={v21OverviewCards}
                   />
+                  {isMonthPeriod && followThroughEnabled && Object.values(monthlyFollowThroughByMonth ?? {}).some(entry => entry.goalKind === 'debt_extra') ? (
+                    <MonthlyRecapView
+                      debts={debts}
+                      transactions={transactions}
+                      strategy={strategy ?? 'avalanche'}
+                      currencyCode={currencyCode}
+                      currencySymbol={currencySymbol}
+                      currentMonth={currentMonth}
+                      monthlyFollowThroughByMonth={monthlyFollowThroughByMonth}
+                      v5Available={v5Status === 'available'}
+                      canEdit={canEdit}
+                      onSaveFollowThrough={onSaveMonthlyFollowThrough}
+                    />
+                  ) : null}
                 </View>
               );
             }
@@ -1400,12 +1449,15 @@ export const ProgressScreen = memo(function ProgressScreen({
                     },
                   ]
                 : []),
-              ...(isZeroDebtMode && (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0)
+              ...(isZeroDebtMode && (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts)
                 ? [
                     {
                       id: 'monthly_check_in',
                       title: 'Monthly Check-In',
-                      render: () => <MonthlyCheckInCard summary={monthlyCheckIn} currencySymbol={currencySymbol} onOpenBudget={onOpenBudget} />,
+                      render: () => <MonthlyCheckInCard summary={monthlyCheckIn} currencySymbol={currencySymbol} currencyCode={currencyCode} onOpenBudget={onOpenBudget}
+                        currentMonth={currentMonth} followThroughEntry={monthlyFollowThroughByMonth?.[currentMonth]} savingsGoals={savingsGoals} transactions={transactions}
+                        dueBeforeNextPaydayMinorUnits={dueBeforeNextPaydayMinorUnits} v5Available={v5Status === 'available'} canEdit={canEdit}
+                        onSaveFollowThrough={onSaveMonthlyFollowThrough ? entry => onSaveMonthlyFollowThrough(currentMonth, entry) : undefined} />,
                     },
                   ]
                 : []),
@@ -1528,12 +1580,19 @@ export const ProgressScreen = memo(function ProgressScreen({
             return (
               <View style={{ gap: 12 }}>
                 {trackingMode !== 'debt' && isZeroDebtMode ? (
+                  <>
                   <EditableCardStack
                     tab="progress"
                     ownerKey={scopedCardLayoutOwnerKey(ownerKey, trackingMode)}
                     hapticsEnabled={hapticsEnabled}
                     cards={overviewCards.filter(card => card.id !== 'net_worth_goals')}
                   />
+                    {followThroughEnabled && Object.values(monthlyFollowThroughByMonth ?? {}).some(entry => entry.goalKind === 'debt_extra') ? (
+                      <MonthlyRecapView debts={debts} transactions={transactions} strategy={strategy ?? 'avalanche'} currencyCode={currencyCode} currencySymbol={currencySymbol}
+                        currentMonth={currentMonth} monthlyFollowThroughByMonth={monthlyFollowThroughByMonth} v5Available={v5Status === 'available'}
+                        canEdit={canEdit} onSaveFollowThrough={onSaveMonthlyFollowThrough} />
+                    ) : null}
+                  </>
                 ) : (
                   <MonthlyRecapView
                     debts={debts}
@@ -1542,6 +1601,8 @@ export const ProgressScreen = memo(function ProgressScreen({
                     currencyCode={currencyCode}
                     currencySymbol={currencySymbol}
                     currentMonth={currentMonth}
+                    monthlyFollowThroughByMonth={monthlyFollowThroughByMonth}
+                    v5Available={v5Status === 'available'} canEdit={canEdit} onSaveFollowThrough={onSaveMonthlyFollowThrough}
                     today={today}
                     recurringBills={recurringBills}
                     loanBillPairingByDebtId={linkedBillByDebtId(loanBillPairingByDebtId)}

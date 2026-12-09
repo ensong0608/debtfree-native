@@ -21,6 +21,9 @@ import { currentHouseholdDate, parseDateOnly, type DateOnly } from '../finance/c
 import { type ObligationSchedules } from '../finance/obligation-schedule';
 import { addMoney, makeMoney, moneyFromMajor, moneyToMajor, type Money } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
+import { evaluatePromoShield, formatMergedPromoBadge } from '../finance/promo-shield';
+import { isV5CalendarDate, promoShieldFingerprint, type PromoShieldEntry } from '../finance/v5-extensions';
+import { useCapability } from '../entitlements';
 import { isPaidOffAccountArchived, type LedgerTransaction, type ReconciliationAnchor } from '../finance/ledger';
 import { SelectDropdown, type DropdownOption } from '../components/SelectDropdown';
 import { CalendarDatePickerModal, DueDayPickerModal, formatShortDate } from '../components/DatePickerModal';
@@ -328,8 +331,8 @@ export const DebtScreen = memo(function DebtScreen({
   onAddTransaction,
   renderTransactionDetails,
   renderAccountAddTransaction,
-  promoTermsByDebtId, onSavePromoTerms, customPayoffOrder, onCustomPayoffOrder,
-  minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount,
+  promoTermsByDebtId, onSavePromoTerms, promoShieldTermsByDebtId, v5Available, onSavePromoShieldEntry, customPayoffOrder, onCustomPayoffOrder,
+  minimumModeByDebtId: persistedMinimumModes, onSaveMinimumMode, initialStrategyBoostAmount, homeStrategyDraftHandoff,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
   savingsGoals = EMPTY_SAVINGS_GOALS,
   irregularBillScheduleByBillId,
@@ -391,17 +394,22 @@ export const DebtScreen = memo(function DebtScreen({
   onDismiss?: () => void;
   promoTermsByDebtId?: Readonly<Record<string, PromoRateTerms>>;
   onSavePromoTerms?: (debtId: string, terms: PromoRateTerms | null) => Promise<void>;
+  promoShieldTermsByDebtId?: Readonly<Record<string, PromoShieldEntry>>;
+  v5Available?: boolean;
+  onSavePromoShieldEntry?: (debtId: string, entry: PromoShieldEntry | null) => Promise<void>;
   customPayoffOrder?: readonly string[];
   onCustomPayoffOrder?: (orderedIds: string[]) => Promise<void>;
   minimumModeByDebtId?: Readonly<Record<string, 'manual' | 'auto'>>;
   onSaveMinimumMode?: (debtId: string, mode: 'manual' | 'auto') => Promise<void>;
   initialStrategyBoostAmount?: number | null;
+  homeStrategyDraftHandoff?: { nonce: number; monthlyExtra: number; oneTimeExtraAmount: number; oneTimeExtraDate: string } | null;
   primaryIncomeAmount?: number;
   primaryPayFrequency?: PayFrequency;
   primaryPaydayDate?: DateOnly | null;
   primarySemiMonthlyDays?: [number, number] | null;
   additionalIncomes?: AdditionalIncomeSource[];
 }) {
+  const promoShieldEnabled = useCapability('promo_shield');
   const accountsUi = useAccountsUiPreferences();
   const shellSetUiPreferences = useSetTabUiPreferences();
   const [localUiPreferences, setLocalUiPreferences] = useState<TabUiPreferences>(() => ({
@@ -521,6 +529,14 @@ export const DebtScreen = memo(function DebtScreen({
       };
     });
   }, [extraMonthlyPayment, currencyCode]);
+  const appliedHomeHandoffNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!homeStrategyDraftHandoff || appliedHomeHandoffNonce.current === homeStrategyDraftHandoff.nonce) return;
+    appliedHomeHandoffNonce.current = homeStrategyDraftHandoff.nonce;
+    setExtraDraft(formatEditableMoney(homeStrategyDraftHandoff.monthlyExtra, currencyCode));
+    setOneTimeDraft(formatEditableMoney(homeStrategyDraftHandoff.oneTimeExtraAmount, currencyCode));
+    setOneTimeDate(parseDateOnly(homeStrategyDraftHandoff.oneTimeExtraDate));
+  }, [homeStrategyDraftHandoff, currencyCode, setExtraDraft, setOneTimeDraft]);
   const [strategyError, setStrategyError] = useState('');
   const [strategyBusy, setStrategyBusy] = useState(false);
   const [extraBusy, setExtraBusy] = useState(false);
@@ -1088,6 +1104,25 @@ export const DebtScreen = memo(function DebtScreen({
   const selectedEscrow = selected ? mortgageEscrowByDebtId[selected.id] : undefined;
   const selectedBreakdown = selected ? loanPaymentBreakdownByDebtId[selected.id] : undefined;
   const selectedPromo = selected ? promoTermsByDebtId?.[selected.id] : undefined;
+  const selectedShield = selected ? promoShieldTermsByDebtId?.[selected.id] : undefined;
+  const shieldEditable = canEdit && promoShieldEnabled && Boolean(v5Available) && Boolean(onSavePromoShieldEntry);
+  const [showStatementPicker, setShowStatementPicker] = useState(false);
+  const [shieldOverride, setShieldOverride] = useState<{ key: string; configured: boolean; offerType: PromoShieldEntry['offerType']; balance: string; statement: string; interest: string } | null>(null);
+  const shieldKey = `${selected?.id ?? ''}:${currencyCode}:${JSON.stringify(selectedShield)}`;
+  const shieldBase = {
+    key: shieldKey,
+    configured: Boolean(selectedShield),
+    offerType: selectedShield?.offerType ?? 'intro_apr' as const,
+    balance: selectedShield?.promoBalanceMinorUnits != null ? formatEditableMoney(moneyToMajor(makeMoney(currencyCode, selectedShield.promoBalanceMinorUnits)), currencyCode) : '',
+    statement: selectedShield?.statementAsOfDate ?? '',
+    interest: selectedShield?.accruedDeferredInterestMinorUnits != null ? formatEditableMoney(moneyToMajor(makeMoney(currencyCode, selectedShield.accruedDeferredInterestMinorUnits)), currencyCode) : '',
+  };
+  const shieldDraft = shieldOverride?.key === shieldKey ? shieldOverride : shieldBase;
+  const updateShield = (patch: Partial<typeof shieldBase>) => {
+    setDetailError('');
+    setShieldOverride(current => ({ ...(current?.key === shieldKey ? current : shieldBase), ...patch, configured: true }));
+  };
+  const shieldDirty = shieldEditable && JSON.stringify(shieldDraft) !== JSON.stringify(shieldBase);
   const [promoToggle, setPromoToggle] = useState<{ accountId: string; enabled: boolean } | null>(null);
   const [promoAccountId, setPromoAccountId] = useState<string | null>(selected?.id ?? null);
   if (promoAccountId !== (selected?.id ?? null)) { setPromoAccountId(selected?.id ?? null); setPromoToggle(null); }
@@ -1167,7 +1202,7 @@ export const DebtScreen = memo(function DebtScreen({
     detailDraft.creditLimit !== (selected.creditLimit !== null ? formatEditableMoney(selected.creditLimit, currencyCode) : '') ||
     detailDraft.annualFeeAmount !== (selected.annualFeeAmount != null ? formatEditableMoney(selected.annualFeeAmount, currencyCode) : '') ||
     detailDraft.annualFeeNextDate !== (selected.annualFeeNextDueDate ?? '') ||
-    detailDraft.promoApr !== (selectedPromo ? String(selectedPromo.promoApr) : '') || detailDraft.promoEndDate !== (selectedPromo?.promoEndDate ?? '') || detailDraft.postPromoApr !== (selectedPromo ? String(selectedPromo.postPromoApr) : '')
+    detailDraft.promoApr !== (selectedPromo ? String(selectedPromo.promoApr) : '') || detailDraft.promoEndDate !== (selectedPromo?.promoEndDate ?? '') || detailDraft.postPromoApr !== (selectedPromo ? String(selectedPromo.postPromoApr) : '') || shieldDirty
   ) : false;
 
   const saveDetailChanges = async () => {
@@ -1185,10 +1220,18 @@ export const DebtScreen = memo(function DebtScreen({
         if (apr === null || apr < 0 || apr > 100 || post === null || post < 0 || post > 100) { setDetailError('Enter promotional APRs between 0 and 100.'); return; }
         promo = { promoApr: apr, promoEndDate: end, postPromoApr: post };
       }
+      let shieldEntry: PromoShieldEntry | null = null;
+      if (promo && shieldEditable && shieldDraft.configured) {
+        const balance = shieldDraft.balance.trim() ? parseMoneyInput(shieldDraft.balance, currencyCode) : null;
+        const interest = shieldDraft.interest.trim() ? parseMoneyInput(shieldDraft.interest, currencyCode) : null;
+        if ((shieldDraft.balance.trim() && (balance === null || balance < 0)) || (shieldDraft.interest.trim() && (interest === null || interest < 0)) || (shieldDraft.statement && !isV5CalendarDate(shieldDraft.statement))) { setDetailError('Enter valid shield terms.'); return; }
+        shieldEntry = { offerType: shieldDraft.offerType, offerFingerprint: promoShieldFingerprint(promo), promoBalanceMinorUnits: balance === null ? null : moneyFromMajor(balance, currencyCode).minorUnits, accruedDeferredInterestMinorUnits: interest === null ? null : moneyFromMajor(interest, currencyCode).minorUnits, statementAsOfDate: shieldDraft.statement || null };
+      }
       const modeToSave = detailDraft.minimumMode;
       const saved = await onSaveDebtDetails(selected.id, detailDraft);
       if (saved) {
         if (promo || selectedPromo) await onSavePromoTerms?.(selected.id, promo);
+        if (shieldEditable && (shieldEntry || (!promo && selectedShield))) await onSavePromoShieldEntry?.(selected.id, shieldEntry);
         if (!monthlyPaymentCategories.includes(detailDraft.category)) {
           await onSaveMinimumMode?.(selected.id, modeToSave);
           setMinimumModeByDebtId(prev => ({ ...prev, [selected.id]: modeToSave }));
@@ -2237,7 +2280,16 @@ export const DebtScreen = memo(function DebtScreen({
                         currencySymbol={currencySymbol}
                         onBeforeToggle={() => { extraInputRef.current?.blur(); oneTimeInputRef.current?.blur(); Keyboard.dismiss(); }}
                       />
-                      {(() => { const id = item?.accountId ?? account?.id; const debt = debts.find(d => d.id === id); const promo = id ? promoTermsByDebtId?.[id] : undefined; return debt?.category === 'Credit card' && promo ? <Text style={{ alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: isLight ? '#FEF3C7' : 'rgba(251,191,36,0.16)', color: isLight ? '#92400E' : '#FBBF24', fontSize: 11, fontWeight: '700' }}>{`${promo.promoApr}% → ${promo.postPromoApr}% ${formatShortDate(promo.promoEndDate)}`}</Text> : null; })()}
+                      {(() => {
+                        const id = item?.accountId ?? account?.id;
+                        const debt = debts.find(d => d.id === id);
+                        const promo = id ? promoTermsByDebtId?.[id] : undefined;
+                        if (debt?.category !== 'Credit card' || !promo) return null;
+                        const shieldEntry = promoShieldTermsByDebtId?.[debt.id] ?? null;
+                        const evaluation = evaluatePromoShield({ debtId: debt.id, category: debt.category, active: !archivedPaidOffDebtIds.includes(debt.id), debtBalanceMinorUnits: moneyFromMajor(debt.balance, currencyCode).minorUnits, debtBalanceVerified: true, dueDay: debt.dueDay, promo, shieldEntry, schedule: obligationSchedules?.[`debt:${debt.id}`], householdTimeZone: householdTimeZone ?? 'UTC', todayYmd: projectionDay, currency: currencyCode });
+                        const badge = formatMergedPromoBadge({ promo, shieldEnabled: promoShieldEnabled && Boolean(v5Available), evaluation, shieldEntry });
+                        return <Text accessibilityLabel={badge.accessibilityLabel} style={{ alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: isLight ? '#FEF3C7' : 'rgba(251,191,36,0.16)', color: isLight ? '#92400E' : '#FBBF24', fontSize: 11, fontWeight: '700' }}>{badge.text}</Text>;
+                      })()}
                       {strategy === 'custom' && onCustomPayoffOrder ? <View style={[ui.row, { paddingLeft: 38, paddingBottom: 6, gap: 8 }]}>{([-1, 1] as const).map(direction => { const edgeDisabled = !canEdit || strategyBusy || idx + direction < 0 || idx + direction >= rows.length; return <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Move up' : 'Move down'} disabled={edgeDisabled} style={{ minWidth: 64, minHeight: 32, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.raised, alignItems: 'center', justifyContent: 'center', opacity: edgeDisabled ? 0.35 : 1 }} onPress={() => { if (!canEdit || strategyBusy) return; const ids = rows.map(row => row.item?.accountId ?? row.account!.id); const other = idx + direction; [ids[idx], ids[other]] = [ids[other], ids[idx]]; setStrategyBusy(true); setStrategyError(''); void onCustomPayoffOrder(ids).catch(err => setStrategyError(err instanceof Error ? err.message : 'Unable to save payoff order.')).finally(() => setStrategyBusy(false)); }}><Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>{direction < 0 ? '↑ Up' : '↓ Down'}</Text></Pressable>; })}</View> : null}
                       </View>
                     )) : <Text style={[ui.small, { color: palette.muted }]}>Projection unavailable.</Text>}
@@ -3016,7 +3068,24 @@ export const DebtScreen = memo(function DebtScreen({
                         </Text>
                         {canEdit ? <AppIcon name="calendar" size={16} color={palette.brand} /> : null}
                       </View>
-                    </Pressable></> : null}
+                    </Pressable>
+                    {shieldEditable ? <>
+                      <View style={[ui.row, { gap: 8, paddingVertical: 8 }]}>
+                        {([{ value: 'intro_apr', label: 'Intro APR' }, { value: 'deferred_interest', label: 'Deferred interest' }] as const).map(option => (
+                          <Pressable key={option.value} accessibilityRole="radio" accessibilityState={{ checked: shieldDraft.offerType === option.value }} onPress={() => updateShield({ offerType: option.value })} style={{ flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: shieldDraft.offerType === option.value ? palette.brand : palette.border }}>
+                            <Text style={[ui.small, { color: shieldDraft.offerType === option.value ? palette.brand : palette.muted, fontWeight: '700' }]}>{option.label}</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                      {([{ field: 'balance', label: 'Promo balance' } as const, ...(shieldDraft.offerType === 'deferred_interest' ? [{ field: 'interest', label: 'Accrued interest' } as const] : [])]).map(({ field, label }) => <View key={field} style={[detailFormRowStyle, detailRowBorderStyle]}>
+                        <Text style={[ui.text, { color: palette.muted, flex: 1, minWidth: 0 }]}>{label}</Text>
+                        <View style={detailRightPillStyle}><TextInput editable accessibilityLabel={label} style={detailMoneyInputStyle} keyboardType="decimal-pad" value={shieldDraft[field]} onChangeText={value => updateShield({ [field]: acceptMoneyEdit(shieldDraft[field], value, currencyCode) })} placeholder="Optional" placeholderTextColor={palette.muted} /></View>
+                      </View>)}
+                      <Pressable accessibilityRole="button" accessibilityLabel="Statement date" onPress={() => setShowStatementPicker(true)} style={[detailRowStyle, detailRowBorderStyle]}>
+                        <Text style={[ui.text, { color: palette.muted }]}>Statement date</Text>
+                        <View style={[ui.row, { gap: 6, alignItems: 'center' }]}><Text style={[ui.text, { color: shieldDraft.statement ? palette.text : palette.brand, fontWeight: '600' }]}>{shieldDraft.statement ? formatShortDate(shieldDraft.statement) : 'Choose date'}</Text><AppIcon name="calendar" size={16} color={palette.brand} /></View>
+                      </Pressable>
+                    </> : null}</> : null}
                   </>
                 ) : null}
               </>
@@ -3272,6 +3341,7 @@ export const DebtScreen = memo(function DebtScreen({
       <CalendarDatePickerModal
         visible={showPromoPicker} value={detailDraft.promoEndDate} timeZone={householdTimeZone} title="Promo ends" allowClear onSelect={date => updateDetailDraft(prev => ({ ...prev, promoEndDate: date }))} onClose={() => setShowPromoPicker(false)}
       />
+      <CalendarDatePickerModal visible={showStatementPicker} value={shieldDraft.statement} timeZone={householdTimeZone} title="Statement date" allowClear onSelect={date => updateShield({ statement: date })} onClose={() => setShowStatementPicker(false)} />
       <CalendarDatePickerModal
         visible={showDetailRenewalPicker}
         value={detailDraft.annualFeeNextDate}
