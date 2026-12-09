@@ -1,14 +1,20 @@
 # DebtFree Native — Active Task Tracker
 
-- **Next Task ID:** `T-458`
-- **Branch:** `BitLess/v5-upgrades`
+- **Next Task ID:** `T-459`
+- **Branch:** `BitLess/v5-ux-polish-3-scopes`
 - **Archive (`T-001..T-349`):** `C:\Development\AI-Infrastructure\memory\debtfree-native\TRACKER_ARCHIVE_T001_T349.md`
 - **Rule:** Keep this file **under 100 lines**. Archive completed milestones periodically.
 
 ---
 
 ## Active
-- **`T-453..T-457` (TRACK A COMPLETE — CODE, REVIEWS, CI, SANDBOX `bitepxsdujceoszbldhd` APPLY, APK & LIVE V5 ANDROID WALKTHROUGH PASS):**
+- **`T-458` (DONE — CODE, INDEPENDENT HYDROGEN REVIEW PASS, CI 580/580, VALIDATED APK & LIVE ANDROID WALKTHROUGH PASS; UNCOMMITTED PENDING OWNER CONFIRMATION):**
+  - **WS1 (`T-458a`, Luna):** Removed duplicate Upgrade #4 follow-through UI from `MonthlyRecapView.tsx`, `MonthlyCheckInCard.tsx`, and `ProgressScreen.tsx` (zero-debt `v21OverviewCards` clean; SQL/storage/pure helpers non-breaking).
+  - **WS2 (`T-458b`, Terra):** Restored clean Home `Payoff Strategy` card; mounted `Est. safe extra today` + `See math & simulate →` in `Budget → Forecast` (`ForecastTimeline.tsx`, `BudgetScreen.tsx`, `HomeScreen.tsx`, gated on active debt + `trackingMode !== 'assets'` + `useCapability('payday_confidence')`); rebuilt `PaydaySimulateSheet.tsx` with reconciling 4-line math + expandable `Show 14d bills ▾`, chips, amber over-limit guardrail, 3-scope toggle, crisp `Dec 2030` / `$3,025.02` dark impact tiles, and unsaved `Preview in Strategy →` handoff.
+  - **WS3 (`T-458c`, Terra):** Added built-in US bank CSV auto-detection (Chase, Citi 2-col, Amex, BofA, Capital One 2-col, Discover, PenFed, US Bank, Wells Fargo headerless 5-col) in `csv.ts`, per-account `(userId, householdId, accountId)` saved format memory in `payee-memory.ts`, enhanced `statement-import.ts` (all Stage 1 invariants preserved), and polished `StatementCatchUpModal.tsx` (`Import Statement`, 2–3 row `Charge`/`Payment` preview, `⇅ Flip + / −`, collapsible `Columns`, parse-error surfacing, stale-CSV clearing).
+  - **WS4 (`T-458d`, Terra + Manager):** Added `src/finance/strategy-scope.ts` + 3-way segmented scope selector (`Credit cards` | `Cards & loans` | `Mortgage`) and explicit `Unsaved Preview` (`Discard` / `Save to Strategy`) on `Accounts → Strategy` (`DebtScreen.tsx`); `src/finance/payoff.ts` bit-for-bit untouched vs `origin/main`; `30% Target Advisor → Simulate` & Upgrade #2 Promo Shield verified intact.
+  - **Verification:** Independent Hydrogen review + re-review **PASS** (0 P0, 2 P1 + 3 P2 all fixed); `npm run typecheck` PASS; `npm run lint` PASS (`0/0`); `npm test` **580/580 PASS**; validated preview APK (`sha256: d1935c9d3fe554d950031434c8c3468f97dca8e0299c0c9348f4d0f12f01bbfa`, `49,785,805` bytes, V2 signer `fac61745...3b9c`, `android_apk_delivery.py` PASS); live signed-in `DebtFree_Pixel_API_36` walkthrough **PASS** (0 financial mutations); updated `APP_CAPABILITIES.md`.
+- **`T-453..T-457` (TRACK A BASELINE CHECKPOINTED @ `28c15f2`):**
   - **Stage 0 (`T-453`):** `20261208000000_track_a_v5_extensions.sql`, `src/finance/v5-extensions.ts`, `src/v5-extensions-storage.ts`, `src/entitlements.ts`, `src/onboarding-storage.ts` payday-cache hygiene + `reset_epoch > 0` purge + opt-in `persistLocalPrimaryPayday`. Independent Terra review PASSED 61-migration PostgreSQL 16.16 replay + 10/10 live SQL assertions.
   - **Stage 1 (`T-454a/b/c`):** `src/finance/ofx.ts`, `src/finance/statement-import.ts`, `src/statement-file-picker.ts`, `src/components/StatementCatchUpModal.tsx`, `src/finance-storage.ts` (`createEncodedSecureStoreAdapter`, `loadAuthoritativeTransactionsForReplay`), `OnboardingAndHome.tsx` sequential `handleAddTransaction`, `TransactionsScreen.tsx` `canEdit`-gated History `Import` (2-action speed dial & `Scheduled` untouched).
   - **Stage 2 (`T-455a/b2/c`, `T-457a`):** `src/finance/promo-shield.ts`, `src/notifications.ts` (managed tags, strict 4-part legacy cleanup, `50 - unmanaged` budget, SDK 58 scope handler, foreground milestone controller), `ForegroundMilestoneBanner.tsx`, `SettingsScreen.tsx` `Promo Shield Reminders`, `DebtScreen.tsx` merged accessible Promo badge & Shield editor (`payoff.ts` bit-for-bit unchanged).

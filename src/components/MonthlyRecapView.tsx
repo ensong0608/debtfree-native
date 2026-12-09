@@ -4,19 +4,15 @@ import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { Card } from './FinancialScreen';
 import { AccountMark } from './AccountMark';
 import { AppIcon } from './AppIcon';
-import { Pressable, Text, TextInput, View, useNativeAppearance } from './NativeAppearance';
+import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { useProgressUiPreferences, useSetTabUiPreferences } from './TabShellContext';
-import { formatCurrency, parseMoneyInput } from '../onboarding-domain';
-import { useCapability } from '../entitlements';
-import type { MonthlyFollowThroughEntry } from '../finance/v5-extensions';
+import { formatCurrency } from '../onboarding-domain';
 import { getNextMonthString, getPreviousMonthString, type DateOnly } from '../finance/calendar';
 import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction } from '../finance/ledger';
 import { getCurrency } from '../finance/currencies';
 import { moneyFromMajor } from '../finance/money';
 import { getScheduledObligationRows } from '../finance/payment-matching';
 import {
-  calculateMonthlyCycleExtraMinorUnits,
-  evaluateMonthlyFollowThrough,
   resolveDefaultRecapMonth,
   resolveFirstTrackedMonth,
   resolveSnapshotAccountPaymentLabel,
@@ -45,10 +41,6 @@ type MonthlyRecapViewProps = {
   onOpenAccountTransactions?: (accountId: string, month: string) => void;
   onOpenMonthTransactions?: (month: string) => void;
   onOpenScheduled?: (month: string) => void;
-  monthlyFollowThroughByMonth?: Readonly<Record<string, MonthlyFollowThroughEntry>>;
-  v5Available?: boolean;
-  canEdit?: boolean;
-  onSaveFollowThrough?: (month: string, entry: { goalKind: 'debt_extra'; targetMinorUnits: number } | null) => Promise<void>;
 };
 
 type SnapshotAccountRow = {
@@ -148,46 +140,25 @@ export function MonthlyRecapView({
   onOpenAccountTransactions,
   onOpenMonthTransactions,
   onOpenScheduled,
-  monthlyFollowThroughByMonth, v5Available = false, canEdit = false, onSaveFollowThrough,
 }: MonthlyRecapViewProps) {
   const { isLight, isInspire, palette } = useNativeAppearance();
-  const followThroughEnabled = useCapability('monthly_follow_through');
-  const [editingFollowThrough, setEditingFollowThrough] = useState(false);
-  const [followThroughDraft, setFollowThroughDraft] = useState('');
-  const [savingFollowThrough, setSavingFollowThrough] = useState(false);
-  const [followThroughError, setFollowThroughError] = useState(false);
   const progressUi = useProgressUiPreferences();
   const setTabUiPreferences = useSetTabUiPreferences();
   const [localSelectedMonth, setLocalSelectedMonth] = useState<string | null>(null);
   const [paidDownScope, setPaidDownScope] = useState<'non_mortgage' | 'all'>('non_mortgage');
   const selectedMonth = progressUi ? progressUi.snapshotSelectedMonth : localSelectedMonth;
   const setSelectedMonth = (nextMonth: string) => {
-    setEditingFollowThrough(false);
     setLocalSelectedMonth(nextMonth);
     setTabUiPreferences?.(current =>
       current.snapshotSelectedMonth === nextMonth ? current : { ...current, snapshotSelectedMonth: nextMonth },
     );
   };
 
-  const firstTrackedMonth = resolveFirstTrackedMonth(transactions, debts, currentMonth, monthlyFollowThroughByMonth);
+  const firstTrackedMonth = resolveFirstTrackedMonth(transactions, debts, currentMonth);
   const defaultMonth = resolveDefaultRecapMonth(transactions, debts, currentMonth);
   const month = selectedMonth && selectedMonth >= firstTrackedMonth && selectedMonth <= currentMonth
     ? selectedMonth
     : defaultMonth;
-
-  const followThrough = monthlyFollowThroughByMonth?.[month]?.goalKind === 'debt_extra' ? monthlyFollowThroughByMonth[month] : null;
-  const cycleExtra = calculateMonthlyCycleExtraMinorUnits(transactions, debts, month, currencyCode);
-  const scale = 10 ** getCurrency(currencyCode).scale;
-  const saveFollowThrough = async (clear: boolean) => {
-    const amount = parseMoneyInput(followThroughDraft, currencyCode);
-    if (!onSaveFollowThrough || (!clear && (amount === null || amount < 0))) return;
-    setSavingFollowThrough(true);
-    setFollowThroughError(false);
-    try {
-      await onSaveFollowThrough(month, clear ? null : { goalKind: 'debt_extra', targetMinorUnits: moneyFromMajor(amount!, currencyCode).minorUnits });
-      setEditingFollowThrough(false);
-    } catch { setFollowThroughError(true); } finally { setSavingFollowThrough(false); }
-  };
 
   const recap = useMemo(
     () => summarizeMonthlyDebtRecap({ month, transactions, debts, strategy, currencyCode }),
@@ -499,48 +470,6 @@ export function MonthlyRecapView({
         </Pressable>
       </View>
 
-      {followThroughEnabled && (followThrough || (v5Available && canEdit && onSaveFollowThrough && !monthlyFollowThroughByMonth?.[month])) ? (
-        <Card style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 8 }}>
-          {editingFollowThrough ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <Text style={{ color: palette.muted, fontSize: 12.5, fontWeight: '700' }}>Monthly extra target</Text>
-              <TextInput
-                accessibilityLabel="Agreed amount"
-                keyboardType="decimal-pad"
-                placeholder="0"
-                placeholderTextColor={palette.muted}
-                value={followThroughDraft}
-                onChangeText={setFollowThroughDraft}
-                style={{ color: palette.text, borderWidth: 1, borderColor: palette.border, borderRadius: 8, minWidth: 90, paddingHorizontal: 8, paddingVertical: 5 }}
-              />
-              <Pressable accessibilityRole="button" disabled={savingFollowThrough} onPress={() => void saveFollowThrough(false)}><Text style={{ color: palette.brand, fontWeight: '700' }}>Save</Text></Pressable>
-              {followThrough ? <Pressable accessibilityRole="button" disabled={savingFollowThrough} onPress={() => void saveFollowThrough(true)}><Text style={{ color: palette.brand, fontWeight: '700' }}>Clear</Text></Pressable> : null}
-              <Pressable accessibilityRole="button" onPress={() => setEditingFollowThrough(false)}><Text style={{ color: palette.muted, fontWeight: '600' }}>Cancel</Text></Pressable>
-              {followThroughError ? <Text style={{ color: palette.neg, fontSize: 12 }}>Save failed</Text> : null}
-            </View>
-          ) : (
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <Text style={{ color: followThrough ? palette.text : palette.muted, fontSize: 13, fontWeight: '600', flex: 1 }}>
-                {followThrough
-                  ? `Agreed ${formatCurrency(followThrough.targetMinorUnits / scale, currencySymbol)} · Cycle extra ${formatCurrency(cycleExtra / scale, currencySymbol)} · ${evaluateMonthlyFollowThrough(followThrough, cycleExtra).replace(/^./, c => c.toUpperCase())}`
-                  : 'Monthly extra target'}
-              </Text>
-              {canEdit && v5Available && onSaveFollowThrough && (followThrough || !monthlyFollowThroughByMonth?.[month]) ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setFollowThroughDraft(followThrough ? String(followThrough.targetMinorUnits / scale) : '');
-                    setFollowThroughError(false);
-                    setEditingFollowThrough(true);
-                  }}
-                >
-                  <Text style={{ color: palette.brand, fontSize: 13, fontWeight: '700' }}>{followThrough ? 'Edit' : 'Set'}</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          )}
-        </Card>
-      ) : null}
 
       {/* 2. Asymmetric bento: Paid down hero (left) + Extra paid / Income (right) */}
       <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>

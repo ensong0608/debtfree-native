@@ -421,11 +421,10 @@ test('Check-In preserves transaction and income mounts and includes cash account
   assert.equal(mount(0, 0, 0, 0), false);
 });
 
-test('Check-In keeps removed goal identity and shows zero targets without truthiness filtering', () => {
+test('MonthlyCheckInCard keeps its summary metrics and omits duplicate savings follow-through UI', () => {
   const source = readFileSync(new URL('../src/components/MonthlyCheckInCard.tsx', import.meta.url), 'utf8');
-  assert.match(source, /Goal removed \u00b7 unavailable/);
-  assert.match(source, /entry\?\.savingsGoalNameSnapshot/);
-  assert.match(source, /savingsGoalId: entry\?\.savingsGoalId \?\? null/);
-  assert.match(source, /entry\.targetMinorUnits \/ scale/);
-  assert.doesNotMatch(source, /entry\.targetMinorUnits &&/);
+  for (const label of ['Planned Income', 'Living & Bills', 'Debt Paydown', 'Savings Rate', 'Goal Progress', 'Shared']) {
+    assert.ok(source.includes(label), `missing ${label} metric/status`);
+  }
+  assert.doesNotMatch(source, /Monthly savings target|Agreed \\${|Net saved \\${/);
 });

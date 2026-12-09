@@ -1,3 +1,4 @@
+import { useCapability } from '../entitlements';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatPurchaseTagLabel, resolveTransactionPurchaseTag } from '../finance/purchase-tags';
 import { AmountText } from '../components/AmountText';
@@ -193,6 +194,8 @@ export const BudgetScreen = memo(BudgetScreenInner);
 
 function BudgetScreenInner({
   data,
+  paydaySafeExtraAmount,
+  onOpenPaydaySimulate,
   currencySymbol,
   currencyCode,
   householdTimeZone,
@@ -230,6 +233,8 @@ function BudgetScreenInner({
   cardLayoutOwnerKey,
   hapticsEnabled,
 }: {
+  paydaySafeExtraAmount?: number | null;
+  onOpenPaydaySimulate?: () => void;
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
   data: UserOnboardingData;
@@ -1673,6 +1678,8 @@ function BudgetScreenInner({
     : budgetAddPage === 'transportation' ? transportationBudgetCategories : addBudgetCategories)
     .filter(row => row.available !== false);
 
+  const paydayConfidenceEnabled = useCapability('payday_confidence');
+
   return (
     <FinancialScreen
       title="Budget"
@@ -1685,6 +1692,8 @@ function BudgetScreenInner({
       renderSegment={segment => (segment === 'Forecast' ? (
         <ForecastTimeline
           forecast={forecast}
+          safeExtraAmount={trackingMode !== 'assets' && paydayConfidenceEnabled && onOpenPaydaySimulate ? paydaySafeExtraAmount : null}
+          onOpenPaydaySimulate={onOpenPaydaySimulate}
           currencySymbol={currencySymbol}
           onChangeHorizon={setForecastHorizon}
           onOpenBudgetMonth={month => {

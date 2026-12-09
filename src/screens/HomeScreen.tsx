@@ -39,8 +39,7 @@ import { ProgressScreen } from './ProgressScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { WelcomeSheet } from '../components/WelcomeSheet';
 import { PaydaySimulateSheet } from '../components/PaydaySimulateSheet';
-import { useCapability } from '../entitlements';
-import { buildForecastPaydayWindows } from '../finance/forecast';
+import type { StrategyDraftHandoff } from '../finance/strategy-scope';
 import type { HouseholdV5ExtensionsSnapshot, PromoShieldEntry } from '../finance/v5-extensions';
 import type { V5ExtensionsStatus } from '../v5-extensions-storage';
 import { ObligationPaySheet, type PayNowTarget } from '../components/ObligationPaySheet';
@@ -124,7 +123,7 @@ import {
   type DivergentLoanBillLink,
 } from '../finance/loan-bill-pairing';
 import { prepareUnifiedLoanSettings } from '../finance/unified-loan';
-import { moneyFromMajor, moneyToMajor, parseMoney, type Money } from '../finance/money';
+import { moneyToMajor, parseMoney, type Money } from '../finance/money';
 import { getCurrency } from '../finance/currencies';
 import { addCalendarDays, type DateOnly, currentHouseholdDate, parseDateOnly } from '../finance/calendar';
 import {
@@ -338,11 +337,9 @@ export function HomeScreen({
   v5Snapshot = null,
   v5Status,
   onSavePromoShieldEntry,
-  onSaveMonthlyFollowThrough,
   onSavePrimaryIncomeWithPayday,
 }: HomeScreenProps) {
   const { trackingMode } = useNativeAppearance();
-  const paydayConfidenceEnabled = useCapability('payday_confidence');
   const canEdit = session
     ? (onboardingData.householdContext ? canEditHousehold(onboardingData.householdContext) : false)
     : true;
@@ -747,7 +744,10 @@ export function HomeScreen({
       singlePurchasesTotal: singlePurchases.total,
       currencyCode,
     });
-    return calculateSafeExtraToday({ remainingMonthlyCashflow: cashflow.remainingFreeCashflow, unsettled14dObligations: safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0), variableCapOverage, goalContributions, currencyCode });
+    const remainingMonthlyCashflow = cashflow.remainingFreeCashflow;
+    const unsettled14dObligations = safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0);
+    const upcoming14dItems = safeExtraUpcomingItems.map(({ id, name, dueDate, amount }) => ({ id, title: name, dueDate, amount }));
+    return { ...calculateSafeExtraToday({ remainingMonthlyCashflow, unsettled14dObligations, variableCapOverage, goalContributions, currencyCode }), remainingMonthlyCashflow, unsettled14dObligations, variableCapOverage, goalContributions, upcoming14dItems };
   }, [financeRecordsVerified, pairingAudit, onboardingData, recurringBills, archivedPaidOffIds, todayKey, currencyCode, transactions, historicalLoanBillIds, plan.monthlyTotalPayment, safeExtraUpcomingItems, savingsGoals, trackingMode]);
   const monthlyIncomeTotal = useMemo(
     () => calculateTotalMonthlyIncome(onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode),
@@ -780,73 +780,14 @@ export function HomeScreen({
   const [addExpenseTrigger, setAddExpenseTrigger] = useState(0);
   const [externalNavRequest, setExternalNavRequest] = useState<{ nonce: number; tab: NavigationTabIconName; section?: string } | undefined>(undefined);
   const [showPaydaySimulate, setShowPaydaySimulate] = useState(false);
-  const [homeStrategyDraftHandoff, setHomeStrategyDraftHandoff] = useState<{ nonce: number; monthlyExtra: number; oneTimeExtraAmount: number; oneTimeExtraDate: string } | null>(null);
+  const [homeStrategyDraftHandoff, setHomeStrategyDraftHandoff] = useState<StrategyDraftHandoff | null>(null);
   const handoffNonceRef = useRef(0);
   const handleOpenPaydaySimulate = useCallback(() => setShowPaydaySimulate(true), []);
   const handleClosePaydaySimulate = useCallback(() => setShowPaydaySimulate(false), []);
-  const handleOpenPaydayInStrategy = useCallback((handoff: { monthlyExtra: number; oneTimeExtraAmount: number; oneTimeExtraDate: string }) => {
+  const handleOpenPaydayInStrategy = useCallback((handoff: Omit<StrategyDraftHandoff, 'nonce'>) => {
     setHomeStrategyDraftHandoff({ nonce: ++handoffNonceRef.current, ...handoff });
     setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'debt', section: 'Strategy' }));
   }, []);
-  const homeForecast = useMemo(
-    () => buildForecastPaydayWindows({
-      todayDate: todayKey,
-      horizonDays: 30,
-      primaryIncomeAmount: onboardingData.primaryIncomeAmount ?? 0,
-      primaryIncomeName: onboardingData.primaryIncomeName,
-      primaryPayFrequency: onboardingData.primaryPayFrequency,
-      primaryPaydayDate: onboardingData.primaryPaydayDate,
-      primarySemiMonthlyDays: onboardingData.primarySemiMonthlyDays,
-      additionalIncomes: onboardingData.additionalIncomes,
-      recurringBills,
-      debts: onboardingData.debts,
-      transactions,
-      currencyCode,
-      irregularBillScheduleByBillId: onboardingData.irregularBillScheduleByBillId,
-      obligationSchedules: onboardingData.obligationSchedules,
-      loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
-      archivedPaidOffDebtIds: archivedPaidOffIds,
-      historicalBillIdsByDebtId: historicalLoanBillIds,
-      excludedObligationDebtIds: loanRuntime.excludedDebtIds,
-      excludedObligationBillIds: archivedLinkedBillIds,
-    }),
-    [
-      todayKey,
-      onboardingData.primaryIncomeAmount,
-      onboardingData.primaryIncomeName,
-      onboardingData.primaryPayFrequency,
-      onboardingData.primaryPaydayDate,
-      onboardingData.primarySemiMonthlyDays,
-      onboardingData.additionalIncomes,
-      recurringBills,
-      onboardingData.debts,
-      transactions,
-      currencyCode,
-      onboardingData.irregularBillScheduleByBillId,
-      onboardingData.obligationSchedules,
-      onboardingData.loanBillPairingByDebtId,
-      archivedPaidOffIds,
-      historicalLoanBillIds,
-      loanRuntime.excludedDebtIds,
-      archivedLinkedBillIds,
-    ],
-  );
-  const nearestPaydayWindow = useMemo(() => {
-    const prePaydayWindow = homeForecast.windows.find(
-      w => w.kind === 'before_first_payday' || w.kind === 'previous_payday',
-    );
-    const nextPayday = homeForecast.windows.find(w => w.kind === 'payday')?.paydayDate ?? '';
-    if (!prePaydayWindow && !nextPayday) return null;
-    return {
-      dueBeforeNextPayday: prePaydayWindow ? prePaydayWindow.billsTotal : 0,
-      projectedInMinusOut: homeForecast.projectedInMinusOut,
-      nextPaydayDate: nextPayday,
-    };
-  }, [homeForecast]);
-  const dueBeforeNextPaydayMinorUnits = useMemo(
-    () => nearestPaydayWindow ? moneyFromMajor(nearestPaydayWindow.dueBeforeNextPayday, currencyCode).minorUnits : null,
-    [nearestPaydayWindow, currencyCode],
-  );
   const liquidCashTotal = useMemo(() => {
     const liquid = cashAccounts.filter(account => isLiquidCashType(account.accountType));
     if (!liquid.length) return null;
@@ -2162,6 +2103,8 @@ export function HomeScreen({
       canEdit={canEdit}
       onAddRecurringBill={onAddRecurringBill}
       onDeleteRecurringBill={onDeleteRecurringBill}
+      paydaySafeExtraAmount={trackingMode !== 'assets' && !isZeroDebtVerified && homeActiveDebts.length > 0 && monthlyIncomeTotal > 0 && safeExtra ? safeExtra.safeExtraAmount : null}
+      onOpenPaydaySimulate={handleOpenPaydaySimulate}
       onOpenStrategy={() => navigate('debt', 'Strategy')}
       onSaveObligationSchedule={handleSaveObligationSchedule}
       onEditDebt={debtId => navigate('debt', debtId)}
@@ -2190,6 +2133,7 @@ export function HomeScreen({
     />
   ), [
     refreshOwnerKey,
+    trackingMode, isZeroDebtVerified, homeActiveDebts.length, monthlyIncomeTotal, safeExtra, handleOpenPaydaySimulate,
     onboardingData,
     currencySymbol,
     currencyCode,
@@ -2256,11 +2200,6 @@ export function HomeScreen({
       onOpenScheduled={() => navigate('transactions', 'Scheduled')}
       cardLayoutOwnerKey={cardLayoutOwnerKey}
       hapticsEnabled={hapticsEnabled}
-      monthlyFollowThroughByMonth={v5Status === 'available' ? v5Snapshot?.data.monthlyFollowThroughByMonth : undefined}
-      v5Status={v5Status === 'loading' ? undefined : v5Status}
-      canEdit={canEdit}
-      dueBeforeNextPaydayMinorUnits={dueBeforeNextPaydayMinorUnits}
-      onSaveMonthlyFollowThrough={onSaveMonthlyFollowThrough}
     />
   ), [
     onboardingData.debts,
@@ -2288,11 +2227,6 @@ export function HomeScreen({
     onboardingData.householdName,
     cardLayoutOwnerKey,
     hapticsEnabled,
-    v5Status,
-    v5Snapshot,
-    canEdit,
-    dueBeforeNextPaydayMinorUnits,
-    onSaveMonthlyFollowThrough,
   ]);
 
   const renderHome = useCallback((navigate: (tab: NavigationTabIconName, section?: string) => void) => (
@@ -3021,22 +2955,6 @@ export function HomeScreen({
                                 </Pressable>
                               );
                             }) : <Text style={[ui.small, { paddingVertical: 10 }]}>Add an active debt account to see its payoff order.</Text>}
-                            {!isZeroDebtVerified && homeActiveDebts.length > 0 && monthlyIncomeTotal > 0 && safeExtra !== null && paydayConfidenceEnabled ? (
-                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginTop: 8, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border, gap: 10 }]}>
-                                <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text style={[ui.small, { fontWeight: '700' }]}>Safe Extra</Text>
-                                  <Text style={[ui.heading, { fontSize: 16 }]}>{formatCurrency(safeExtra.safeExtraAmount, currencySymbol)}</Text>
-                                </View>
-                                <Pressable
-                                  accessibilityRole="button"
-                                  accessibilityLabel="Simulate extra payment"
-                                  onPress={handleOpenPaydaySimulate}
-                                  style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: palette.brand }}
-                                >
-                                  <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' }}>Simulate extra</Text>
-                                </Pressable>
-                              </View>
-                            ) : null}
                           </Card>
                         ),
                       },
@@ -3245,8 +3163,6 @@ export function HomeScreen({
     homeScrollBlocked,
     cardLayoutOwnerKey,
     hapticsEnabled,
-    paydayConfidenceEnabled,
-    handleOpenPaydaySimulate,
   ]);
 
   return (
@@ -3277,7 +3193,12 @@ export function HomeScreen({
               householdTimeZone={householdTimeZone}
               todayKey={todayKey}
               safeExtraAmount={safeExtra.safeExtraAmount}
-              nearestPaydayWindow={nearestPaydayWindow}
+              remainingMonthlyCashflow={safeExtra.remainingMonthlyCashflow}
+              unsettled14dObligations={safeExtra.unsettled14dObligations}
+              upcoming14dItems={safeExtra.upcoming14dItems}
+              variableCapOverage={safeExtra.variableCapOverage}
+              goalContributions={safeExtra.goalContributions}
+              mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
               liquidCashTotal={liquidCashTotal}
               onOpenInStrategy={handleOpenPaydayInStrategy}
             />

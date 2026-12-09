@@ -29,7 +29,12 @@ export function statementLeg(row: StatementRow): FitIdLeg | null {
   return row.anchored && row.originKey && row.exactFitId && row.exactFitId.trim() ? { originKey: row.originKey, exactFitId: row.exactFitId } : null;
 }
 export async function parseStatement(format: 'csv' | 'ofx' | 'qfx', text: string, account: StatementAccount, currency: string, sha256Hex: (text: string) => Promise<string>, options?: ParseBankCsvOptions): Promise<StatementRow[]> {
-  if (format === 'csv') return parseBankCsv(text, [], currency, options).map(row => ({ ...row, date: parseDateOnly(row.date), account }));
+  if (format === 'csv') return parseBankCsv(text, [], currency, options).map(row => {
+    const convention = options?.chargesPositive ?? options?.mapping?.chargesPositive;
+    if (convention === undefined) return { ...row, date: parseDateOnly(row.date), account };
+    const charge = (row.amount.minorUnits > 0) === convention;
+    return { ...row, amount: makeMoney(currency, (charge ? -1 : 1) * Math.abs(row.amount.minorUnits)), date: parseDateOnly(row.date), account: { ...account, chargesPositive: false } };
+  });
   const statements = await parseOfx(text, currency, sha256Hex);
   if (statements.length !== 1) throw new Error('Select an account for each statement');
   return statements[0].rows.map((row: OfxRow) => ({ ...row, account }));

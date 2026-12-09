@@ -118,3 +118,15 @@ test('CSV import presets and payee rules support custom headers and auto-categor
   assert.equal(presets.length, 0);
   assert.equal(rules.length, 1);
 });
+
+test('saved CSV formats are isolated by user, household and account', async () => {
+  const { buildAccountCsvFormatKey, loadSavedAccountCsvFormat, saveAccountCsvFormat } = await import('../src/finance/payee-memory.ts');
+  const values = new Map();
+  const store = { getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); } };
+  const scope = { userId: 'user', householdId: 'house', accountId: 'card' };
+  const layout = { mapping: { hasHeader: false, dateColumnIndex: 0, payeeColumnIndex: 4, amountColumnIndex: 1 }, chargesPositive: false, formatLabel: 'Wells Fargo CSV' };
+  await saveAccountCsvFormat(store, { ...scope, ...layout });
+  assert.deepEqual(await loadSavedAccountCsvFormat(store, scope), layout);
+  for (const change of [{ userId: 'other' }, { householdId: 'other' }, { accountId: 'other' }]) assert.equal(await loadSavedAccountCsvFormat(store, { ...scope, ...change }), null);
+  assert.notEqual(buildAccountCsvFormatKey('a:b', 'c', 'd'), buildAccountCsvFormatKey('a', 'b:c', 'd'));
+});

@@ -15,7 +15,32 @@ export type CsvColumnMapping = Readonly<{
   debitColumn?: string;
   creditColumn?: string;
   chargesPositive?: boolean;
+  hasHeader?: boolean;
+  dateColumnIndex?: number;
+  payeeColumnIndex?: number;
+  amountColumnIndex?: number;
+  debitColumnIndex?: number;
+  creditColumnIndex?: number;
+  formatLabel?: string;
 }>;
+
+type CsvFormatScope = { userId: string; householdId: string; accountId: string };
+type CsvFormatStorage = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
+export type SavedAccountCsvFormat = { mapping: CsvColumnMapping; chargesPositive: boolean; formatLabel: string };
+export function buildAccountCsvFormatKey(userId: string, householdId: string, accountId: string): string {
+  return `csv_format:${[userId, householdId, accountId].map(encodeURIComponent).join(':')}`;
+}
+export async function loadSavedAccountCsvFormat(storage: CsvFormatStorage, scope: CsvFormatScope): Promise<SavedAccountCsvFormat | null> {
+  const value = await storage.getItem(buildAccountCsvFormatKey(scope.userId, scope.householdId, scope.accountId));
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as SavedAccountCsvFormat;
+    return parsed && typeof parsed.mapping === 'object' && parsed.mapping !== null && typeof parsed.chargesPositive === 'boolean' && typeof parsed.formatLabel === 'string' ? parsed : null;
+  } catch { return null; }
+}
+export async function saveAccountCsvFormat(storage: CsvFormatStorage, params: CsvFormatScope & SavedAccountCsvFormat): Promise<void> {
+  await storage.setItem(buildAccountCsvFormatKey(params.userId, params.householdId, params.accountId), JSON.stringify({ mapping: params.mapping, chargesPositive: params.chargesPositive, formatLabel: params.formatLabel }));
+}
 
 export type CsvImportPreset = Readonly<{
   id: string;

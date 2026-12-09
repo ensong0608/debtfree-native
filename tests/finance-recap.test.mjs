@@ -302,3 +302,8 @@ test('net saved filters pending, deleted, month and optional goal', () => {
   assert.equal(calculateMonthlyNetSavedMinorUnits(transactions, '2026-11', 'a'), 7000);
   assert.equal(calculateMonthlyNetSavedMinorUnits(transactions, '2026-11', null), 9000);
 });
+
+test('MonthlyRecapView does not render duplicate monthly extra follow-through UI', () => {
+  const source = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /Monthly extra target|Cycle extra|Agreed \\${/);
+});

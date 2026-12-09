@@ -1,3 +1,4 @@
+import { DEFAULT_STRATEGY_SCOPE, STRATEGY_SCOPES, STRATEGY_SCOPE_LABELS, filterActiveDebtsForStrategyScope, filterCustomPayoffOrderForScope, mergeScopedCustomPayoffOrder, prepareDebtsForScopedStrategyEngine, type StrategyDraftHandoff, type StrategyScope } from '../finance/strategy-scope';
 import { transactionHasBillId } from '../finance/bill-identity';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Alert, FlatList, Keyboard, Platform, StyleSheet, TouchableWithoutFeedback } from 'react-native';
@@ -324,7 +325,7 @@ export const DebtScreen = memo(function DebtScreen({
   archivedPaidOffDebtIds = EMPTY_ARCHIVED_DEBT_IDS,
   onAdd, onEdit: _onEdit, onSaveDebtDetails, onMarkPaid, onRemove, onReconcile, onSettings, initialSelectedId, initialSection, onDismiss,
   strategy = plan.strategy, extraMonthlyPayment = plan.extraMonthlyPayment, onStrategy, onExtra,
-  mortgageEscrowByDebtId = {}, loanPaymentBreakdownByDebtId = {}, mortgageExtraPaymentByDebtId = {}, onMortgageExtra,
+  mortgageEscrowByDebtId = {}, loanPaymentBreakdownByDebtId = {}, mortgageExtraPaymentByDebtId = {},
   recurringBills = [], loanBillPairings = {}, obligationSchedules,
   householdTimeZone,
   canEdit = true,
@@ -402,7 +403,7 @@ export const DebtScreen = memo(function DebtScreen({
   minimumModeByDebtId?: Readonly<Record<string, 'manual' | 'auto'>>;
   onSaveMinimumMode?: (debtId: string, mode: 'manual' | 'auto') => Promise<void>;
   initialStrategyBoostAmount?: number | null;
-  homeStrategyDraftHandoff?: { nonce: number; monthlyExtra: number; oneTimeExtraAmount: number; oneTimeExtraDate: string } | null;
+  homeStrategyDraftHandoff?: StrategyDraftHandoff | null;
   primaryIncomeAmount?: number;
   primaryPayFrequency?: PayFrequency;
   primaryPaydayDate?: DateOnly | null;
@@ -480,7 +481,8 @@ export const DebtScreen = memo(function DebtScreen({
     && catScrollMetrics.offsetX < catScrollMetrics.contentWidth - catScrollMetrics.containerWidth - 2;
   const view = (uiPreferences.debtSection as string) === 'Recap' ? 'Accounts' : uiPreferences.debtSection;
   const setView = (value: 'Accounts' | 'Strategy') => updateUiPreferences({ debtSection: value });
-  const [strategyType, setStrategyType] = useState<'Debt strategy' | 'Mortgage strategy'>('Debt strategy');
+  const [strategyScope, setStrategyScope] = useState<StrategyScope>(DEFAULT_STRATEGY_SCOPE);
+  const [activePreviewHandoffNonce, setActivePreviewHandoffNonce] = useState<number | null>(null);
   const [comparisonExpanded, setComparisonExpanded] = useState(false);
   const [scenarioComparisonExpanded, setScenarioComparisonExpanded] = useState(false);
   const boostSeed = initialStrategyBoostAmount != null && initialStrategyBoostAmount > 0 && Number.isFinite(initialStrategyBoostAmount)
@@ -533,18 +535,29 @@ export const DebtScreen = memo(function DebtScreen({
   useEffect(() => {
     if (!homeStrategyDraftHandoff || appliedHomeHandoffNonce.current === homeStrategyDraftHandoff.nonce) return;
     appliedHomeHandoffNonce.current = homeStrategyDraftHandoff.nonce;
+    const scope = homeStrategyDraftHandoff.strategyScope ?? DEFAULT_STRATEGY_SCOPE;
+    setStrategyScope(STRATEGY_SCOPES.includes(scope) ? scope : DEFAULT_STRATEGY_SCOPE);
+    setActivePreviewHandoffNonce(homeStrategyDraftHandoff.nonce);
     setExtraDraft(formatEditableMoney(homeStrategyDraftHandoff.monthlyExtra, currencyCode));
     setOneTimeDraft(formatEditableMoney(homeStrategyDraftHandoff.oneTimeExtraAmount, currencyCode));
     setOneTimeDate(parseDateOnly(homeStrategyDraftHandoff.oneTimeExtraDate));
   }, [homeStrategyDraftHandoff, currencyCode, setExtraDraft, setOneTimeDraft]);
+  const appliedBoost = useRef<number | null>(null);
+  useEffect(() => {
+    if (initialStrategyBoostAmount == null || !Number.isFinite(initialStrategyBoostAmount) || initialStrategyBoostAmount <= 0) {
+      appliedBoost.current = null;
+      return;
+    }
+    if (appliedBoost.current === initialStrategyBoostAmount) return;
+    appliedBoost.current = initialStrategyBoostAmount;
+    // Incoming navigation requests synchronize the selected scope once.
+    setStrategyScope(filterActiveDebtsForStrategyScope(debts, 'credit_cards', archivedPaidOffDebtIds).length ? 'credit_cards' : 'cards_and_loans');
+  }, [initialStrategyBoostAmount, debts, archivedPaidOffDebtIds]);
   const [strategyError, setStrategyError] = useState('');
   const [strategyBusy, setStrategyBusy] = useState(false);
   const [extraBusy, setExtraBusy] = useState(false);
   const [extraSaved, setExtraSaved] = useState(false);
   const [extraFocused, setExtraFocused] = useState(false);
-  const [focusedMortgageId, setFocusedMortgageId] = useState<string | null>(null);
-  const [savedMortgageId, setSavedMortgageId] = useState<string | null>(null);
-  const [mortgageExtraDrafts, setMortgageExtraDrafts] = useState<Record<string, string>>({});
   const parseDebtTarget = (raw: string | null | undefined) => (
     raw?.startsWith('detail:')
       ? { id: raw.slice('detail:'.length), section: 'Detail' as const }
@@ -555,7 +568,6 @@ export const DebtScreen = memo(function DebtScreen({
   const [detailTransaction, setDetailTransaction] = useState<LedgerTransaction | null>(null);
   const extraInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const oneTimeInputRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const mortgageInputRefs = useRef<Record<string, ComponentRef<typeof TextInput> | null>>({});
   const extraDraftRef = useRef(extraDraft);
   const extraMonthlyPaymentRef = useRef(extraMonthlyPayment);
   const onExtraRef = useRef(onExtra);
@@ -563,20 +575,13 @@ export const DebtScreen = memo(function DebtScreen({
   const extraInFlightRef = useRef<Promise<boolean> | null>(null);
   const extraPendingTargetRef = useRef<number | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mortgageExtraDraftsRef = useRef(mortgageExtraDrafts);
-  const mortgageSavedByIdRef = useRef(mortgageExtraPaymentByDebtId);
-  const onMortgageExtraRef = useRef(onMortgageExtra);
-  const mortgageSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useLayoutEffect(() => {
     extraDraftRef.current = extraDraft;
     extraMonthlyPaymentRef.current = extraMonthlyPayment;
     onExtraRef.current = onExtra;
     currencyCodeRef.current = currencyCode;
-    mortgageExtraDraftsRef.current = mortgageExtraDrafts;
-    mortgageSavedByIdRef.current = mortgageExtraPaymentByDebtId;
-    onMortgageExtraRef.current = onMortgageExtra;
-  }, [extraDraft, extraMonthlyPayment, onExtra, currencyCode, mortgageExtraDrafts, mortgageExtraPaymentByDebtId, onMortgageExtra]);
+  }, [extraDraft, extraMonthlyPayment, onExtra, currencyCode]);
 
   const commitExtraPayment = useCallback(async (): Promise<boolean> => {
     if (!canEdit) return false;
@@ -627,40 +632,8 @@ export const DebtScreen = memo(function DebtScreen({
     return savePromise;
   }, [canEdit, setExtraDraft]);
 
-  const commitMortgageExtra = async (debtId: string): Promise<boolean> => {
-    if (!canEdit) return true;
-    const raw = mortgageExtraDraftsRef.current[debtId];
-    if (raw === undefined) return true;
-    const parsed = validateExtraPaymentInput(raw, currencyCodeRef.current);
-    if (!parsed.valid) {
-      setStrategyError(parsed.error);
-      return false;
-    }
-    const targetAmount = parsed.extraMonthlyPayment;
-    setMortgageExtraDrafts(current => ({ ...current, [debtId]: formatEditableMoney(targetAmount, currencyCodeRef.current) }));
-    setStrategyError('');
-    if (targetAmount === (mortgageSavedByIdRef.current[debtId] ?? 0)) {
-      return true;
-    }
-    if (!onMortgageExtraRef.current) return true;
-    setExtraBusy(true);
-    try {
-      await onMortgageExtraRef.current(debtId, targetAmount);
-      if (mortgageSavedTimerRef.current) clearTimeout(mortgageSavedTimerRef.current);
-      setSavedMortgageId(debtId);
-      mortgageSavedTimerRef.current = setTimeout(() => setSavedMortgageId(null), 1600);
-      return true;
-    } catch (error) {
-      setStrategyError(error instanceof Error ? error.message : 'Unable to save mortgage extra payment.');
-      return false;
-    } finally {
-      setExtraBusy(false);
-    }
-  };
-
   useEffect(() => () => {
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-    if (mortgageSavedTimerRef.current) clearTimeout(mortgageSavedTimerRef.current);
   }, []);
   const { showInformation, informationSheet } = useInformationSheet();
   const [section, setSection] = useState<string>(initialTarget.section);
@@ -890,9 +863,12 @@ export const DebtScreen = memo(function DebtScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [oneTimeDate, householdTimeZone, projectionDay],
   );
+  const scopedEngineInput = useMemo(() => prepareDebtsForScopedStrategyEngine(debts, strategyScope, archivedPaidOffDebtIds, mortgageEscrowByDebtId), [debts, strategyScope, archivedPaidOffDebtIds, mortgageEscrowByDebtId]);
+  const scopedActiveDebts = useMemo(() => filterActiveDebtsForStrategyScope(debts, strategyScope, archivedPaidOffDebtIds), [debts, strategyScope, archivedPaidOffDebtIds]);
+  const scopedOrder = useMemo(() => filterCustomPayoffOrderForScope(customPayoffOrder, scopedEngineInput.debts), [customPayoffOrder, scopedEngineInput.debts]);
   const savedStrategyComparison = useMemo(
     () => comparePayoffStrategies(
-      debts,
+      scopedEngineInput.debts,
       strategy,
       extraMonthlyPayment,
       new Date(),
@@ -902,11 +878,11 @@ export const DebtScreen = memo(function DebtScreen({
       0,
       1,
       promoTermsByDebtId,
-      customPayoffOrder,
+      scopedOrder,
     ),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder, projectionDay],
+    [scopedEngineInput.debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
   );
   const monthlyParsed = useMemo(() => parseMoneyDraft(extraDraft, currencyCode), [extraDraft, currencyCode]);
   const oneTimeParsed = useMemo(() => parseMoneyDraft(oneTimeDraft, currencyCode), [oneTimeDraft, currencyCode]);
@@ -915,7 +891,7 @@ export const DebtScreen = memo(function DebtScreen({
   const previewOneTimeAmount = oneTimeParsed.valid ? oneTimeParsed.amount : 0;
   const strategyComparison = useMemo(
     () => comparePayoffStrategies(
-      debts,
+      scopedEngineInput.debts,
       strategy,
       previewMonthlyAmount,
       new Date(),
@@ -925,12 +901,12 @@ export const DebtScreen = memo(function DebtScreen({
       previewOneTimeAmount,
       oneTimeCycleInfo.period,
       promoTermsByDebtId,
-      customPayoffOrder,
+      scopedOrder,
     ),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      debts,
+      scopedEngineInput.debts,
       strategy,
       previewMonthlyAmount,
       currencyCode,
@@ -939,12 +915,12 @@ export const DebtScreen = memo(function DebtScreen({
       previewOneTimeAmount,
       oneTimeCycleInfo.period,
       promoTermsByDebtId,
-      customPayoffOrder,
+      scopedOrder,
       projectionDay,
     ],
   );
   const scenarioComparison = useMemo(() => calculateStrategyScenario({
-    debts,
+    debts: scopedEngineInput.debts,
     strategy,
     baselineExtraMonthlyPayment: extraMonthlyPayment,
     monthlyExtraAmount: previewMonthlyAmount,
@@ -955,11 +931,11 @@ export const DebtScreen = memo(function DebtScreen({
     householdTimeZone,
     archivedPaidOffDebtIds,
     promoTermsByDebtId,
-    customPayoffOrder,
+    customPayoffOrder: scopedOrder,
   // Invalidate on household date rollover alongside inputs.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [
-    debts,
+    scopedEngineInput.debts,
     strategy,
     extraMonthlyPayment,
     previewMonthlyAmount,
@@ -969,14 +945,14 @@ export const DebtScreen = memo(function DebtScreen({
     householdTimeZone,
     archivedPaidOffDebtIds,
     promoTermsByDebtId,
-    customPayoffOrder,
+    scopedOrder,
     projectionDay,
   ]);
   const instantDelta = useMemo(() => (previewMonthlyAmount > 0 || previewOneTimeAmount > 0) && scenarioValid
-    ? calculateStrategyScenario({ debts, strategy, baselineExtraMonthlyPayment: 0, monthlyExtraAmount: previewMonthlyAmount, oneTimeExtraAmount: previewOneTimeAmount, oneTimeDate, baseDate: new Date(), currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder })
+    ? calculateStrategyScenario({ debts: scopedEngineInput.debts, strategy, baselineExtraMonthlyPayment: 0, monthlyExtraAmount: previewMonthlyAmount, oneTimeExtraAmount: previewOneTimeAmount, oneTimeDate, baseDate: new Date(), currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder: scopedOrder })
     : null,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  [debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder, projectionDay]);
+  [scopedEngineInput.debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay]);
   const extraStepAmount = getCurrency(currencyCode).scale === 0 ? 5000 : 50;
   const stepScenarioAmount = (
     parsed: { valid: boolean; amount: number },
@@ -993,7 +969,6 @@ export const DebtScreen = memo(function DebtScreen({
     setExtraSaved(false);
     setter(formatEditableMoney(next, currencyCode));
   };
-  const mortgageDebts = useMemo(() => debts.filter(item => item.category === 'Mortgage'), [debts]);
   const mortgagePlans = useMemo(
     () => calculateIndependentMortgageProjections(
       debts,
@@ -1466,9 +1441,7 @@ export const DebtScreen = memo(function DebtScreen({
         if (nextView !== 'Strategy') {
           extraInputRef.current?.blur();
           oneTimeInputRef.current?.blur();
-          if (focusedMortgageId) mortgageInputRefs.current[focusedMortgageId]?.blur();
           Keyboard.dismiss();
-          if (focusedMortgageId) void commitMortgageExtra(focusedMortgageId);
         }
         setView(nextView);
         if (nextView !== 'Accounts') {
@@ -1600,11 +1573,10 @@ export const DebtScreen = memo(function DebtScreen({
       </View> : segment === 'Strategy' ? (
         <Pressable
           accessible={false}
-          disabled={!extraFocused && !oneTimeFocused && !focusedMortgageId}
+          disabled={!extraFocused && !oneTimeFocused}
           onPress={() => {
             extraInputRef.current?.blur();
             oneTimeInputRef.current?.blur();
-            if (focusedMortgageId) mortgageInputRefs.current[focusedMortgageId]?.blur();
             Keyboard.dismiss();
           }}
           style={{ gap: 12 }}
@@ -1614,7 +1586,7 @@ export const DebtScreen = memo(function DebtScreen({
             <Text style={[ui.small, { color: palette.text, fontWeight: '600' }]}>View-only access · Strategy changes are disabled for Viewers.</Text>
           </View>
         ) : null}
-        {strategyType === 'Debt strategy' ? (
+        {scopedActiveDebts.length > 0 ? (
           <View style={{
             position: 'relative',
             minHeight: 132,
@@ -1631,20 +1603,20 @@ export const DebtScreen = memo(function DebtScreen({
             <HeroGradient borderRadius={18} kind="hero-strategy" />
             {!isInspire ? <HeroOrbit /> : null}
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-              <Text style={{ color: palette.heroSecondary, fontSize: 12, fontWeight: '700', letterSpacing: 0.7 }}>ESTIMATED PAYOFF</Text>
+              <Text style={{ color: palette.heroSecondary, fontSize: 12, fontWeight: '700', letterSpacing: 0.7 }}>{`${STRATEGY_SCOPE_LABELS[strategyScope].toUpperCase()} STRATEGY`}</Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="About estimated payoff"
                 hitSlop={8}
                 onPress={() => {
-                  const vsMinNote = plan.monthsToPayoff !== null && (
+                  const vsMinNote = scenarioComparison.projected.monthsToPayoff !== null && (
                     savedStrategyComparison.monthsSavedVsMinimums !== null || savedStrategyComparison.interestSavedVsMinimums !== null || savedStrategyComparison.minimumsOnly.stalled
                   )
                     ? (savedStrategyComparison.minimumsOnly.stalled
                       ? '\n\nMinimums only cannot pay off these balances — your active plan clears them.'
                       : (savedStrategyComparison.monthsSavedVsMinimums ?? 0) > 0 || (savedStrategyComparison.interestSavedVsMinimums ?? 0) > 0
                         ? `\n\nVs. minimums only: saves ${savedStrategyComparison.monthsSavedVsMinimums ?? 0} ${savedStrategyComparison.monthsSavedVsMinimums === 1 ? 'month' : 'months'} & ${formatCurrency(savedStrategyComparison.interestSavedVsMinimums ?? 0, currencySymbol)} interest.`
-                        : `\n\nEst. total interest: ${formatCurrency(plan.totalInterest, currencySymbol)}.`)
+                        : `\n\nEst. total interest: ${formatCurrency(scenarioComparison.projected.totalInterest, currencySymbol)}.`)
                     : '';
                   showInformation(
                     'Estimated Payoff',
@@ -1655,9 +1627,11 @@ export const DebtScreen = memo(function DebtScreen({
                 <AppIcon name="info" size={16} color={palette.onHero} />
               </Pressable>
             </View>
-            <Text style={{ color: palette.onHero, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }}>{homeDebtFreeEstimateDate(plan.debtFreeDateLabel)}</Text>
+            <Text style={{ color: palette.onHero, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }}>{homeDebtFreeEstimateDate(scenarioComparison.projected.debtFreeDateLabel)}</Text>
+            <Text style={{ color: palette.heroSecondary, fontSize: 13, fontWeight: '600' }}>{`${formatCurrency(scopedActiveDebts.reduce((sum, debt) => sum + debt.balance, 0), currencySymbol)} balance · ${formatCurrency(scenarioComparison.projected.totalInterest, currencySymbol)} interest`}</Text>
+            {strategyScope === 'mortgage' ? <Text style={{ color: palette.heroSecondary, fontSize: 12 }}>{scopedEngineInput.escrowMissingCount > 0 ? 'Escrow not set' : 'Escrow excluded'}</Text> : null}
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-              <Text style={[ui.small, { color: palette.heroSecondary, fontSize: 13.5, fontWeight: '600' }]}>{plan.monthsToPayoff === null ? 'No payoff date' : `${plan.monthsToPayoff} months`}</Text>
+              <Text style={[ui.small, { color: palette.heroSecondary, fontSize: 13.5, fontWeight: '600' }]}>{scenarioComparison.projected.monthsToPayoff === null ? 'No payoff date' : `${scenarioComparison.projected.monthsToPayoff} months`}</Text>
               <View style={{
                 paddingHorizontal: 11,
                 paddingVertical: 4,
@@ -1670,51 +1644,10 @@ export const DebtScreen = memo(function DebtScreen({
               </View>
             </View>
           </View>
-        ) : (() => {
-          const activeMortgages = mortgageDebts.filter(item => item.balance > 0);
-          const totalMortgageBalance = activeMortgages.reduce((sum, item) => sum + item.balance, 0);
-          return (
-            <View style={{
-              position: 'relative',
-              minHeight: 132,
-              backgroundColor: palette.hero,
-              borderRadius: 18,
-              borderWidth: isInspire ? 1.5 : 1,
-              borderColor: palette.heroBorder,
-              paddingHorizontal: 17,
-              paddingVertical: 16,
-              justifyContent: 'space-between',
-              gap: 4,
-              overflow: 'hidden',
-            }}>
-              <HeroGradient borderRadius={18} kind="hero-strategy" />
-              {!isInspire ? <HeroOrbit /> : null}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                <Text style={{ color: palette.heroSecondary, fontSize: 12, fontWeight: '700', letterSpacing: 0.7 }}>MORTGAGE STRATEGY</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="About mortgage strategy" hitSlop={8} onPress={() => showInformation('Mortgage strategy', 'Each mortgage is projected separately. Extra payments stay with that account; escrow is excluded from principal and interest.')}>
-                  <AppIcon name="info" size={16} color={palette.onHero} />
-                </Pressable>
-              </View>
-              <AmountText style={{ color: palette.onHero, fontSize: 30, fontWeight: '800', letterSpacing: -0.7 }} value={activeMortgages.length ? formatCurrency(totalMortgageBalance, currencySymbol) : 'No active mortgages'} />
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                <Text style={[ui.small, { color: palette.heroSecondary, fontSize: 13.5, fontWeight: '600' }]}>{`${activeMortgages.length} active ${activeMortgages.length === 1 ? 'mortgage' : 'mortgages'}`}</Text>
-                <View style={{
-                  paddingHorizontal: 11,
-                  paddingVertical: 4,
-                  borderRadius: 999,
-                  backgroundColor: isInspire ? (isLight ? 'rgba(255,255,255,0.78)' : 'rgba(45,212,191,0.16)') : 'rgba(255,255,255,0.18)',
-                  borderWidth: isInspire ? 1.5 : 1,
-                  borderColor: isInspire ? palette.brand : 'rgba(255,255,255,0.28)',
-                }}>
-                  <Text style={{ color: isInspire ? palette.accentInk : palette.onHero, fontSize: 12, fontWeight: '700' }}>Escrow excluded</Text>
-                </View>
-              </View>
-            </View>
-          );
-        })()}
+        ) : null}
         <View style={[ui.row, { gap: 8 }]}>
-          {(['Debt strategy', 'Mortgage strategy'] as const).map(value => {
-            const active = strategyType === value;
+          {STRATEGY_SCOPES.map(value => {
+            const active = strategyScope === value;
             return (
               <Pressable
                 key={value}
@@ -1723,10 +1656,8 @@ export const DebtScreen = memo(function DebtScreen({
                 onPress={() => {
                   extraInputRef.current?.blur();
                   oneTimeInputRef.current?.blur();
-                  if (focusedMortgageId) mortgageInputRefs.current[focusedMortgageId]?.blur();
                   Keyboard.dismiss();
-                  if (focusedMortgageId) void commitMortgageExtra(focusedMortgageId);
-                  setStrategyType(value);
+                  setStrategyScope(value);
                 }}
                 style={{
                   flex: 1,
@@ -1740,12 +1671,45 @@ export const DebtScreen = memo(function DebtScreen({
                   justifyContent: 'center',
                 }}
               >
-                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{value}</Text>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: active ? ctaFg : palette.text, fontSize: 13.5, fontWeight: '700' }}>{STRATEGY_SCOPE_LABELS[value]}</Text>
               </Pressable>
             );
           })}
         </View>
-        {strategyType === 'Debt strategy' ? <>
+        {activePreviewHandoffNonce !== null ? (
+          <Card style={{ gap: 8, borderColor: palette.brand, borderWidth: 1.5 }}>
+            <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+              <Text style={ui.heading}>Unsaved Preview</Text>
+              <View style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: palette.selection }}>
+                <Text style={{ color: palette.accentInk, fontSize: 11, fontWeight: '700' }}>Draft</Text>
+              </View>
+            </View>
+            <Text style={ui.small}>{`Monthly: ${formatCurrency(extraMonthlyPayment, currencySymbol)} → ${formatCurrency(previewMonthlyAmount, currencySymbol)}`}</Text>
+            <Text style={ui.small}>{`One-time: ${formatCurrency(previewOneTimeAmount, currencySymbol)} · ${formatShortDate(oneTimeDate)}`}</Text>
+            <View style={[ui.row, { gap: 8, marginTop: 2 }]}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setExtraDraft(formatEditableMoney(extraMonthlyPayment, currencyCode));
+                  setOneTimeDraft(formatEditableMoney(0, currencyCode));
+                  setActivePreviewHandoffNonce(null);
+                }}
+                style={{ flex: 1, minHeight: 40, borderRadius: 12, borderWidth: 1, borderColor: palette.cardBorder, backgroundColor: palette.surface, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 }}
+              >
+                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 13 }}>Discard</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canEdit || extraBusy}
+                onPress={() => { void commitExtraPayment().then(saved => { if (saved) setActivePreviewHandoffNonce(null); }); }}
+                style={{ flex: 1, minHeight: 40, borderRadius: 12, backgroundColor: palette.brand, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, opacity: !canEdit || extraBusy ? 0.5 : 1 }}
+              >
+                <Text style={{ color: palette.onBrand, fontWeight: '800', fontSize: 13 }}>Save to Strategy</Text>
+              </Pressable>
+            </View>
+          </Card>
+        ) : null}
+        {scopedActiveDebts.length === 0 ? <Card><Text style={ui.heading}>{strategyScope === 'credit_cards' ? 'No active credit cards' : strategyScope === 'mortgage' ? 'No active mortgages' : 'No active cards or loans'}</Text></Card> : <>
           <View style={[ui.row, { gap: 10 }]}>
             {(['snowball', 'avalanche', 'custom'] as const).map(value => {
               const selectedMethod = strategy === value;
@@ -1817,7 +1781,7 @@ export const DebtScreen = memo(function DebtScreen({
                   <Text style={[ui.small, { color: palette.brand, fontWeight: '600' }]}>Saving…</Text>
                 ) : extraSaved ? (
                   <Text style={[ui.small, { color: palette.brand, fontWeight: '600' }]}>Saved</Text>
-                ) : monthlyParsed.valid && monthlyParsed.amount !== extraMonthlyPayment ? (
+                ) : activePreviewHandoffNonce === null && monthlyParsed.valid && monthlyParsed.amount !== extraMonthlyPayment ? (
                   <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
                     <Text style={[ui.small, { fontSize: 11, fontWeight: '700', color: palette.muted }]}>Unsaved</Text>
                   </View>
@@ -1865,7 +1829,7 @@ export const DebtScreen = memo(function DebtScreen({
                   Keyboard.dismiss();
                 }}
               />
-              {monthlyParsed.valid && monthlyParsed.amount !== extraMonthlyPayment ? (
+              {activePreviewHandoffNonce === null && monthlyParsed.valid && monthlyParsed.amount !== extraMonthlyPayment ? (
                 canEdit && onExtra ? (
                   <View style={[ui.row, { gap: 8, alignItems: 'center' }]}>
                     <Pressable
@@ -2290,7 +2254,7 @@ export const DebtScreen = memo(function DebtScreen({
                         const badge = formatMergedPromoBadge({ promo, shieldEnabled: promoShieldEnabled && Boolean(v5Available), evaluation, shieldEntry });
                         return <Text accessibilityLabel={badge.accessibilityLabel} style={{ alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: isLight ? '#FEF3C7' : 'rgba(251,191,36,0.16)', color: isLight ? '#92400E' : '#FBBF24', fontSize: 11, fontWeight: '700' }}>{badge.text}</Text>;
                       })()}
-                      {strategy === 'custom' && onCustomPayoffOrder ? <View style={[ui.row, { paddingLeft: 38, paddingBottom: 6, gap: 8 }]}>{([-1, 1] as const).map(direction => { const edgeDisabled = !canEdit || strategyBusy || idx + direction < 0 || idx + direction >= rows.length; return <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Move up' : 'Move down'} disabled={edgeDisabled} style={{ minWidth: 64, minHeight: 32, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.raised, alignItems: 'center', justifyContent: 'center', opacity: edgeDisabled ? 0.35 : 1 }} onPress={() => { if (!canEdit || strategyBusy) return; const ids = rows.map(row => row.item?.accountId ?? row.account!.id); const other = idx + direction; [ids[idx], ids[other]] = [ids[other], ids[idx]]; setStrategyBusy(true); setStrategyError(''); void onCustomPayoffOrder(ids).catch(err => setStrategyError(err instanceof Error ? err.message : 'Unable to save payoff order.')).finally(() => setStrategyBusy(false)); }}><Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>{direction < 0 ? '↑ Up' : '↓ Down'}</Text></Pressable>; })}</View> : null}
+                      {strategy === 'custom' && onCustomPayoffOrder ? <View style={[ui.row, { paddingLeft: 38, paddingBottom: 6, gap: 8 }]}>{([-1, 1] as const).map(direction => { const edgeDisabled = !canEdit || strategyBusy || idx + direction < 0 || idx + direction >= rows.length; return <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Move up' : 'Move down'} disabled={edgeDisabled} style={{ minWidth: 64, minHeight: 32, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.raised, alignItems: 'center', justifyContent: 'center', opacity: edgeDisabled ? 0.35 : 1 }} onPress={() => { if (!canEdit || strategyBusy) return; const ids = rows.map(row => row.item?.accountId ?? row.account!.id); const other = idx + direction; [ids[idx], ids[other]] = [ids[other], ids[idx]]; setStrategyBusy(true); setStrategyError(''); void onCustomPayoffOrder(mergeScopedCustomPayoffOrder(customPayoffOrder, ids)).catch(err => setStrategyError(err instanceof Error ? err.message : 'Unable to save payoff order.')).finally(() => setStrategyBusy(false)); }}><Text style={{ color: palette.brand, fontSize: 12.5, fontWeight: '700' }}>{direction < 0 ? '↑ Up' : '↓ Down'}</Text></Pressable>; })}</View> : null}
                       </View>
                     )) : <Text style={[ui.small, { color: palette.muted }]}>Projection unavailable.</Text>}
                     {firstPayment ? <Text style={[ui.small, { color: palette.muted, paddingTop: 8 }]}>{`First payment: ${formatCurrency(firstPayment.totalPaid, currencySymbol)}${firstPayment.unusedBudget > 0 ? ` · ${formatCurrency(firstPayment.unusedBudget, currencySymbol)} unapplied` : ''}${nextPayment ? ` · Month 2: ${formatCurrency(nextPayment.totalPaid, currencySymbol)}` : ''}${oneTimeSummarySuffix}`}</Text> : null}
@@ -2298,57 +2262,6 @@ export const DebtScreen = memo(function DebtScreen({
                 </View>
               );
             })() : <Card><Text style={ui.small}>Enter a valid amount to view the payoff order.</Text></Card>}
-        </> : <>
-          {mortgageDebts.filter(item => item.balance > 0).map(item => {
-            const escrow = mortgageEscrowByDebtId[item.id];
-            const projection = mortgageProjectionById.get(item.id);
-            const draft = mortgageExtraDrafts[item.id] ?? formatEditableMoney(mortgageExtraPaymentByDebtId[item.id] ?? 0, currencyCode);
-            const isMortgageFocused = focusedMortgageId === item.id;
-            return <Card key={item.id} style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8, borderRadius: 16, overflow: 'hidden' }}>
-              {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={16} /> : null}
-              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
-                <Text style={ui.heading}>{item.name}</Text>
-                {extraBusy && isMortgageFocused ? <Text style={[ui.small, { color: palette.brand, fontWeight: '600' }]}>Saving…</Text> : savedMortgageId === item.id ? <Text style={[ui.small, { color: palette.brand, fontWeight: '600' }]}>Saved</Text> : null}
-              </View>
-              <Text style={ui.small}>{escrow === undefined ? 'No escrow amount is entered. Add the known monthly escrow in this account’s editor to show a principal and interest projection.' : `Known escrow excluded: ${formatCurrency(escrow, currencySymbol)} per month.`}</Text>
-              <Text style={ui.small}>Independent extra payment per month</Text>
-              <View style={[ui.row, { gap: 8, paddingHorizontal: 12, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: isMortgageFocused ? palette.brand : palette.border, backgroundColor: isLight ? palette.canvas : palette.raised, opacity: canEdit ? 1 : 0.7 }]}>
-                <Text style={[ui.heading, { color: palette.muted }]}>{currencySymbol}</Text>
-                <TextInput
-                  ref={node => { mortgageInputRefs.current[item.id] = node; }}
-                  editable={canEdit}
-                  accessibilityLabel={`Extra monthly payment for ${item.name}`}
-                  keyboardType="decimal-pad"
-                  returnKeyType="done"
-                  underlineColorAndroid="transparent"
-                  value={draft}
-                  onFocus={() => {
-                    setFocusedMortgageId(item.id);
-                    setSavedMortgageId(null);
-                  }}
-                  onChangeText={value => {
-                    if (!canEdit) return;
-                    if (strategyError) setStrategyError('');
-                    setMortgageExtraDrafts(current => ({ ...current, [item.id]: acceptMoneyEdit(current[item.id] ?? formatEditableMoney(mortgageExtraPaymentByDebtId[item.id] ?? 0, currencyCode), value, currencyCode) }));
-                  }}
-                  onSubmitEditing={() => {
-                    mortgageInputRefs.current[item.id]?.blur();
-                    Keyboard.dismiss();
-                  }}
-                  onBlur={() => {
-                    setFocusedMortgageId(current => (current === item.id ? null : current));
-                    void commitMortgageExtra(item.id);
-                  }}
-                  style={{ flex: 1, minHeight: 42, paddingVertical: 4, color: palette.text, fontSize: 18, fontWeight: '700', borderWidth: 0, backgroundColor: 'transparent', paddingHorizontal: 0 }}
-                />
-                <Text style={ui.small}>/ month</Text>
-              </View>
-              {!!strategyError && <Text accessibilityRole="alert" style={[ui.small, { color: '#F08B78' }]}>{strategyError}</Text>}
-              {escrow !== undefined && escrow <= item.minimumPayment && item.minimumPayment - escrow + (mortgageExtraPaymentByDebtId[item.id] ?? 0) <= 0 ? <Text style={ui.small}>Enter a positive known principal and interest payment or extra amount to project this account.</Text> : null}
-              {projection ? <ProjectionRow account={projection} category={item.category} index={0} showDivider={false} currencySymbol={currencySymbol} onBeforeToggle={() => { mortgageInputRefs.current[item.id]?.blur(); Keyboard.dismiss(); }} /> : null}
-            </Card>;
-          })}
-          {!mortgageDebts.some(item => item.balance > 0) ? <Card><Text style={ui.small}>No active mortgage account has been entered.</Text></Card> : null}
         </>}
       </Pressable>
       ) : null)}
@@ -3720,79 +3633,6 @@ function ProjectionSchedule({ account, currencySymbol, maxHeight = 280 }: {
           </View>
         )}
       />
-    </View>
-  );
-}
-
-function ProjectionRow({
-  account,
-  category,
-  index,
-  showDivider = true,
-  currencySymbol,
-  compact = false,
-  onBeforeToggle,
-}: {
-  account: PayoffPlanResult['payoffOrder'][number];
-  category?: DebtCategory;
-  index: number;
-  showDivider?: boolean;
-  currencySymbol: string;
-  compact?: boolean;
-  onBeforeToggle?: () => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const { isInspire, palette } = useNativeAppearance();
-  const payoffBadgeText = compact && account.monthsToPayoff !== null
-    ? `${account.projectedPayoffLabel} · ${account.monthsToPayoff} mo`
-    : account.projectedPayoffLabel;
-
-  return (
-    <View style={{ borderBottomWidth: showDivider ? StyleSheet.hairlineWidth : 0, borderBottomColor: palette.border, paddingVertical: compact ? 10 : 12 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={`${index + 1}. ${account.name}, ${payoffBadgeText}`}
-        onPress={() => {
-          onBeforeToggle?.();
-          setExpanded(!expanded);
-        }}
-        style={[ui.row, { justifyContent: 'space-between', gap: compact ? 10 : 12, alignItems: 'center' }]}
-      >
-        <View
-          style={{
-            width: compact ? 26 : 30,
-            height: compact ? 26 : 30,
-            borderRadius: 8,
-            backgroundColor: isInspire ? palette.surface : palette.raised,
-            borderWidth: isInspire ? 1.5 : 0,
-            borderColor: palette.cardBorder,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Text style={{ color: isInspire ? palette.accentInk : palette.text, fontSize: compact ? 12 : 13, fontWeight: '700' }}>{index + 1}</Text>
-        </View>
-        {!compact ? <AccountMark name={account.name} category={category} size={38} /> : null}
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text numberOfLines={1} style={[ui.heading, { fontSize: compact ? 14 : 15.5 }]}>{account.name}</Text>
-          <Text numberOfLines={1} style={[ui.small, { fontSize: compact ? 12 : 13 }]}><Text style={{ color: account.apr < 15 ? palette.posInk : palette.neg }}>{account.apr.toFixed(2)}%</Text> APR</Text>
-        </View>
-        <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-          <AmountText style={[ui.value, { fontSize: compact ? 14 : 15.5, fontWeight: '700', color: palette.text }]} value={formatCurrency(account.balance, currencySymbol)} />
-          <View style={{
-            paddingHorizontal: compact ? 8 : 10,
-            paddingVertical: 3.5,
-            borderRadius: 8,
-            backgroundColor: palette.selection,
-            borderWidth: isInspire ? 1.5 : 0,
-            borderColor: palette.cardBorder,
-          }}>
-            <Text style={{ color: palette.selectionInk, fontSize: compact ? 11 : 12, fontWeight: '700' }}>{payoffBadgeText}</Text>
-          </View>
-        </View>
-      </Pressable>
-      {expanded ? <ProjectionSchedule account={account} currencySymbol={currencySymbol} /> : null}
     </View>
   );
 }

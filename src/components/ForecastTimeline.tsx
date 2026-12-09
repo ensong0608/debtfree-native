@@ -247,7 +247,11 @@ export const ForecastTimeline = memo(function ForecastTimeline({
   currencySymbol,
   onChangeHorizon,
   onOpenBudgetMonth,
+  safeExtraAmount,
+  onOpenPaydaySimulate,
 }: {
+  safeExtraAmount?: number | null;
+  onOpenPaydaySimulate?: () => void;
   forecast: ForecastPaydayWindows;
   currencySymbol: string;
   onChangeHorizon: (horizon: 30 | 60 | 90) => void;
@@ -293,6 +297,12 @@ export const ForecastTimeline = memo(function ForecastTimeline({
           <StatChip label="Paydays" value={`${forecast.paydayCount} ${forecast.paydayCount === 1 ? 'payday' : 'paydays'}`} color={palette.text} background={neutralFill} />
         </View>
       </View>
+      {safeExtraAmount != null && onOpenPaydaySimulate ? (
+        <View style={{ borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface, padding: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <View style={{ flex: 1 }}><Text style={{ color: palette.muted, fontSize: 11, fontWeight: '700' }}>Est. safe extra today</Text><Text style={{ color: palette.posInk, fontSize: 20, fontWeight: '800' }}>{formatCurrency(safeExtraAmount, currencySymbol)}</Text></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="See math and simulate extra payment" onPress={onOpenPaydaySimulate} style={{ backgroundColor: palette.brand, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 9 }}><Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>See math & simulate →</Text></Pressable>
+        </View>
+      ) : null}
       {forecast.windows.map(window => (
         <WindowCard
           key={window.id}

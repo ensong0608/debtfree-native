@@ -273,22 +273,26 @@ test('ForecastTimeline uses theme palette tokens and collapses previous payday b
   assert.match(source, /chevronRight/);
 });
 
-test('Home Simulate extra sheet passes nonce-based 3-value unsaved draft handoff and leaves Progress 30% Advisor untouched', () => {
+test('Budget Forecast Simulate extra sheet passes nonce-based scoped unsaved draft handoff and leaves Progress 30% Advisor untouched', () => {
   const home = fs.readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+  const budget = fs.readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
+  const timeline = fs.readFileSync(new URL('../src/components/ForecastTimeline.tsx', import.meta.url), 'utf8');
   const sheet = fs.readFileSync(new URL('../src/components/PaydaySimulateSheet.tsx', import.meta.url), 'utf8');
   const debt = fs.readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
-  assert.match(home, /useCapability\('payday_confidence'\)/);
-  assert.match(home, /Simulate extra/);
+  assert.match(budget, /useCapability\('payday_confidence'\)/);
+  assert.doesNotMatch(home, /Simulate extra/);
+  assert.match(timeline, /Est\. safe extra today/);
+  assert.match(timeline, /See math & simulate →/);
   assert.match(home, /showPaydaySimulate && safeExtra \?/);
   assert.match(home, /nonce:\s*\+\+handoffNonceRef\.current/);
   assert.match(home, /onSimulateExtra=\{amount => \{ setStrategyBoostAmount\(amount\); navigate\('debt', 'Strategy'\); \}\}/);
   assert.match(sheet, /calculateStrategyScenario/);
-  assert.match(sheet, /Estimated schedule/);
-  assert.match(sheet, /Liquid cash/);
-  assert.match(sheet, /onOpenInStrategy\(\{ monthlyExtra: extraMonthlyPayment, oneTimeExtraAmount: parsed, oneTimeExtraDate: date \}\)/);
+  assert.match(sheet, /Liquid cash on hand \(reference\)/);
+  assert.doesNotMatch(sheet, /Projected in minus out|Due before next payday/);
+  assert.match(sheet, /onOpenInStrategy\(\{ monthlyExtra: extraMonthlyPayment, oneTimeExtraAmount: parsed, oneTimeExtraDate: date, strategyScope: scope \}\)/);
   assert.match(debt, /appliedHomeHandoffNonce\.current = homeStrategyDraftHandoff\.nonce/);
-  assert.match(home, /excludedObligationDebtIds:\s*loanRuntime\.excludedDebtIds/);
-  assert.match(home, /excludedObligationBillIds:\s*archivedLinkedBillIds/);
-  assert.match(home, /w\.kind === 'before_first_payday' \|\| w\.kind === 'previous_payday'/);
-  assert.match(home, /dueBeforeNextPayday:\s*prePaydayWindow \? prePaydayWindow\.billsTotal : 0/);
+  assert.match(home, /excludedObligationDebtIds=\{loanRuntime\.excludedDebtIds\}/);
+  assert.match(home, /excludedObligationBillIds=\{archivedLinkedBillIds\}/);
+  assert.match(budget, /excludedObligationDebtIds/);
+  assert.match(budget, /excludedObligationBillIds/);
 });
