@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { calculateSafeExtraToday } from '../src/finance/budget.ts';
+import {
+  calculateCategoryBreakdown,
+  calculateMonthlyCashflow,
+  calculateSafeExtraToday,
+  calculateSafeToSpendSummary,
+  selectDebtPlanCommitment,
+} from '../src/finance/budget.ts';
+import { makeMoney } from '../src/finance/money.ts';
 
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -50,4 +57,75 @@ test('simulator exposes reconciling math, scoped what-if controls, metrics and h
   assert.match(sheet, /goalContributions > 0/);
   assert.match(sheet, /liquidCashTotal !== null/);
   assert.doesNotMatch(sheet, /Projected in minus out|Due before next payday/);
+});
+
+test('Home safeExtra reconciles to the penny with Budget Left to allocate and ignores extraMonthlyPayment', () => {
+  const debts = [
+    { id: 'cc-1', category: 'Credit card', balance: 1800, minimumPayment: 55.25 },
+  ];
+  const recurringBills = [
+    { id: 'bill-1', name: 'Internet', category: 'utilities', active: true, paymentMethod: 'debit', amount: makeMoney('USD', 8050) },
+  ];
+  const commitmentWithZeroExtra = selectDebtPlanCommitment(debts, 0, 'USD');
+  const categoryBreakdown = calculateCategoryBreakdown({
+    recurringBills,
+    monthlyIncome: 3000,
+    monthlyDebtPlanPayment: commitmentWithZeroExtra.total,
+    currencyCode: 'USD',
+  });
+  const cashflow = calculateMonthlyCashflow({
+    monthlyIncome: 3000,
+    recurringBills,
+    monthlyDebtPlanPayment: commitmentWithZeroExtra.total,
+    currencyCode: 'USD',
+  });
+
+  // Case 1: no caps, no goals, no single purchases -> remainingMonthlyCashflow === Budget Left to allocate
+  const baseSummary = calculateSafeToSpendSummary({
+    monthlyIncome: 3000,
+    billsAndDebtCommitments: cashflow.totalCommitments,
+    categoryCommitmentsByKey: Object.fromEntries(categoryBreakdown.map(c => [c.categoryKey, c.amount])),
+    currencyCode: 'USD',
+  });
+  const baseSafeExtra = calculateSafeExtraToday({
+    remainingMonthlyCashflow: cashflow.remainingFreeCashflow - baseSummary.incrementalCaps,
+    unsettled14dObligations: 80.5,
+    variableCapOverage: baseSummary.capOverage,
+    goalContributions: 0,
+    currencyCode: 'USD',
+  });
+  assert.equal(baseSummary.safeToSpend, 2864.25);
+  assert.equal(baseSafeExtra.safeExtraAmount, 2783.75);
+
+  // Case 2: with incremental caps ($200), cap overage ($35.10), goal contributions ($150), and single purchases (ignored in Budget)
+  const richSummary = calculateSafeToSpendSummary({
+    monthlyIncome: 3000,
+    billsAndDebtCommitments: cashflow.totalCommitments,
+    categoryCommitmentsByKey: Object.fromEntries(categoryBreakdown.map(c => [c.categoryKey, c.amount])),
+    variableCategoryCaps: { 'custom:groceries': 200 },
+    actualSpendingByKey: { 'custom:groceries': 235.1 },
+    goalContributionsTotal: 150,
+    currencyCode: 'USD',
+  });
+  const remainingMonthlyCashflow = Math.round((cashflow.remainingFreeCashflow - richSummary.incrementalCaps) * 100) / 100;
+  const richSafeExtra = calculateSafeExtraToday({
+    remainingMonthlyCashflow,
+    unsettled14dObligations: 80.5,
+    variableCapOverage: richSummary.capOverage,
+    goalContributions: richSummary.goalContributions,
+    currencyCode: 'USD',
+  });
+  assert.equal(richSummary.safeToSpend, 2479.15);
+  assert.equal(richSafeExtra.safeExtraAmount, 2398.65);
+
+  const home = source('src/screens/HomeScreen.tsx');
+  assert.match(home, /calculateTotalMonthlyIncomeForMonth/);
+  assert.match(home, /selectDebtPlanCommitment\(monthDebts,\s*0,\s*currencyCode\)/);
+  assert.match(home, /const currentMonthBudgetSummary = useMemo/);
+  assert.doesNotMatch(home, /pairedDebtMinimums|singlePurchasesTotal/);
+  const summaryStart = home.indexOf('const currentMonthBudgetSummary = useMemo');
+  const summaryEnd = home.indexOf('const safeExtra = useMemo', summaryStart);
+  assert.ok(summaryStart > 0 && summaryEnd > summaryStart);
+  const summaryBlock = home.slice(summaryStart, summaryEnd);
+  assert.doesNotMatch(summaryBlock, /extraMonthlyPayment|plan\.monthlyTotalPayment/);
 });

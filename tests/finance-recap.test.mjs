@@ -13,10 +13,16 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 
 const {
+  SNAPSHOT_PAID_DOWN_SCOPE_LABELS,
   calculateMonthlyCycleExtraMinorUnits,
   calculateMonthlyNetSavedMinorUnits,
+  calculateScopedSnapshotGoalPercent,
   evaluateMonthlyFollowThrough,
+  getNextSnapshotPaidDownScope,
+  matchesSnapshotPaidDownScope,
+  resolveAvailableSnapshotPaidDownScopes,
   resolveDefaultRecapMonth,
+  resolveEffectiveSnapshotPaidDownScope,
   resolveFirstTrackedMonth,
   resolveSnapshotAccountPaymentLabel,
   summarizeMonthlyDebtRecap,
@@ -253,15 +259,22 @@ test('unknown loan split is not treated as confirmed principal and yields honest
   assert.equal(emptyRecap.accountHealth.headline, 'Record a payment this month to see your progress.');
 });
 
-test('MonthlyRecapView scopes paid down totals, milestones, scheduled dots, and preserves snapshot navigation', () => {
+test('MonthlyRecapView scopes paid down totals across 3 scopes, milestones, scheduled dots, and preserves snapshot navigation', () => {
   const src = readFileSync(new URL('../src/components/MonthlyRecapView.tsx', import.meta.url), 'utf8');
+  assert.equal(SNAPSHOT_PAID_DOWN_SCOPE_LABELS.credit_cards, 'Credit Cards');
+  assert.equal(SNAPSHOT_PAID_DOWN_SCOPE_LABELS.non_mortgage, 'Cards & Loans');
+  assert.equal(SNAPSHOT_PAID_DOWN_SCOPE_LABELS.all, 'All Debt');
   assert.match(src, /<AccountMark name=\{account\.name\} category=\{account\.category\}/);
   assert.match(src, /Paid down/);
   assert.match(src, /\$\{paidCount\} of \$\{allScheduledRows\.length\} paid so far/);
-  assert.match(src, /useState<'non_mortgage' \| 'all'>\('non_mortgage'\)/);
-  assert.match(src, /'Cards & Loans'/);
-  assert.match(src, /'All Debt'/);
-  assert.match(src, /const hasMortgage = debts\.some\(debt => !isPaidOffAccountArchived\(debt, archivedPaidOffDebtIds\) && debt\.category === 'Mortgage'\)/);
+  assert.match(src, /useState<SnapshotPaidDownScope>\('credit_cards'\)/);
+  assert.match(src, /SNAPSHOT_PAID_DOWN_SCOPE_LABELS\[effectiveScope\]/);
+  assert.match(src, /availableScopes\.length > 1/);
+  assert.match(src, /resolveAvailableSnapshotPaidDownScopes\(debts, archivedPaidOffDebtIds, accountRows\.map\(row => row\.category\)\)/);
+  assert.match(src, /resolveEffectiveSnapshotPaidDownScope\(paidDownScope, availableScopes\)/);
+  assert.match(src, /getNextSnapshotPaidDownScope\(effectiveScope, availableScopes\)/);
+  assert.match(src, /calculateScopedSnapshotGoalPercent\(\{/);
+  assert.match(src, /`Scope: \$\{scopeLabel\}\. Switch to \$\{nextScopeLabel\}`/);
   assert.match(src, /const heroEndingBalance = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.endingBalance, 0\)/);
   assert.match(src, /const heroDebtBalanceDown = paidDownRows\.reduce\(\(sum, row\) => sum \+ row\.netReduction, 0\)/);
   assert.match(src, /const paidPercent = \(\(totalStarting - totalRemaining\) \/ totalStarting\) \* 100/);
@@ -279,6 +292,145 @@ test('MonthlyRecapView scopes paid down totals, milestones, scheduled dots, and 
   assert.match(src, /<AppIcon name="chevronLeft"/);
   assert.match(src, /<AppIcon name="chevronRight"/);
   assert.doesNotMatch(src, /Loan split missing|Mortgage escrow|Principal unknown|Split needed/);
+});
+
+test('3-scope Snapshot helpers resolve available scopes, graceful 0-card fallbacks, cycling, and category matching', () => {
+  const card = { id: 'card', name: 'Visa', category: 'Credit card', balance: 1200, minimumPayment: 60 };
+  const archivedCard = { id: 'old-card', name: 'Old Card', category: 'Credit card', balance: 0, minimumPayment: 25 };
+  const loan = { id: 'loan', name: 'Auto Loan', category: 'Auto loan', balance: 8500, minimumPayment: 240 };
+  const mortgage = { id: 'mort', name: 'Home Mortgage', category: 'Mortgage', balance: 210000, minimumPayment: 1500 };
+
+  assert.equal(matchesSnapshotPaidDownScope('Credit card', 'credit_cards'), true);
+  assert.equal(matchesSnapshotPaidDownScope('Personal loan', 'credit_cards'), false);
+  assert.equal(matchesSnapshotPaidDownScope('Mortgage', 'credit_cards'), false);
+  assert.equal(matchesSnapshotPaidDownScope('Credit card', 'non_mortgage'), true);
+  assert.equal(matchesSnapshotPaidDownScope('Auto loan', 'non_mortgage'), true);
+  assert.equal(matchesSnapshotPaidDownScope('Mortgage', 'non_mortgage'), false);
+  assert.equal(matchesSnapshotPaidDownScope('Mortgage', 'all'), true);
+
+  // All 7 scope combinations
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([card, loan, mortgage]), ['credit_cards', 'non_mortgage', 'all']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([card, loan]), ['credit_cards', 'non_mortgage']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([card, mortgage]), ['credit_cards', 'all']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([card]), ['credit_cards']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([loan, mortgage]), ['non_mortgage', 'all']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([loan]), ['non_mortgage']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([mortgage]), ['all']);
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([]), ['all']);
+
+  // Archived card excluded unless present in historical month rowCategories
+  assert.deepEqual(resolveAvailableSnapshotPaidDownScopes([archivedCard, loan], ['old-card']), ['non_mortgage']);
+  assert.deepEqual(
+    resolveAvailableSnapshotPaidDownScopes([archivedCard, loan], ['old-card'], ['Credit card', 'Auto loan']),
+    ['credit_cards', 'non_mortgage'],
+  );
+
+  // Effective scope resolution & 0-credit-card fallback
+  assert.equal(resolveEffectiveSnapshotPaidDownScope('credit_cards', ['credit_cards', 'non_mortgage', 'all']), 'credit_cards');
+  assert.equal(resolveEffectiveSnapshotPaidDownScope('credit_cards', ['non_mortgage', 'all']), 'non_mortgage');
+  assert.equal(resolveEffectiveSnapshotPaidDownScope('credit_cards', ['all']), 'all');
+  assert.equal(resolveEffectiveSnapshotPaidDownScope('non_mortgage', ['credit_cards', 'all']), 'credit_cards');
+  assert.equal(resolveEffectiveSnapshotPaidDownScope('credit_cards', []), 'all');
+
+  // Scope cycling
+  const three = ['credit_cards', 'non_mortgage', 'all'];
+  assert.equal(getNextSnapshotPaidDownScope('credit_cards', three), 'non_mortgage');
+  assert.equal(getNextSnapshotPaidDownScope('non_mortgage', three), 'all');
+  assert.equal(getNextSnapshotPaidDownScope('all', three), 'credit_cards');
+  assert.equal(getNextSnapshotPaidDownScope('credit_cards', ['credit_cards', 'all']), 'all');
+  assert.equal(getNextSnapshotPaidDownScope('all', ['credit_cards', 'all']), 'credit_cards');
+  assert.equal(getNextSnapshotPaidDownScope('credit_cards', ['non_mortgage', 'all']), 'all');
+  assert.equal(getNextSnapshotPaidDownScope('credit_cards', ['credit_cards']), 'credit_cards');
+  assert.equal(getNextSnapshotPaidDownScope('credit_cards', []), 'all');
+});
+
+test('calculateScopedSnapshotGoalPercent computes scoped targets across all 3 scopes with explicit or derived extra', () => {
+  const mixedDebts = [
+    { id: 'c1', name: 'Card 1', category: 'Credit card', balance: 1500, minimumPayment: 100 },
+    { id: 'c2', name: 'Archived Card', category: 'Credit card', balance: 0, minimumPayment: 50 },
+    { id: 'l1', name: 'Personal Loan', category: 'Personal loan', balance: 5000, minimumPayment: 300 },
+    { id: 'm1', name: 'Mortgage', category: 'Mortgage', balance: 200000, minimumPayment: 1600 },
+  ];
+  const archivedIds = ['c2'];
+
+  // Explicit extraMonthlyPayment = 150 => targets: credit_cards = 250, non_mortgage = 550, all = 2150
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'credit_cards',
+      paidInScope: 200,
+      debts: mixedDebts,
+      archivedPaidOffDebtIds: archivedIds,
+      plannedMonthlyPayment: 550,
+      extraMonthlyPayment: 150,
+    }),
+    80,
+  );
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'non_mortgage',
+      paidInScope: 550,
+      debts: mixedDebts,
+      archivedPaidOffDebtIds: archivedIds,
+      plannedMonthlyPayment: 550,
+      extraMonthlyPayment: 150,
+    }),
+    100,
+  );
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'all',
+      paidInScope: 1075,
+      debts: mixedDebts,
+      archivedPaidOffDebtIds: archivedIds,
+      plannedMonthlyPayment: 550,
+      extraMonthlyPayment: 150,
+    }),
+    50,
+  );
+
+  // Omitted extraMonthlyPayment derives extra = max(0, plannedMonthlyPayment - activeNonMortgageMins) = max(0, 550 - 400) = 150
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'credit_cards',
+      paidInScope: 250,
+      debts: mixedDebts,
+      archivedPaidOffDebtIds: archivedIds,
+      plannedMonthlyPayment: 550,
+    }),
+    100,
+  );
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'all',
+      paidInScope: 2150,
+      debts: mixedDebts,
+      archivedPaidOffDebtIds: archivedIds,
+      plannedMonthlyPayment: 550,
+    }),
+    100,
+  );
+
+  // Invalid / missing plannedMonthlyPayment or zero scoped target returns null
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'credit_cards',
+      paidInScope: 100,
+      debts: mixedDebts,
+      plannedMonthlyPayment: 0,
+      extraMonthlyPayment: 50,
+    }),
+    null,
+  );
+  assert.equal(
+    calculateScopedSnapshotGoalPercent({
+      scope: 'credit_cards',
+      paidInScope: 100,
+      debts: [{ id: 'm1', name: 'Mortgage', category: 'Mortgage', balance: 200000, minimumPayment: 1600 }],
+      plannedMonthlyPayment: 1600,
+      extraMonthlyPayment: 0,
+    }),
+    null,
+  );
 });
 
 

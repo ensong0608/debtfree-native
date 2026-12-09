@@ -867,22 +867,24 @@ export const DebtScreen = memo(function DebtScreen({
   const scopedActiveDebts = useMemo(() => filterActiveDebtsForStrategyScope(debts, strategyScope, archivedPaidOffDebtIds), [debts, strategyScope, archivedPaidOffDebtIds]);
   const scopedOrder = useMemo(() => filterCustomPayoffOrderForScope(customPayoffOrder, scopedEngineInput.debts), [customPayoffOrder, scopedEngineInput.debts]);
   const savedStrategyComparison = useMemo(
-    () => comparePayoffStrategies(
-      scopedEngineInput.debts,
-      strategy,
-      extraMonthlyPayment,
-      new Date(),
-      currencyCode,
-      householdTimeZone,
-      archivedPaidOffDebtIds,
-      0,
-      1,
-      promoTermsByDebtId,
-      scopedOrder,
-    ),
+    () => (view === 'Strategy'
+      ? comparePayoffStrategies(
+          scopedEngineInput.debts,
+          strategy,
+          extraMonthlyPayment,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          0,
+          1,
+          promoTermsByDebtId,
+          scopedOrder,
+        )
+      : null),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scopedEngineInput.debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
+    [view, scopedEngineInput.debts, strategy, extraMonthlyPayment, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
   );
   const monthlyParsed = useMemo(() => parseMoneyDraft(extraDraft, currencyCode), [extraDraft, currencyCode]);
   const oneTimeParsed = useMemo(() => parseMoneyDraft(oneTimeDraft, currencyCode), [oneTimeDraft, currencyCode]);
@@ -890,22 +892,25 @@ export const DebtScreen = memo(function DebtScreen({
   const previewMonthlyAmount = monthlyParsed.valid ? monthlyParsed.amount : extraMonthlyPayment;
   const previewOneTimeAmount = oneTimeParsed.valid ? oneTimeParsed.amount : 0;
   const strategyComparison = useMemo(
-    () => comparePayoffStrategies(
-      scopedEngineInput.debts,
-      strategy,
-      previewMonthlyAmount,
-      new Date(),
-      currencyCode,
-      householdTimeZone,
-      archivedPaidOffDebtIds,
-      previewOneTimeAmount,
-      oneTimeCycleInfo.period,
-      promoTermsByDebtId,
-      scopedOrder,
-    ),
+    () => (view === 'Strategy'
+      ? comparePayoffStrategies(
+          scopedEngineInput.debts,
+          strategy,
+          previewMonthlyAmount,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          previewOneTimeAmount,
+          oneTimeCycleInfo.period,
+          promoTermsByDebtId,
+          scopedOrder,
+        )
+      : null),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      view,
       scopedEngineInput.debts,
       strategy,
       previewMonthlyAmount,
@@ -919,40 +924,48 @@ export const DebtScreen = memo(function DebtScreen({
       projectionDay,
     ],
   );
-  const scenarioComparison = useMemo(() => calculateStrategyScenario({
-    debts: scopedEngineInput.debts,
-    strategy,
-    baselineExtraMonthlyPayment: extraMonthlyPayment,
-    monthlyExtraAmount: previewMonthlyAmount,
-    oneTimeExtraAmount: previewOneTimeAmount,
-    oneTimeDate,
-    baseDate: new Date(),
-    currencyCode,
-    householdTimeZone,
-    archivedPaidOffDebtIds,
-    promoTermsByDebtId,
-    customPayoffOrder: scopedOrder,
-  // Invalidate on household date rollover alongside inputs.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [
-    scopedEngineInput.debts,
-    strategy,
-    extraMonthlyPayment,
-    previewMonthlyAmount,
-    previewOneTimeAmount,
-    oneTimeDate,
-    currencyCode,
-    householdTimeZone,
-    archivedPaidOffDebtIds,
-    promoTermsByDebtId,
-    scopedOrder,
-    projectionDay,
-  ]);
-  const instantDelta = useMemo(() => (previewMonthlyAmount > 0 || previewOneTimeAmount > 0) && scenarioValid
-    ? calculateStrategyScenario({ debts: scopedEngineInput.debts, strategy, baselineExtraMonthlyPayment: 0, monthlyExtraAmount: previewMonthlyAmount, oneTimeExtraAmount: previewOneTimeAmount, oneTimeDate, baseDate: new Date(), currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder: scopedOrder })
-    : null,
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [scopedEngineInput.debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay]);
+  const scenarioComparison = useMemo(
+    () => (view === 'Strategy'
+      ? calculateStrategyScenario({
+          debts: scopedEngineInput.debts,
+          strategy,
+          baselineExtraMonthlyPayment: extraMonthlyPayment,
+          monthlyExtraAmount: previewMonthlyAmount,
+          oneTimeExtraAmount: previewOneTimeAmount,
+          oneTimeDate,
+          baseDate: new Date(),
+          currencyCode,
+          householdTimeZone,
+          archivedPaidOffDebtIds,
+          promoTermsByDebtId,
+          customPayoffOrder: scopedOrder,
+        })
+      : null),
+    // Invalidate on household date rollover alongside inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      view,
+      scopedEngineInput.debts,
+      strategy,
+      extraMonthlyPayment,
+      previewMonthlyAmount,
+      previewOneTimeAmount,
+      oneTimeDate,
+      currencyCode,
+      householdTimeZone,
+      archivedPaidOffDebtIds,
+      promoTermsByDebtId,
+      scopedOrder,
+      projectionDay,
+    ],
+  );
+  const instantDelta = useMemo(
+    () => (view === 'Strategy' && (previewMonthlyAmount > 0 || previewOneTimeAmount > 0) && scenarioValid
+      ? calculateStrategyScenario({ debts: scopedEngineInput.debts, strategy, baselineExtraMonthlyPayment: 0, monthlyExtraAmount: previewMonthlyAmount, oneTimeExtraAmount: previewOneTimeAmount, oneTimeDate, baseDate: new Date(), currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, customPayoffOrder: scopedOrder })
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, scopedEngineInput.debts, strategy, previewMonthlyAmount, previewOneTimeAmount, scenarioValid, oneTimeDate, currencyCode, householdTimeZone, archivedPaidOffDebtIds, promoTermsByDebtId, scopedOrder, projectionDay],
+  );
   const extraStepAmount = getCurrency(currencyCode).scale === 0 ? 5000 : 50;
   const stepScenarioAmount = (
     parsed: { valid: boolean; amount: number },
@@ -969,19 +982,28 @@ export const DebtScreen = memo(function DebtScreen({
     setExtraSaved(false);
     setter(formatEditableMoney(next, currencyCode));
   };
+  const selected = debts.find(item => item.id === selectedId) ?? null;
+  const needsMortgagePlans =
+    selected?.category === 'Mortgage' ||
+    (view === 'Accounts' &&
+      trackingMode !== 'assets' &&
+      categoryAccounts.Home.length > 0 &&
+      (filter === 'All' || filter === 'Home' || sort === 3));
   const mortgagePlans = useMemo(
-    () => calculateIndependentMortgageProjections(
-      debts,
-      strategy,
-      mortgageEscrowByDebtId,
-      mortgageExtraPaymentByDebtId,
-      new Date(),
-      currencyCode,
-      householdTimeZone,
-    ),
+    () => (needsMortgagePlans
+      ? calculateIndependentMortgageProjections(
+          debts,
+          strategy,
+          mortgageEscrowByDebtId,
+          mortgageExtraPaymentByDebtId,
+          new Date(),
+          currencyCode,
+          householdTimeZone,
+        )
+      : []),
     // Invalidate on household date rollover alongside inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [debts, strategy, mortgageEscrowByDebtId, mortgageExtraPaymentByDebtId, currencyCode, householdTimeZone, projectionDay],
+    [needsMortgagePlans, debts, strategy, mortgageEscrowByDebtId, mortgageExtraPaymentByDebtId, currencyCode, householdTimeZone, projectionDay],
   );
   const mortgageProjectionById = useMemo(
     () => new Map(mortgagePlans.map(row => [row.debt.id, row.projection])),
@@ -1075,7 +1097,6 @@ export const DebtScreen = memo(function DebtScreen({
       </Pressable>
     );
   };
-  const selected = debts.find(item => item.id === selectedId) ?? null;
   const selectedEscrow = selected ? mortgageEscrowByDebtId[selected.id] : undefined;
   const selectedBreakdown = selected ? loanPaymentBreakdownByDebtId[selected.id] : undefined;
   const selectedPromo = selected ? promoTermsByDebtId?.[selected.id] : undefined;
@@ -1570,7 +1591,7 @@ export const DebtScreen = memo(function DebtScreen({
           </Text>
         </View>
       )}
-      </View> : segment === 'Strategy' ? (
+      </View> : segment === 'Strategy' && savedStrategyComparison && strategyComparison && scenarioComparison ? (
         <Pressable
           accessible={false}
           disabled={!extraFocused && !oneTimeFocused}
@@ -2267,7 +2288,8 @@ export const DebtScreen = memo(function DebtScreen({
       ) : null)}
     />
     {editor}
-    <AdaptiveModal visible={!!selected} transparent animationType="slide" onRequestClose={backToAccounts}>
+    {selected ? (
+    <AdaptiveModal visible transparent animationType="slide" onRequestClose={backToAccounts}>
       <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.6)' }}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close account details" onPress={backToAccounts} style={{ flex: 1 }} />
         {selected && <View accessibilityViewIsModal style={{ height: '88%', backgroundColor: palette.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden' }}>
@@ -3179,7 +3201,8 @@ export const DebtScreen = memo(function DebtScreen({
       </View>
       {selected ? informationSheet : null}
 
-      <AdaptiveModal visible={showDetailCategoryPicker} transparent animationType="fade" onRequestClose={() => setShowDetailCategoryPicker(false)}>
+      {showDetailCategoryPicker ? (
+      <AdaptiveModal visible transparent animationType="fade" onRequestClose={() => setShowDetailCategoryPicker(false)}>
         <TouchableWithoutFeedback onPress={() => setShowDetailCategoryPicker(false)}>
           <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
             <TouchableWithoutFeedback>
@@ -3240,9 +3263,11 @@ export const DebtScreen = memo(function DebtScreen({
           </View>
         </TouchableWithoutFeedback>
       </AdaptiveModal>
+      ) : null}
 
+      {showDetailDuePicker ? (
       <DueDayPickerModal
-        visible={showDetailDuePicker}
+        visible
         value={detailDraft.dueDay.trim() ? Number(detailDraft.dueDay.trim()) : null}
         title="Select due date"
         subtitle="Monthly payment due date"
@@ -3250,13 +3275,19 @@ export const DebtScreen = memo(function DebtScreen({
         onSelect={day => updateDetailDraft(prev => ({ ...prev, dueDay: day === null ? '' : String(day) }))}
         onClose={() => setShowDetailDuePicker(false)}
       />
+      ) : null}
 
+      {showPromoPicker ? (
       <CalendarDatePickerModal
-        visible={showPromoPicker} value={detailDraft.promoEndDate} timeZone={householdTimeZone} title="Promo ends" allowClear onSelect={date => updateDetailDraft(prev => ({ ...prev, promoEndDate: date }))} onClose={() => setShowPromoPicker(false)}
+        visible value={detailDraft.promoEndDate} timeZone={householdTimeZone} title="Promo ends" allowClear onSelect={date => updateDetailDraft(prev => ({ ...prev, promoEndDate: date }))} onClose={() => setShowPromoPicker(false)}
       />
-      <CalendarDatePickerModal visible={showStatementPicker} value={shieldDraft.statement} timeZone={householdTimeZone} title="Statement date" allowClear onSelect={date => updateShield({ statement: date })} onClose={() => setShowStatementPicker(false)} />
+      ) : null}
+      {showStatementPicker ? (
+      <CalendarDatePickerModal visible value={shieldDraft.statement} timeZone={householdTimeZone} title="Statement date" allowClear onSelect={date => updateShield({ statement: date })} onClose={() => setShowStatementPicker(false)} />
+      ) : null}
+      {showDetailRenewalPicker ? (
       <CalendarDatePickerModal
-        visible={showDetailRenewalPicker}
+        visible
         value={detailDraft.annualFeeNextDate}
         timeZone={householdTimeZone}
         title="Annual fee next renewal"
@@ -3264,8 +3295,10 @@ export const DebtScreen = memo(function DebtScreen({
         onSelect={date => updateDetailDraft(prev => ({ ...prev, annualFeeNextDate: date }))}
         onClose={() => setShowDetailRenewalPicker(false)}
       />
+      ) : null}
 
-      <AdaptiveModal visible={!!deleteConfirmDebt} transparent animationType="fade" onRequestClose={() => setDeleteConfirmDebt(null)}>
+      {deleteConfirmDebt ? (
+      <AdaptiveModal visible transparent animationType="fade" onRequestClose={() => setDeleteConfirmDebt(null)}>
         <TouchableWithoutFeedback onPress={() => setDeleteConfirmDebt(null)}>
           <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
             <TouchableWithoutFeedback>
@@ -3331,12 +3364,14 @@ export const DebtScreen = memo(function DebtScreen({
           </View>
         </TouchableWithoutFeedback>
       </AdaptiveModal>
+      ) : null}
 
 
 
       {selected && detailTransaction ? renderTransactionDetails?.(detailTransaction, () => setDetailTransaction(null)) : null}
       {selected && canEdit && showAccountTxModal ? renderAccountAddTransaction?.(selected, closeAccountTxModal) : null}
     </AdaptiveModal>
+    ) : null}
     {showOneTimeDatePicker ? (
       <CalendarDatePickerModal
         visible
@@ -3348,8 +3383,9 @@ export const DebtScreen = memo(function DebtScreen({
       />
     ) : null}
     {!selected ? informationSheet : null}
+    {unifiedAddOpen ? (
     <UnifiedAccountEditorModal
-      visible={unifiedAddOpen}
+      visible
       initialFilter={filter}
       activeDebtCount={activeAccounts.length}
       trackingMode={trackingMode}
@@ -3363,6 +3399,7 @@ export const DebtScreen = memo(function DebtScreen({
       onFallbackDebtAdd={onAdd}
       onUpsertCashAccount={onUpsertCashAccount}
     />
+    ) : null}
     </>
   );
 });

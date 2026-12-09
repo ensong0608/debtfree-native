@@ -489,8 +489,8 @@ function BudgetScreenInner({
     };
   }, [data.debts, recurringBills, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, budgetDebtAccounts, budgetBills, currencyCode, trackingMode]);
   const debtCommitment = useMemo(
-    () => selectDebtPlanBreakdown(budgetDebtAccounts, data.extraMonthlyPayment, currencyCode),
-    [budgetDebtAccounts, data.extraMonthlyPayment, currencyCode],
+    () => selectDebtPlanBreakdown(budgetDebtAccounts, 0, currencyCode),
+    [budgetDebtAccounts, currencyCode],
   );
   const annualFeeReserve = useMemo(
     () => summarizeAnnualCardFeesMonthly(budgetDebtAccounts, currencyCode),
@@ -550,28 +550,30 @@ function BudgetScreenInner({
   const todayStr = currentHouseholdDate(effectiveTimeZone);
   const [forecastHorizon, setForecastHorizon] = useState<30 | 60 | 90>(30);
   const forecast = useMemo(
-    () => buildForecastPaydayWindows({
-      todayDate: todayStr,
-      horizonDays: forecastHorizon,
-      primaryIncomeAmount: data.primaryIncomeAmount ?? 0,
-      primaryIncomeName: data.primaryIncomeName,
-      primaryPayFrequency: data.primaryPayFrequency,
-      primaryPaydayDate: data.primaryPaydayDate,
-      primarySemiMonthlyDays: data.primarySemiMonthlyDays,
-      additionalIncomes: data.additionalIncomes,
-      recurringBills,
-      debts: data.debts,
-      transactions,
-      currencyCode,
-      irregularBillScheduleByBillId: data.irregularBillScheduleByBillId,
-      obligationSchedules: data.obligationSchedules,
-      loanBillPairingByDebtId: data.loanBillPairingByDebtId,
-      archivedPaidOffDebtIds: data.archivedPaidOffDebtIds,
-      historicalBillIdsByDebtId,
-      excludedObligationDebtIds,
-      excludedObligationBillIds,
-    }),
-    [todayStr, forecastHorizon, data.primaryIncomeAmount, data.primaryIncomeName, data.primaryPayFrequency, data.primaryPaydayDate, data.primarySemiMonthlyDays, data.additionalIncomes, recurringBills, data.debts, transactions, currencyCode, data.irregularBillScheduleByBillId, data.obligationSchedules, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
+    () => (budgetSection === 'Forecast'
+      ? buildForecastPaydayWindows({
+          todayDate: todayStr,
+          horizonDays: forecastHorizon,
+          primaryIncomeAmount: data.primaryIncomeAmount ?? 0,
+          primaryIncomeName: data.primaryIncomeName,
+          primaryPayFrequency: data.primaryPayFrequency,
+          primaryPaydayDate: data.primaryPaydayDate,
+          primarySemiMonthlyDays: data.primarySemiMonthlyDays,
+          additionalIncomes: data.additionalIncomes,
+          recurringBills,
+          debts: data.debts,
+          transactions,
+          currencyCode,
+          irregularBillScheduleByBillId: data.irregularBillScheduleByBillId,
+          obligationSchedules: data.obligationSchedules,
+          loanBillPairingByDebtId: data.loanBillPairingByDebtId,
+          archivedPaidOffDebtIds: data.archivedPaidOffDebtIds,
+          historicalBillIdsByDebtId,
+          excludedObligationDebtIds,
+          excludedObligationBillIds,
+        })
+      : null),
+    [budgetSection, todayStr, forecastHorizon, data.primaryIncomeAmount, data.primaryIncomeName, data.primaryPayFrequency, data.primaryPaydayDate, data.primarySemiMonthlyDays, data.additionalIncomes, recurringBills, data.debts, transactions, currencyCode, data.irregularBillScheduleByBillId, data.obligationSchedules, data.loanBillPairingByDebtId, data.archivedPaidOffDebtIds, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
   );
   const reserveBills = useMemo(() => activeRecurringBills.map(bill => ({ ...bill, amount: calculateBillMonthlyReserveSafe(bill.amount, data.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly') })), [activeRecurringBills, data.irregularBillScheduleByBillId]);
   const cashflow = useMemo(
@@ -1690,17 +1692,19 @@ function BudgetScreenInner({
       onAdd={canEdit && budgetSection === 'Budget' && !showAddBillModal && !endBillResult && !budgetAddPage && !budgetLoanSheet && !newAccountType && !capKey && !showIncomeModal ? () => setBudgetAddPage('categories') : undefined}
       addLabel="Add Budget"
       renderSegment={segment => (segment === 'Forecast' ? (
-        <ForecastTimeline
-          forecast={forecast}
-          safeExtraAmount={trackingMode !== 'assets' && paydayConfidenceEnabled && onOpenPaydaySimulate ? paydaySafeExtraAmount : null}
-          onOpenPaydaySimulate={onOpenPaydaySimulate}
-          currencySymbol={currencySymbol}
-          onChangeHorizon={setForecastHorizon}
-          onOpenBudgetMonth={month => {
-            setSpendingMonth(month);
-            setBudgetSection('Budget');
-          }}
-        />
+        forecast ? (
+          <ForecastTimeline
+            forecast={forecast}
+            safeExtraAmount={trackingMode !== 'assets' && paydayConfidenceEnabled && onOpenPaydaySimulate ? paydaySafeExtraAmount : null}
+            onOpenPaydaySimulate={onOpenPaydaySimulate}
+            currencySymbol={currencySymbol}
+            onChangeHorizon={setForecastHorizon}
+            onOpenBudgetMonth={month => {
+              setSpendingMonth(month);
+              setBudgetSection('Budget');
+            }}
+          />
+        ) : null
       ) : segment === 'Expense' ? renderExpenseSegment() : (
         <>
           {statusNotices}
@@ -1957,15 +1961,13 @@ function BudgetScreenInner({
                           </View>
                         </View>
                         <Text numberOfLines={1} style={ui.small}>
-                            {isDebt
-                              ? (debtCommitment.cardsExtra > 0 ? 'Min. + extra' : 'Minimums')
-                              : isOtherDebt
-                                ? (debtCommitment.otherDebtsExtra > 0 ? 'Min. + extra' : 'Minimums')
-                                : item.count > 0
-                                  ? (matchingUnifiedLoans.length > 0
-                                      ? `${item.count} active ${item.count === 1 ? 'item' : 'items'}`
-                                      : `${item.count} active bill${item.count > 1 ? 's' : ''}`)
-                                  : 'No bills added yet · tap + to add one'}
+                            {isDebt || isOtherDebt
+                              ? 'Minimums'
+                              : item.count > 0
+                                ? (matchingUnifiedLoans.length > 0
+                                    ? `${item.count} active ${item.count === 1 ? 'item' : 'items'}`
+                                    : `${item.count} active bill${item.count > 1 ? 's' : ''}`)
+                                : 'No bills added yet · tap + to add one'}
                         </Text>
                       </View>
                     </View>
@@ -2012,23 +2014,7 @@ function BudgetScreenInner({
                               </View>
                             </Pressable>
                           ))}
-                          {debtCommitment.cardsExtra > 0 ? (
-                            <Pressable
-                              accessibilityRole={onOpenStrategy ? 'button' : undefined}
-                              accessibilityLabel="Edit payoff plan"
-                              disabled={!onOpenStrategy}
-                              onPress={() => onOpenStrategy?.()}
-                              style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, gap: 8 }]}
-                            >
-                              <View style={{ flex: 1, minWidth: 0 }}>
-                                <Text style={ui.text}>Planned Extra</Text>
-                                {onOpenStrategy ? (
-                                  <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>Edit payoff plan →</Text>
-                                ) : null}
-                              </View>
-                              <AmountText style={ui.value} value={formatCurrency(debtCommitment.cardsExtra, currencySymbol)} />
-                            </Pressable>
-                          ) : onOpenStrategy ? (
+                          {onOpenStrategy ? (
                             <Pressable
                               accessibilityRole="button"
                               accessibilityLabel="Edit payoff plan"
@@ -2062,23 +2048,6 @@ function BudgetScreenInner({
                               </View>
                             </Pressable>
                           ))}
-                          {debtCommitment.otherDebtsExtra > 0 ? (
-                            <Pressable
-                              accessibilityRole={onOpenStrategy ? 'button' : undefined}
-                              accessibilityLabel="Edit payoff plan"
-                              disabled={!onOpenStrategy}
-                              onPress={() => onOpenStrategy?.()}
-                              style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, gap: 8 }]}
-                            >
-                              <View style={{ flex: 1, minWidth: 0 }}>
-                                <Text style={ui.text}>Planned Extra</Text>
-                                {onOpenStrategy ? (
-                                  <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>Edit payoff plan →</Text>
-                                ) : null}
-                              </View>
-                              <AmountText style={ui.value} value={formatCurrency(debtCommitment.otherDebtsExtra, currencySymbol)} />
-                            </Pressable>
-                          ) : null}
                         </>
                       ) : (
                         <>
@@ -2293,6 +2262,9 @@ function BudgetScreenInner({
             /> : null}
       {/* Add recurring spending modal */}
       {(() => {
+        const showBillSheet = showAddBillModal || endBillResult !== null;
+        const showBudgetAddSheet = budgetAddPage !== null && !showAddBillModal && !endBillResult && !newAccountType && !capKey && !showIncomeModal;
+        if (!showBillSheet && budgetLoanSheet === null && !showBudgetAddSheet) return null;
         const groupedCardStyle = {
           borderRadius: 16,
           borderWidth: 1,
@@ -2361,6 +2333,7 @@ function BudgetScreenInner({
 
         return (
           <>
+            {(showAddBillModal || endBillResult !== null) ? (
             <SheetModal
               visible={showAddBillModal || endBillResult !== null}
               onClose={endBillResult ? closeEndBillResult : closeBillModal}
@@ -2683,6 +2656,7 @@ function BudgetScreenInner({
                   </Pressable>
                 ) : null}
 
+                {showBillCategoryPicker ? (
                 <AdaptiveModal visible={showBillCategoryPicker} transparent animationType="fade" onRequestClose={() => setShowBillCategoryPicker(false)}>
                   <TouchableWithoutFeedback onPress={() => setShowBillCategoryPicker(false)}>
                     <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
@@ -2737,7 +2711,9 @@ function BudgetScreenInner({
                     </View>
                   </TouchableWithoutFeedback>
                 </AdaptiveModal>
+                ) : null}
 
+                {showBillDuePicker ? (
                 <DueDayPickerModal
                   visible={showBillDuePicker}
                   value={parsedBillDueDay}
@@ -2748,6 +2724,8 @@ function BudgetScreenInner({
                   }}
                   onClose={() => setShowBillDuePicker(false)}
                 />
+                ) : null}
+                {showBillNextDuePicker ? (
                 <CalendarDatePickerModal
                   visible={showBillNextDuePicker}
                   value={billNextDueDate}
@@ -2758,9 +2736,12 @@ function BudgetScreenInner({
                   onSelect={setBillNextDueDate}
                   onClose={() => setShowBillNextDuePicker(false)}
                 />
+                ) : null}
               </View>}
             </SheetModal>
+            ) : null}
 
+            {budgetLoanSheet !== null ? (
             <SheetModal
               visible={budgetLoanSheet !== null}
               onClose={() => setBudgetLoanSheet(null)}
@@ -2836,7 +2817,9 @@ function BudgetScreenInner({
                 );
               })() : null}
             </SheetModal>
+            ) : null}
 
+            {budgetAddPage !== null && !showAddBillModal && !endBillResult && !newAccountType && !capKey && !showIncomeModal ? (
             <SheetModal
               visible={budgetAddPage !== null && !showAddBillModal && !endBillResult && !newAccountType && !capKey && !showIncomeModal}
               onClose={dismissBudgetAddFlow}
@@ -2887,6 +2870,7 @@ function BudgetScreenInner({
                 </View>
               </View>
             </SheetModal>
+            ) : null}
           </>
         );
       })()}
@@ -2910,6 +2894,7 @@ function BudgetScreenInner({
         />
       ) : null}
 
+      {capKey !== null ? (
       <SheetModal visible={capKey !== null} onClose={closeSpendingLimit} contentSized>
         <View style={{ gap: 12 }}>
           <SheetFormHeader
@@ -2970,6 +2955,8 @@ function BudgetScreenInner({
           </Pressable>
         </View>
       </SheetModal>
+      ) : null}
+      {showIncomeModal ? (
       <SheetModal
         visible={showIncomeModal}
         onClose={closeIncomeEditor}
@@ -3109,6 +3096,8 @@ function BudgetScreenInner({
           </View>
         </View>
       </SheetModal>
+      ) : null}
+      {showIncomePaydayPicker ? (
       <CalendarDatePickerModal
         visible={showIncomePaydayPicker}
         value={incomePaydayDate}
@@ -3119,7 +3108,9 @@ function BudgetScreenInner({
         onSelect={setIncomePaydayDate}
         onClose={() => setShowIncomePaydayPicker(false)}
       />
+      ) : null}
 
+      {confirmEndBill !== null ? (
       <ConfirmModal
         visible={confirmEndBill !== null}
         title="End recurring item and remove future entries?"
@@ -3167,9 +3158,11 @@ function BudgetScreenInner({
           });
         }}
       />
+      ) : null}
 
 
 
+      {confirmRemoveIncome ? (
       <ConfirmModal
         visible={confirmRemoveIncome}
         title="Remove income source?"
@@ -3182,6 +3175,7 @@ function BudgetScreenInner({
           void removeIncome();
         }}
       />
+      ) : null}
     </FinancialScreen>
   );
 }

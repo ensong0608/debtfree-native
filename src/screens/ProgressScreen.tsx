@@ -61,6 +61,34 @@ import { DEFAULT_TAB_UI_PREFERENCES, useProgressUiPreferences, useSetTabUiPrefer
 
 const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
+const EMPTY_DEBTS: DebtItem[] = [];
+const EMPTY_BILLS: RecurringBill[] = [];
+const EMPTY_TRANSACTIONS: LedgerTransaction[] = [];
+const EMPTY_MILESTONES: ReturnType<typeof calculateMilestones> = [];
+const EMPTY_TRENDS: ReturnType<typeof calculateMonthlyCashflowTrends> = [];
+const EMPTY_ACTIVITIES: ReturnType<typeof calculateAccountActivities> = [];
+const EMPTY_UTILIZATION: ReturnType<typeof calculateCreditUtilization> = {
+  totalLimit: 0,
+  totalUsed: 0,
+  availableCredit: 0,
+  utilizationPercent: 0,
+  trackedCardsCount: 0,
+  totalCardsCount: 0,
+  statusBand: 'unavailable',
+};
+const EMPTY_RUNWAY: ReturnType<typeof calculateEmergencyFundRunway> = {
+  liquidCash: 0,
+  monthlyCoreEssentials: 0,
+  runwayMonths: null,
+  status: 'no_essentials',
+};
+const EMPTY_ALL_BALANCE_ACTIVITY: ReturnType<typeof summarizeAllBalanceActivity> = {
+  totalPayments: 0,
+  appliedPrincipal: 0,
+  principalStatus: 'unavailable',
+  netBalanceChange: 0,
+  hasActiveDebt: false,
+};
 
 const longMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const monthOnlyFmt = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' });
@@ -224,6 +252,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   currencySymbol = '$',
   currencyCode = 'USD',
   plannedMonthlyPayment,
+  extraMonthlyPayment,
   archivedPaidOffDebtIds = [],
   strategy,
   householdTimeZone,
@@ -256,6 +285,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   currencySymbol?: string;
   currencyCode?: string;
   plannedMonthlyPayment?: number;
+  extraMonthlyPayment?: number | null;
   archivedPaidOffDebtIds?: readonly string[];
   strategy?: PayoffStrategy;
   householdTimeZone?: string;
@@ -315,9 +345,6 @@ export const ProgressScreen = memo(function ProgressScreen({
 
   const today = currentHouseholdDate(householdTimeZone);
   const currentMonth = today.slice(0, 7) as `${number}-${number}`;
-  // The finance inputs are immutable props; preserve this memo even when the compiler cannot infer that.
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization
-  const monthlyCheckIn = useMemo(() => calculateHouseholdMonthlyCheckIn({ month: currentMonth, monthlyIncome, transactions, debts, recurringBills, savingsGoals, loanBillPairingByDebtId, archivedPaidOffDebtIds, historicalBillIdsByDebtId, memberCount: householdMemberCount, householdName, currencyCode }), [currentMonth, monthlyIncome, transactions, debts, recurringBills, savingsGoals, loanBillPairingByDebtId, archivedPaidOffDebtIds, historicalBillIdsByDebtId, householdMemberCount, householdName, currencyCode]);
   const currentYear = Number(today.slice(0, 4));
   const selectedPeriod = period === 'current_month' ? currentMonth
     : period === 'previous_month' ? getPreviousMonthString(currentMonth) as `${number}-${number}`
@@ -353,17 +380,88 @@ export const ProgressScreen = memo(function ProgressScreen({
     return { overviewDebts, overviewDebtById, activeProgressDebts, overviewTransactions, hasPending };
   }, [debts, archivedPaidOffDebtIds, transactions]);
 
-  const summary = useMemo(
-    () => calculateActivitySummary({
-      transactions: overviewTransactions,
-      debts: overviewDebts,
-      period: selectedPeriod,
-      today,
+  const isZeroDebtMode = useMemo(
+    () => Boolean(financeRecordsVerified) && debts.every(debt => debt.balance <= 0 || isPaidOffAccountArchived(debt, archivedPaidOffDebtIds)),
+    [financeRecordsVerified, debts, archivedPaidOffDebtIds],
+  );
+  const creditCards = useMemo(
+    () => activeProgressDebts.filter(debt => debt.category === 'Credit card'),
+    [activeProgressDebts],
+  );
+  const hideUtilization = trackingMode === 'assets' || (trackingMode === 'all' && creditCards.length === 0);
+  const effectiveTab: 'Snapshot' | 'Utilization' | 'Milestones' =
+    hideUtilization && tab === 'Utilization' ? 'Snapshot' : tab;
+  const isSnapshotTab = effectiveTab === 'Snapshot';
+  const isUtilizationTab = effectiveTab === 'Utilization';
+  const isMilestonesTab = effectiveTab === 'Milestones';
+  const isZeroDebtSnapshot = isSnapshotTab && trackingMode !== 'debt' && isZeroDebtMode;
+  const needsLegacySnapshotOverview = isSnapshotTab && isZeroDebtMode;
+  const needsMonthlyCheckIn =
+    isZeroDebtSnapshot &&
+    (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts);
+
+  const monthlyCheckIn = useMemo(
+    () =>
+      needsMonthlyCheckIn
+        ? calculateHouseholdMonthlyCheckIn({
+            month: currentMonth,
+            monthlyIncome,
+            transactions,
+            debts,
+            recurringBills,
+            savingsGoals,
+            loanBillPairingByDebtId,
+            archivedPaidOffDebtIds,
+            historicalBillIdsByDebtId,
+            memberCount: householdMemberCount,
+            householdName,
+            currencyCode,
+          })
+        : null,
+    [
+      needsMonthlyCheckIn,
+      currentMonth,
+      monthlyIncome,
+      transactions,
+      debts,
+      recurringBills,
+      savingsGoals,
+      loanBillPairingByDebtId,
+      archivedPaidOffDebtIds,
+      historicalBillIdsByDebtId,
+      householdMemberCount,
+      householdName,
       currencyCode,
-    }),
-    [overviewTransactions, overviewDebts, selectedPeriod, today, currencyCode],
+    ],
+  );
+
+  const summary = useMemo(
+    () =>
+      needsLegacySnapshotOverview
+        ? calculateActivitySummary({
+            transactions: overviewTransactions,
+            debts: overviewDebts,
+            period: selectedPeriod,
+            today,
+            currencyCode,
+          })
+        : {
+            period: selectedPeriod,
+            totalPayments: 0,
+            nonMortgagePayments: 0,
+            principalReduction: 0,
+            newSpending: 0,
+            totalInterestAndFees: 0,
+            totalAdjustments: 0,
+            netBalanceChange: 0,
+            debtPaidDown: 0,
+            accountsPaidOffCount: null,
+            transactionsCount: 0,
+          },
+    [needsLegacySnapshotOverview, overviewTransactions, overviewDebts, selectedPeriod, today, currencyCode],
   );
   const movementTotal = useMemo(() => {
+    if (!needsLegacySnapshotOverview) return 0;
     let totalMinor = 0;
     for (const tx of filterTransactionsByPeriod(overviewTransactions, selectedPeriod, today)) {
       const debt = tx.accountId === null ? undefined : overviewDebtById.get(tx.accountId);
@@ -371,25 +469,33 @@ export const ProgressScreen = memo(function ProgressScreen({
       totalMinor += calculateTransactionBalanceDelta(tx, debt.category).minorUnits;
     }
     return moneyToMajor(makeMoney(currencyCode, totalMinor));
-  }, [overviewTransactions, overviewDebtById, selectedPeriod, today, currencyCode]);
+  }, [needsLegacySnapshotOverview, overviewTransactions, overviewDebtById, selectedPeriod, today, currencyCode]);
   const accountActivities = useMemo(
-    () => calculateAccountActivities({
-      transactions: overviewTransactions,
-      debts: activeProgressDebts,
-      period: selectedPeriod,
-      today,
-      currencyCode,
-    }),
-    [overviewTransactions, activeProgressDebts, selectedPeriod, today, currencyCode],
+    () =>
+      needsLegacySnapshotOverview
+        ? calculateAccountActivities({
+            transactions: overviewTransactions,
+            debts: activeProgressDebts,
+            period: selectedPeriod,
+            today,
+            currencyCode,
+          })
+        : EMPTY_ACTIVITIES,
+    [needsLegacySnapshotOverview, overviewTransactions, activeProgressDebts, selectedPeriod, today, currencyCode],
+  );
+  const utilization = useMemo(
+    () => (isUtilizationTab ? calculateCreditUtilization(activeProgressDebts, currencyCode) : EMPTY_UTILIZATION),
+    [isUtilizationTab, activeProgressDebts, currencyCode],
   );
   const {
     paidOffDebts,
-    utilization,
     milestones,
   } = useMemo(() => {
+    if (!isMilestonesTab) {
+      return { paidOffDebts: EMPTY_DEBTS, milestones: EMPTY_MILESTONES };
+    }
     const paidOffDebts = debts.filter(debt => isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
     const archivedUtilizationDebtIds = paidOffDebts.map(debt => debt.id);
-    const utilization = calculateCreditUtilization(activeProgressDebts, currencyCode);
     const milestones = calculateMilestones({
       debts,
       transactions,
@@ -397,8 +503,8 @@ export const ProgressScreen = memo(function ProgressScreen({
       excludedUtilizationDebtIds: archivedUtilizationDebtIds,
       archivedPaidOffDebtIds,
     });
-    return { paidOffDebts, utilization, milestones };
-  }, [debts, archivedPaidOffDebtIds, activeProgressDebts, transactions, currencyCode]);
+    return { paidOffDebts, milestones };
+  }, [isMilestonesTab, debts, archivedPaidOffDebtIds, transactions, currencyCode]);
 
   const fallbackPlanned = activeProgressDebts
     .filter(d => d.balance > 0)
@@ -475,37 +581,42 @@ export const ProgressScreen = memo(function ProgressScreen({
         };
 
   const currentGoal = milestones.find(item => item.id === 'credit_util_30');
-  const recorded = milestones.filter(item => item.id !== 'credit_util_30' && item.status !== 'locked');
-  const isZeroDebtMode = useMemo(
-    () => Boolean(financeRecordsVerified) && debts.every(debt => debt.balance <= 0 || isPaidOffAccountArchived(debt, archivedPaidOffDebtIds)),
-    [financeRecordsVerified, debts, archivedPaidOffDebtIds],
+  const recorded = useMemo(
+    () => milestones.filter(item => item.id !== 'credit_util_30' && item.status !== 'locked'),
+    [milestones],
   );
   const trendMonths = useMemo(() => recentMonthKeys(currentMonth, 4), [currentMonth]);
+  const needsDebtZeroMilestones = isMilestonesTab && trackingMode === 'debt' && isZeroDebtMode;
+  const needsCashflowTrends = needsDebtZeroMilestones || needsLegacySnapshotOverview;
   const cashflowTrends = useMemo(
     () =>
-      calculateMonthlyCashflowTrends({
-        months: trendMonths,
-        monthlyIncome,
-        transactions,
-        debts,
-        recurringBills,
-        loanBillPairingByDebtId,
-        archivedPaidOffDebtIds,
-        historicalBillIdsByDebtId,
-        currencyCode,
-      }),
-    [trendMonths, monthlyIncome, transactions, debts, recurringBills, loanBillPairingByDebtId, archivedPaidOffDebtIds, historicalBillIdsByDebtId, currencyCode],
+      needsCashflowTrends
+        ? calculateMonthlyCashflowTrends({
+            months: trendMonths,
+            monthlyIncome,
+            transactions,
+            debts,
+            recurringBills,
+            loanBillPairingByDebtId,
+            archivedPaidOffDebtIds,
+            historicalBillIdsByDebtId,
+            currencyCode,
+          })
+        : EMPTY_TRENDS,
+    [needsCashflowTrends, trendMonths, monthlyIncome, transactions, debts, recurringBills, loanBillPairingByDebtId, archivedPaidOffDebtIds, historicalBillIdsByDebtId, currencyCode],
   );
   const zeroDebtMilestones = useMemo(
     () =>
-      calculateZeroDebtMilestones({
-        trends: cashflowTrends,
-        transactions,
-        recurringBills,
-        monthlyIncome,
-        currentMonth,
-      }),
-    [cashflowTrends, transactions, recurringBills, monthlyIncome, currentMonth],
+      needsDebtZeroMilestones
+        ? calculateZeroDebtMilestones({
+            trends: cashflowTrends,
+            transactions,
+            recurringBills,
+            monthlyIncome,
+            currentMonth,
+          })
+        : EMPTY_MILESTONES,
+    [needsDebtZeroMilestones, cashflowTrends, transactions, recurringBills, monthlyIncome, currentMonth],
   );
   const activeMonthTrend = cashflowTrends.find(point => point.month === (selectedDate ? selectedPeriod : currentMonth))
     ?? cashflowTrends[cashflowTrends.length - 1];
@@ -514,10 +625,11 @@ export const ProgressScreen = memo(function ProgressScreen({
     [cashflowTrends],
   );
   const displayedPathMilestones = useMemo(() => {
+    if (!isMilestonesTab) return EMPTY_MILESTONES;
     if (!isZeroDebtMode) return recorded;
     const completedDebtMilestones = recorded.filter(item => item.status === 'completed');
     return [...zeroDebtMilestones, ...completedDebtMilestones];
-  }, [isZeroDebtMode, recorded, zeroDebtMilestones]);
+  }, [isMilestonesTab, isZeroDebtMode, recorded, zeroDebtMilestones]);
   const earnedCount = displayedPathMilestones.filter(item => item.status === 'completed').length;
   const inProgressCount = isZeroDebtMode
     ? displayedPathMilestones.filter(item => item.status === 'in_progress').length
@@ -530,8 +642,6 @@ export const ProgressScreen = memo(function ProgressScreen({
   const titleFor = (item: typeof milestones[number]) =>
     item.id === 'first_1000' ? 'First ' + formatCurrency(item.targetValue, currencySymbol) + ' paydown' : item.title;
 
-  const creditCards = activeProgressDebts.filter(debt => debt.category === 'Credit card');
-  const hideUtilization = trackingMode === 'assets' || (trackingMode === 'all' && creditCards.length === 0);
   useEffect(() => {
     if ((uiPreferences.progressSection as string) === 'Overview') {
       setUiPreferences(current => ({ ...current, progressSection: 'Snapshot' }));
@@ -542,7 +652,11 @@ export const ProgressScreen = memo(function ProgressScreen({
     }
   }, [hideUtilization, tab, setUiPreferences, uiPreferences.progressSection]);
 
+  const needsNonDebtMilestones = isMilestonesTab && trackingMode !== 'debt';
+  const needsScopedProgress = isZeroDebtSnapshot || needsNonDebtMilestones;
+
   const scopedAssetsBills = useMemo(() => {
+    if (!needsScopedProgress || trackingMode !== 'assets') return EMPTY_BILLS;
     const excludedBillIds = new Set<string>();
     for (const bill of recurringBills) {
       if (bill.paymentMethod === 'credit') excludedBillIds.add(bill.id);
@@ -560,32 +674,34 @@ export const ProgressScreen = memo(function ProgressScreen({
       if (inv.bill?.id) excludedBillIds.add(inv.bill.id);
     }
     return recurringBills.filter(bill => !excludedBillIds.has(bill.id));
-  }, [debts, recurringBills, loanBillPairingByDebtId, historicalBillIdsByDebtId, currencyCode]);
+  }, [needsScopedProgress, trackingMode, debts, recurringBills, loanBillPairingByDebtId, historicalBillIdsByDebtId, currencyCode]);
 
   const scopedProgressTransactions = useMemo(
     () =>
-      filterTransactionsForFocus(transactions, trackingMode, {
-        debts,
-        archivedPaidOffDebtIds,
-        recurringBills,
-        loanBillPairingByDebtId,
-        historicalBillIdsByDebtId,
-        currencyCode,
-      }),
-    [transactions, trackingMode, debts, archivedPaidOffDebtIds, recurringBills, loanBillPairingByDebtId, historicalBillIdsByDebtId, currencyCode],
+      needsScopedProgress
+        ? filterTransactionsForFocus(transactions, trackingMode, {
+            debts,
+            archivedPaidOffDebtIds,
+            recurringBills,
+            loanBillPairingByDebtId,
+            historicalBillIdsByDebtId,
+            currencyCode,
+          })
+        : EMPTY_TRANSACTIONS,
+    [needsScopedProgress, transactions, trackingMode, debts, archivedPaidOffDebtIds, recurringBills, loanBillPairingByDebtId, historicalBillIdsByDebtId, currencyCode],
   );
   const scopedProgressBills = useMemo(
     () => (trackingMode === 'assets' ? scopedAssetsBills : recurringBills),
     [trackingMode, scopedAssetsBills, recurringBills],
   );
   const scopedProgressDebts = useMemo(
-    () => (trackingMode === 'assets' ? ([] as DebtItem[]) : debts),
+    () => (trackingMode === 'assets' ? EMPTY_DEBTS : debts),
     [trackingMode, debts],
   );
 
   const outflowPeriod: 'month' | 'year' | 'lifetime' = lifetime ? 'lifetime' : selectedDate ? 'month' : 'year';
   const periodExpense = useMemo(() => {
-    if (trackingMode === 'debt') return { cashOutflow: 0, debtPayments: 0 };
+    if (!isZeroDebtSnapshot) return { cashOutflow: 0, debtPayments: 0 };
     const summarizeMonth = (month: string) =>
       summarizeMonthlyExpenses({
         month,
@@ -614,7 +730,7 @@ export const ProgressScreen = memo(function ProgressScreen({
     }
     return { cashOutflow: moneyToMajor(total), debtPayments: 0 };
   }, [
-    trackingMode,
+    isZeroDebtSnapshot,
     outflowPeriod,
     selectedPeriod,
     currencyCode,
@@ -640,7 +756,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   );
 
   const extraDebtPayments = useMemo(() => {
-    if (outflowPeriod !== 'month' || periodExpense.debtPayments <= 0) return 0;
+    if (!isZeroDebtSnapshot || outflowPeriod !== 'month' || periodExpense.debtPayments <= 0) return 0;
     return Math.min(periodExpense.debtPayments, calculateActualExtraCardPaymentsForMonth({
       month: selectedPeriod,
       debts: scopedProgressDebts,
@@ -648,23 +764,26 @@ export const ProgressScreen = memo(function ProgressScreen({
       currencyCode,
       bucketByPostingMonth: true,
     }));
-  }, [outflowPeriod, selectedPeriod, periodExpense.debtPayments, scopedProgressDebts, scopedProgressTransactions, currencyCode]);
+  }, [isZeroDebtSnapshot, outflowPeriod, selectedPeriod, periodExpense.debtPayments, scopedProgressDebts, scopedProgressTransactions, currencyCode]);
 
   const scopedTrends = useMemo(
     () =>
-      calculateMonthlyCashflowTrends({
-        months: trendMonths,
-        monthlyIncome: incomeConfigured ? monthlyIncome : 0,
-        bucketByCycleMonth: false,
-        transactions: scopedProgressTransactions,
-        debts: scopedProgressDebts,
-        recurringBills: scopedProgressBills,
-        loanBillPairingByDebtId,
-        archivedPaidOffDebtIds,
-        historicalBillIdsByDebtId,
-        currencyCode,
-      }),
+      needsScopedProgress
+        ? calculateMonthlyCashflowTrends({
+            months: trendMonths,
+            monthlyIncome: incomeConfigured ? monthlyIncome : 0,
+            bucketByCycleMonth: false,
+            transactions: scopedProgressTransactions,
+            debts: scopedProgressDebts,
+            recurringBills: scopedProgressBills,
+            loanBillPairingByDebtId,
+            archivedPaidOffDebtIds,
+            historicalBillIdsByDebtId,
+            currencyCode,
+          })
+        : EMPTY_TRENDS,
     [
+      needsScopedProgress,
       trendMonths,
       incomeConfigured,
       monthlyIncome,
@@ -690,26 +809,31 @@ export const ProgressScreen = memo(function ProgressScreen({
     () => cashAccounts.some(account => isLiquidCashType(account.accountType)),
     [cashAccounts],
   );
+  const needsScopedRunway = isZeroDebtSnapshot && hasLiquidCashAccount;
   const hasRunwayPairingIssue = useMemo(
     () =>
+      needsScopedRunway &&
       trackingMode === 'all' &&
       hasUnresolvedLegacyLoanLinks(
         auditLegacyLoanPairings({ debts, recurringBills, pairings: loanBillPairingByDebtId, currencyCode }),
       ),
-    [trackingMode, debts, recurringBills, loanBillPairingByDebtId, currencyCode],
+    [needsScopedRunway, trackingMode, debts, recurringBills, loanBillPairingByDebtId, currencyCode],
   );
   const scopedRunway = useMemo(
     () =>
-      calculateEmergencyFundRunway({
-        cashAccounts,
-        recurringBills: scopedProgressBills,
-        debts: scopedProgressDebts,
-        loanBillPairingByDebtId,
-        archivedPaidOffDebtIds,
-        irregularBillScheduleByBillId,
-        currencyCode,
-      }),
+      needsScopedRunway
+        ? calculateEmergencyFundRunway({
+            cashAccounts,
+            recurringBills: scopedProgressBills,
+            debts: scopedProgressDebts,
+            loanBillPairingByDebtId,
+            archivedPaidOffDebtIds,
+            irregularBillScheduleByBillId,
+            currencyCode,
+          })
+        : EMPTY_RUNWAY,
     [
+      needsScopedRunway,
       cashAccounts,
       scopedProgressBills,
       scopedProgressDebts,
@@ -720,12 +844,37 @@ export const ProgressScreen = memo(function ProgressScreen({
     ],
   );
 
+  const allHasPending = useMemo(() => {
+    if (trackingMode !== 'all') return false;
+    const trackedDebtIds = new Set(
+      debts
+        .filter(
+          debt =>
+            debt.category === 'Credit card' ||
+            debt.category === 'Personal loan' ||
+            debt.category === 'Auto loan' ||
+            debt.category === 'Mortgage',
+        )
+        .map(debt => debt.id),
+    );
+    return transactions.some(
+      tx => tx.isPending && tx.deletedAt === null && tx.accountId !== null && trackedDebtIds.has(tx.accountId),
+    );
+  }, [trackingMode, debts, transactions]);
+
+  const needsAllBalanceActivity = isZeroDebtSnapshot && trackingMode === 'all';
   const {
     allActiveBalanceDebts,
-    allBalanceTransactions,
     allAccountActivities,
     allBalanceActivity,
   } = useMemo(() => {
+    if (!needsAllBalanceActivity) {
+      return {
+        allActiveBalanceDebts: EMPTY_DEBTS,
+        allAccountActivities: EMPTY_ACTIVITIES,
+        allBalanceActivity: EMPTY_ALL_BALANCE_ACTIVITY,
+      };
+    }
     const nextDebts = debts.filter(
       debt =>
         debt.category === 'Credit card' ||
@@ -753,14 +902,17 @@ export const ProgressScreen = memo(function ProgressScreen({
     });
     return {
       allActiveBalanceDebts: nextActive,
-      allBalanceTransactions: nextTxs,
       allAccountActivities: nextActivities,
       allBalanceActivity: nextSummary,
     };
-  }, [debts, archivedPaidOffDebtIds, transactions, selectedPeriod, selectedDate, today, currencyCode]);
+  }, [needsAllBalanceActivity, debts, archivedPaidOffDebtIds, transactions, selectedPeriod, selectedDate, today, currencyCode]);
 
-  const activeSavingsGoals = useMemo(() => savingsGoals.filter(goal => goal.active), [savingsGoals]);
+  const activeSavingsGoals = useMemo(
+    () => (isMilestonesTab ? savingsGoals.filter(goal => goal.active) : EMPTY_SAVINGS_GOALS),
+    [isMilestonesTab, savingsGoals],
+  );
   const nonDebtMilestones = useMemo(() => {
+    if (!needsNonDebtMilestones) return EMPTY_MILESTONES;
     const verifiedZero = calculateZeroDebtMilestones({
       trends: scopedTrends,
       transactions: scopedProgressTransactions,
@@ -776,6 +928,7 @@ export const ProgressScreen = memo(function ProgressScreen({
       ? [...verifiedZero, ...debtItems]
       : verifiedZero;
   }, [
+    needsNonDebtMilestones,
     scopedTrends,
     scopedProgressTransactions,
     scopedProgressBills,
@@ -801,7 +954,10 @@ export const ProgressScreen = memo(function ProgressScreen({
         : effectivePathMilestones.filter(item => item.status === 'locked').length +
           (debts.length > 0 ? lockedHistory.length : 0);
   const effectiveNextUnlock = effectivePathMilestones.find(item => item.status === 'in_progress');
-  const advisor = calculateUtilizationAdvisor(creditCards, currencyCode);
+  const advisor = useMemo(
+    () => (isUtilizationTab ? calculateUtilizationAdvisor(creditCards, currencyCode) : null),
+    [isUtilizationTab, creditCards, currencyCode],
+  );
   const utilTargetCap = utilization.totalLimit * 0.3;
   const toReach30 = Math.max(0, utilization.totalUsed - utilTargetCap);
   const overallUtilStatus =
@@ -821,7 +977,7 @@ export const ProgressScreen = memo(function ProgressScreen({
     trackingMode === 'assets'
       ? false
       : trackingMode === 'all'
-        ? allBalanceTransactions.some(tx => tx.isPending && tx.deletedAt === null)
+        ? allHasPending
         : hasPending;
 
   const pendingNotice = effectiveHasPending ? (
@@ -1159,7 +1315,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                       },
                     ]
                   : []),
-                ...(monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts
+                ...(monthlyCheckIn && (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts)
                   ? [
                       {
                         id: 'monthly_check_in',
@@ -1415,7 +1571,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     },
                   ]
                 : []),
-              ...(isZeroDebtMode && (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts)
+              ...(isZeroDebtMode && (monthlyIncome > 0 || transactions.length > 0 || savingsGoals.length > 0 || hasCashAccounts) && monthlyCheckIn
                 ? [
                     {
                       id: 'monthly_check_in',
@@ -1566,6 +1722,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     historicalBillIdsByDebtId={historicalBillIdsByDebtId}
                     archivedPaidOffDebtIds={archivedPaidOffDebtIds}
                     plannedMonthlyPayment={plannedMonthlyPayment}
+                    extraMonthlyPayment={extraMonthlyPayment}
                     plannedMonthlyIncome={incomeConfigured && monthlyIncome > 0 ? monthlyIncome : null}
                     milestones={milestones}
                     onOpenAccountTransactions={onOpenAccountTransactions}

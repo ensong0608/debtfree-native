@@ -599,15 +599,25 @@ test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account 
   assert.match(homeSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
 });
 
-test('T-454c: History import preserves the action dial and fails closed for replay', () => {
+test('T-454c / T-459b: History import lives in the History + speed-dial, keeps lazy modal guards, and fails closed for replay', () => {
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   const modal = readFileSync(new URL('../src/components/StatementCatchUpModal.tsx', import.meta.url), 'utf8');
+  assert.match(tx, /const canShowTransactionActions = canEdit && tab === 'History' && !showAddForm && !showBulkAdd && !showStatementImport;/);
   const dial = tx.slice(tx.indexOf('fabMenuItems={canShowTransactionActions'), tx.indexOf('equalFabMenuItems', tx.indexOf('fabMenuItems={canShowTransactionActions')));
+  assert.match(dial, /label: 'Import Statement',\s*icon: 'layers',\s*onPress: \(\) => setShowStatementImport\(true\)/);
   assert.match(dial, /label: 'Bulk Add'/);
   assert.match(dial, /label: 'Add Transaction'/);
-  assert.doesNotMatch(dial, /Import/);
   const history = tx.slice(tx.indexOf('renderSegment={segment =>'), tx.indexOf('showAssetsHistoryTiles ? (', tx.indexOf('renderSegment={segment =>')));
-  assert.match(history, /\{canEdit \? <View[^]*accessibilityLabel="Import"/);
+  assert.doesNotMatch(history, /accessibilityLabel="Import"/);
+  assert.doesNotMatch(tx, /accessibilityLabel="Import"/);
+  assert.match(tx, /canEdit && showStatementImport \? <StatementCatchUpModal/);
+  assert.match(tx, /payTarget \? <ObligationPaySheet/);
+  assert.match(tx, /showBulkAdd && bulkDatePickerRowId !== null \? <CalendarDatePickerModal/);
+  assert.match(tx, /const scheduledAllRows = useMemo\(\s*\(\) =>\s*tab === 'Scheduled'/);
+  assert.match(tx, /const scheduledPlannedEvents = useMemo\(\s*\(\) =>\s*tab === 'Scheduled'/);
+  assert.match(tx, /const recurringCandidates = useMemo\(\s*\(\) => \(tab === 'History'/);
+  assert.match(tx, /const filtered = useMemo\(\s*\(\) => \(tab === 'History'/);
+  assert.match(tx, /const sorted = useMemo\(\s*\(\) => \(tab === 'History'/);
   assert.match(modal, /useCapability\('statement_catch_up'\)/);
   assert.match(modal, /pickStatementFile\(\)/);
   assert.match(modal, /Paste CSV/);
