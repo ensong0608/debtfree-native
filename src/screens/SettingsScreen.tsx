@@ -1,5 +1,6 @@
 import { TRACKING_MODE_OPTIONS } from '../tracking-mode';
 import { settingsFailureSnapshot } from '../settings-contract';
+import { getLocalNotificationPermissionStatus, loadPromoShieldRemindersEnabled, requestLocalNotificationPermission, resolvePromoShieldReminderState, savePromoShieldRemindersEnabled, type PermissionStatus } from '../notifications';
 import * as Crypto from 'expo-crypto';
 import {
   authenticateAppLock,
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  DeviceEventEmitter,
   BackHandler,
   Alert,
   Modal,
@@ -314,6 +316,23 @@ export function SettingsScreen({
     () => createSettingsStyles(palette, isLight, isInspire, accentColor, ctaBg, ctaFg),
     [palette, isLight, isInspire, accentColor, ctaBg, ctaFg],
   );
+  const [promoOptedIn, setPromoOptedIn] = useState(false);
+  const [promoPermission, setPromoPermission] = useState<PermissionStatus>('undetermined');
+  const [promoError, setPromoError] = useState(false);
+  const [promoBusy, setPromoBusy] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [enabled, permission] = await Promise.all([loadPromoShieldRemindersEnabled(userId), getLocalNotificationPermissionStatus()]);
+        if (!cancelled) { setPromoOptedIn(enabled); setPromoPermission(permission); setPromoError(false); setPromoBusy(false); }
+      } catch { if (!cancelled) { setPromoError(true); setPromoBusy(false); } }
+    };
+    void load();
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') void load(); });
+    return () => { cancelled = true; listener.remove(); };
+  }, [userId]);
+  const promoState = promoError ? 'transient_error' : resolvePromoShieldReminderState({ optedIn: promoOptedIn, permission: promoPermission });
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [lockConfig, setLockConfig] = useState<AppLockConfig | null>(null);
   const [lockLoadedUser, setLockLoadedUser] = useState<string | null>(null);
@@ -1308,6 +1327,27 @@ export function SettingsScreen({
     );
   };
 
+  const handleTogglePromoReminder = async () => {
+    if (promoBusy) return;
+    setPromoBusy(true);
+    try {
+      if (promoError) {
+        const [enabled, permission] = await Promise.all([loadPromoShieldRemindersEnabled(userId), getLocalNotificationPermissionStatus()]);
+        setPromoOptedIn(enabled); setPromoPermission(permission); setPromoError(false);
+        DeviceEventEmitter.emit('bitless.promoReminderChanged');
+        return;
+      }
+      const next = !promoOptedIn;
+      const permission = next && promoPermission === 'undetermined' ? await requestLocalNotificationPermission() : await getLocalNotificationPermissionStatus();
+      await savePromoShieldRemindersEnabled(userId, next);
+      setPromoOptedIn(next);
+      setPromoPermission(permission);
+      setPromoError(false);
+      DeviceEventEmitter.emit('bitless.promoReminderChanged');
+    } catch { setPromoError(true); }
+    finally { setPromoBusy(false); }
+  };
+
   const handleToggleNotification = async (
     key: 'upcomingReminders' | 'overdueAlerts' | 'milestonesAndProgress',
   ) => {
@@ -2128,6 +2168,13 @@ export function SettingsScreen({
               checked={onboardingData.notifications.overdueAlerts}
               disabled={savingPrefs || !canEdit}
               onToggle={() => void handleToggleNotification('overdueAlerts')}
+            />
+            <SettingSwitchRow
+              title="Promo Shield Reminders"
+              subtitle={promoState === 'opted_out' ? 'Off' : promoState === 'os_denied' ? 'OS Denied' : promoState === 'transient_error' ? 'Retry' : undefined}
+              checked={promoOptedIn}
+              disabled={promoBusy}
+              onToggle={() => void handleTogglePromoReminder()}
             />
             <SettingSwitchRow
               title="Milestones & progress"

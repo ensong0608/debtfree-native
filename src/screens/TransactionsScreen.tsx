@@ -1,3 +1,5 @@
+import { StatementCatchUpModal } from '../components/StatementCatchUpModal';
+import type { HouseholdContext } from '../household-context';
 import { PeriodDateSheet } from '../components/PeriodDateSheet';
 import { AdaptiveModal } from '../components/ModalOverlay';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -68,6 +70,9 @@ const LONG_MONTH_FMT = new Intl.DateTimeFormat(undefined, { month: 'long', year:
 const HISTORY_DATE_CACHE = new Map<string, string>();
 const HISTORY_PAGE_SIZE = 30;
 const EMPTY_BILL_ID_SET = new Set<string>();
+const EMPTY_SCHEDULED_ROWS: ScheduledObligationRow[] = [];
+const EMPTY_PLANNED_INSTALLMENTS: ReturnType<typeof getPlannedDebtInstallments> = [];
+const EMPTY_RECURRING_CANDIDATES: ReturnType<typeof detectRecurringCandidates> = [];
 
 const formatHistoryDate = (isoDate: string): string => {
   let formatted = HISTORY_DATE_CACHE.get(isoDate);
@@ -933,6 +938,7 @@ const ScheduledSegment = memo(function ScheduledSegment({
 
 export const TransactionsScreen = memo(function TransactionsScreen({
   userId,
+  householdContext,
   debts,
   cashAccounts = EMPTY_CASH_ACCOUNTS,
   savingsGoals = EMPTY_SAVINGS_GOALS,
@@ -975,6 +981,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   onOpenCashAccounts?: () => void;
   cardLayoutOwnerKey?: string;
   userId?: string;
+  householdContext?: HouseholdContext;
   initialTransactionId?: string | null;
   initialSection?: string;
   openAddTrigger?: number;
@@ -1013,6 +1020,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
 }) {
   const { isLight, isInspire, palette, ctaBg, ctaFg, trackingMode } = useNativeAppearance();
   const insets = useSafeAreaInsets();
+  const [showStatementImport, setShowStatementImport] = useState(false);
   const todayStr = useMemo(() => currentHouseholdDate(householdTimeZone), [householdTimeZone]);
   const currentMonthStr = useMemo(() => currentHouseholdMonth(householdTimeZone), [householdTimeZone]);
   const currentYear = todayStr.slice(0, 4);
@@ -1033,8 +1041,6 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     [transactions, trackingMode, debts, archivedPaidOffDebtIds, recurringBills, loanBillPairingByDebtId, historicalBillIdsByDebtId, currencyCode],
   );
   const [dismissedCandidates, setDismissedCandidates] = useState<string[]>([]);
-  const recurringCandidates = useMemo(() => detectRecurringCandidates(scopedTransactions, recurringBills), [scopedTransactions, recurringBills]);
-  const recurringCandidate = recurringCandidates.find(candidate => !dismissedCandidates.includes(candidate.payee.trim().toLowerCase()));
   const transactionsUi = useTransactionsUiPreferences();
   const shellSetUiPreferences = useSetTabUiPreferences();
   const [localUiPreferences, setLocalUiPreferences] = useState<TabUiPreferences>(() => ({
@@ -1057,6 +1063,11 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     const legacyTab = rawTab as string;
     if (legacyTab === 'Upcoming' || legacyTab === 'Forecast') updateUiPreferences({ transactionsSection: legacyTab === 'Upcoming' ? 'Scheduled' : 'History' });
   }, [rawTab, updateUiPreferences]);
+  const recurringCandidates = useMemo(
+    () => (tab === 'History' ? detectRecurringCandidates(scopedTransactions, recurringBills) : EMPTY_RECURRING_CANDIDATES),
+    [tab, scopedTransactions, recurringBills],
+  );
+  const recurringCandidate = recurringCandidates.find(candidate => !dismissedCandidates.includes(candidate.payee.trim().toLowerCase()));
   const [scheduledMonthOffset, setScheduledMonthOffset] = useState(0);
   const [scheduledDate, setScheduledDate] = useState<string | null>(null);
   const transactionsTypeFilters = uiPreferences.transactionsTypeFilters;
@@ -1288,24 +1299,26 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   );
   const scheduledAllRows = useMemo(
     () =>
-      getScheduledObligationRows({
-        debts: scopedDebts.filter(debt => !excludedObligationDebtIds.includes(debt.id)),
-        recurringBills: scopedRecurringBills,
-        transactions: scopedTransactions,
-        asOfDate: todayStr,
-        currencyCode,
-        schedules: obligationSchedules,
-        loanBillPairs,
-        historicalBillIdsByDebtId,
-        excludedBillIds: excludedObligationBillIds,
-        pastMonths: 12,
-      }),
-    [scopedDebts, scopedRecurringBills, scopedTransactions, todayStr, currencyCode, obligationSchedules, loanBillPairs, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
+      tab === 'Scheduled'
+        ? getScheduledObligationRows({
+            debts: scopedDebts.filter(debt => !excludedObligationDebtIds.includes(debt.id)),
+            recurringBills: scopedRecurringBills,
+            transactions: scopedTransactions,
+            asOfDate: todayStr,
+            currencyCode,
+            schedules: obligationSchedules,
+            loanBillPairs,
+            historicalBillIdsByDebtId,
+            excludedBillIds: excludedObligationBillIds,
+            pastMonths: 12,
+          })
+        : EMPTY_SCHEDULED_ROWS,
+    [tab, scopedDebts, scopedRecurringBills, scopedTransactions, todayStr, currencyCode, obligationSchedules, loanBillPairs, historicalBillIdsByDebtId, excludedObligationDebtIds, excludedObligationBillIds],
   );
 
   const scheduledPlannedEvents = useMemo(
     () =>
-      scheduledAllRows.length > 0
+      tab === 'Scheduled' && scheduledAllRows.length > 0
         ? getPlannedDebtInstallments({
             rows: scheduledAllRows,
             plans: debtPaymentSplitPlansByDebtId,
@@ -1314,8 +1327,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
             transactions: scopedTransactions,
             asOfDate: todayStr,
           })
-        : [],
-    [scheduledAllRows, debtPaymentSplitPlansByDebtId, billPaymentSplitPlansByBillId, historicalBillIdsByDebtId, scopedTransactions, todayStr],
+        : EMPTY_PLANNED_INSTALLMENTS,
+    [tab, scheduledAllRows, debtPaymentSplitPlansByDebtId, billPaymentSplitPlansByBillId, historicalBillIdsByDebtId, scopedTransactions, todayStr],
   );
 
   const openSplitForRow = useCallback((row: ScheduledObligationRow) => {
@@ -1501,8 +1514,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   }, [resolveAccountIds, currentMonthStr, identityLoanBillPairs, historicalBillIdsByDebtId, scopedTransactions, debtById, debtNamesById, cashAccountById, savingsGoalById, recurringBills, identityLoanBillEntries]);
 
   const filtered = useMemo(
-    () => filterHistoryTransactions(effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search),
-    [filterHistoryTransactions, effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search],
+    () => (tab === 'History' ? filterHistoryTransactions(effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search) : EMPTY_TRANSACTIONS),
+    [tab, filterHistoryTransactions, effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search],
   );
   const { totalPaymentsMinor, totalInterestFeesMinor } = useMemo(() => {
     let payments = 0;
@@ -1548,7 +1561,10 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     }),
   ], [effectiveTypes, effectiveAccountGroups, transactionsAccountIds, validAccountIds, accountQuickGroups, accountTypeGroups, updateUiPreferences]);
 
-  const sorted = useMemo(() => sortHistoryTransactions(filtered, sort), [filtered, sort]);
+  const sorted = useMemo(
+    () => (tab === 'History' ? sortHistoryTransactions(filtered, sort) : EMPTY_TRANSACTIONS),
+    [tab, filtered, sort],
+  );
 
   const historyFilterKey = `${dateFilter.scope}|${dateFilter.value}|${effectiveAccountGroups.join(',')}|${transactionsAccountIds.join(',')}|${effectiveTypes.join(',')}|${search}|${sort}`;
   const [visibleState, setVisibleState] = useState<{ filterKey: string; limit: number }>(() => ({
@@ -1759,7 +1775,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   const canPayBill = Boolean(onRecordBillPayment || onAddTransaction || onUpdateTransaction);
   const canSaveDebtSplit = Boolean(onSaveDebtPaymentSplitPlans);
   const canSaveBillSplit = Boolean(onSaveBillPaymentSplitPlans);
-  const canShowTransactionActions = canEdit && tab === 'History' && !showAddForm && !showBulkAdd;
+  const canShowTransactionActions = canEdit && tab === 'History' && !showAddForm && !showBulkAdd && !showStatementImport;
 
   return (
     <FinancialScreen
@@ -1778,6 +1794,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       onSettings={onSettings}
       onAdd={canShowTransactionActions ? openAddTransaction : undefined}
       fabMenuItems={canShowTransactionActions ? [
+        { key: 'import-statement', label: 'Import Statement', icon: 'layers', onPress: () => setShowStatementImport(true) },
         { key: 'bulk-add', label: 'Bulk Add', icon: 'calendar', onPress: openBulkAdd },
         { key: 'add-transaction', label: 'Add Transaction', icon: 'creditCard', onPress: openAddTransaction },
       ] : undefined}
@@ -2253,8 +2270,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         </SheetModal>
         );
       })() : null}
-      <CalendarDatePickerModal
-        visible={showBulkAdd && bulkDatePickerRowId !== null}
+      {showBulkAdd && bulkDatePickerRowId !== null ? <CalendarDatePickerModal
+        visible
         value={bulkRows.find(row => row.id === bulkDatePickerRowId)?.date ?? todayStr}
         defaultDate={todayStr}
         timeZone={householdTimeZone}
@@ -2266,7 +2283,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
           setBulkDatePickerRowId(null);
         }}
         onClose={() => setBulkDatePickerRowId(null)}
-      />
+      /> : null}
 
       {showFilters ? (
         <SheetModal visible onClose={() => { setShowFilters(false); setShowSpecificAccountPicker(false); }} height={showSpecificAccountPicker ? '88%' : '72%'} closeLabel="Close filters" footer={(
@@ -2584,7 +2601,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
           }}
         />
       ) : null}
-      <ObligationPaySheet
+      {canEdit && showStatementImport ? <StatementCatchUpModal key={`${userId}:${householdContext?.householdId}:${householdContext?.membershipVersion}`} visible={showStatementImport} onClose={() => setShowStatementImport(false)} userId={userId} householdContext={householdContext} debts={debts} cashAccounts={cashAccounts} transactions={transactions} currencyCode={currencyCode} onAddTransaction={onAddTransaction} /> : null}
+      {payTarget ? <ObligationPaySheet
         target={payTarget}
         onClose={() => setPayTarget(null)}
         transactions={scopedTransactions}
@@ -2599,7 +2617,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         onAddTransaction={onAddTransaction}
         onUpdateTransaction={onUpdateTransaction}
         readOnly={!canEdit}
-      />
+      /> : null}
     </FinancialScreen>
   );
 });

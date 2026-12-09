@@ -7,8 +7,9 @@ import {
 } from '../onboarding-domain';
 import { getCurrency } from './currencies';
 import { moneyFromMajor, type Money } from './money';
-import { calculateTransactionBalanceDelta, type LedgerTransaction } from './ledger';
+import { calculateTransactionBalanceDelta, isPaidOffAccountArchived, type LedgerTransaction } from './ledger';
 import type { ScheduledObligationRow } from './payment-matching';
+import type { MonthlyFollowThroughEntry } from './v5-extensions';
 
 export type AccountHealthSummary = {
   tone: 'positive' | 'caution' | 'neutral';
@@ -353,6 +354,7 @@ export function resolveFirstTrackedMonth(
   transactions: readonly LedgerTransaction[],
   debts: readonly DebtItem[],
   currentMonth: string,
+  monthlyFollowThroughByMonth?: Readonly<Record<string, MonthlyFollowThroughEntry>>,
 ): string {
   monthDate(currentMonth, 'currentMonth');
   const debtById = new Map(debts.map(debt => [debt.id, debt]));
@@ -362,7 +364,43 @@ export function resolveFirstTrackedMonth(
     if (txMonth === null || txMonth > currentMonth || !isConfirmedDebtTransaction(tx, debtById)) continue;
     if (earliestMonth === null || txMonth < earliestMonth) earliestMonth = txMonth;
   }
+  for (const [month, entry] of Object.entries(monthlyFollowThroughByMonth ?? {})) {
+    if (entry.goalKind !== 'debt_extra' || month > currentMonth) continue;
+    try { monthDate(month, 'agreement month'); } catch { continue; }
+    if (earliestMonth === null || month < earliestMonth) earliestMonth = month;
+  }
   return earliestMonth ?? currentMonth;
+}
+
+/** Extra payments assigned to a billing cycle, independent of posting month. */
+export function calculateMonthlyCycleExtraMinorUnits(transactions: readonly LedgerTransaction[], debts: readonly DebtItem[], month: string, currencyCode: string): number {
+  monthDate(month, 'month');
+  const paid = new Map<string, number>();
+  const debtById = new Map(debts.map(debt => [debt.id, debt]));
+  for (const tx of transactions) {
+    if (tx.category !== 'payment' || !isConfirmedDebtTransaction(tx, debtById) || (tx.appliesToDate ?? tx.date).slice(0, 7) !== month) continue;
+    const id = tx.accountId!;
+    paid.set(id, (paid.get(id) ?? 0) + minorUnits(tx.amount, currencyCode));
+  }
+  let extra = 0;
+  for (const [id, amount] of paid) {
+    extra += Math.max(0, amount - moneyFromMajor(Math.max(0, debtById.get(id)!.minimumPayment), currencyCode).minorUnits);
+  }
+  return extra;
+}
+
+export function evaluateMonthlyFollowThrough(entry: MonthlyFollowThroughEntry, actualMinorUnits: number): 'met' | 'ahead' | 'short' {
+  return actualMinorUnits === entry.targetMinorUnits ? 'met' : actualMinorUnits > entry.targetMinorUnits ? 'ahead' : 'short';
+}
+
+export function calculateMonthlyNetSavedMinorUnits(transactions: readonly LedgerTransaction[], month: string, savingsGoalId?: string | null): number {
+  monthDate(month, 'month');
+  return transactions.reduce((total, tx) => {
+    if (tx.isPending || tx.deletedAt !== null || tx.date.slice(0, 7) !== month || (savingsGoalId != null && tx.savingsGoalId !== savingsGoalId)) return total;
+    if (tx.category === 'goal_contribution') return total + tx.amount.minorUnits;
+    if (tx.category === 'goal_withdrawal') return total - tx.amount.minorUnits;
+    return total;
+  }, 0);
 }
 
 /** Selects the latest completed month with confirmed debt activity. */
@@ -403,4 +441,111 @@ export function resolveSnapshotAccountPaymentLabel(params: {
     }
   }
   return null;
+}
+
+export type SnapshotPaidDownScope = 'credit_cards' | 'non_mortgage' | 'all';
+
+export const SNAPSHOT_PAID_DOWN_SCOPE_LABELS: Readonly<Record<SnapshotPaidDownScope, string>> = {
+  credit_cards: 'Credit Cards',
+  non_mortgage: 'Cards & Loans',
+  all: 'All Debt',
+};
+
+export function matchesSnapshotPaidDownScope(category: string, scope: SnapshotPaidDownScope): boolean {
+  if (scope === 'credit_cards') return category === 'Credit card';
+  if (scope === 'non_mortgage') return category !== 'Mortgage';
+  return true;
+}
+
+export function resolveAvailableSnapshotPaidDownScopes(
+  debts: readonly DebtItem[],
+  archivedPaidOffDebtIds: readonly string[] = [],
+  rowCategories?: readonly string[],
+): SnapshotPaidDownScope[] {
+  let hasCreditCards = false;
+  let hasNonMortgageLoans = false;
+  let hasMortgage = false;
+
+  const recordCategory = (category: string) => {
+    if (category === 'Credit card') {
+      hasCreditCards = true;
+    } else if (category === 'Mortgage') {
+      hasMortgage = true;
+    } else {
+      hasNonMortgageLoans = true;
+    }
+  };
+
+  for (const debt of debts) {
+    if (!isPaidOffAccountArchived(debt, archivedPaidOffDebtIds)) {
+      recordCategory(debt.category);
+    }
+  }
+  if (rowCategories) {
+    for (const category of rowCategories) {
+      recordCategory(category);
+    }
+  }
+
+  const scopes: SnapshotPaidDownScope[] = [];
+  if (hasCreditCards) scopes.push('credit_cards');
+  if (hasNonMortgageLoans) scopes.push('non_mortgage');
+  if (hasMortgage || (!hasCreditCards && !hasNonMortgageLoans)) scopes.push('all');
+  return scopes;
+}
+
+export function resolveEffectiveSnapshotPaidDownScope(
+  selected: SnapshotPaidDownScope,
+  available: readonly SnapshotPaidDownScope[],
+): SnapshotPaidDownScope {
+  return available.includes(selected) ? selected : (available[0] ?? 'all');
+}
+
+export function getNextSnapshotPaidDownScope(
+  current: SnapshotPaidDownScope,
+  available: readonly SnapshotPaidDownScope[],
+): SnapshotPaidDownScope {
+  if (available.length === 0) return 'all';
+  const effective = resolveEffectiveSnapshotPaidDownScope(current, available);
+  const currentIndex = available.indexOf(effective);
+  return available[(currentIndex + 1) % available.length] ?? available[0] ?? 'all';
+}
+
+export function calculateScopedSnapshotGoalPercent(params: {
+  scope: SnapshotPaidDownScope;
+  paidInScope: number;
+  debts: readonly DebtItem[];
+  archivedPaidOffDebtIds?: readonly string[];
+  plannedMonthlyPayment?: number | null;
+  extraMonthlyPayment?: number | null;
+}): number | null {
+  const {
+    scope,
+    paidInScope,
+    debts,
+    archivedPaidOffDebtIds = [],
+    plannedMonthlyPayment,
+    extraMonthlyPayment,
+  } = params;
+  if (plannedMonthlyPayment == null || !Number.isFinite(plannedMonthlyPayment) || plannedMonthlyPayment <= 0) {
+    return null;
+  }
+  const activeDebts = debts.filter(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds));
+  const extra =
+    extraMonthlyPayment != null && Number.isFinite(extraMonthlyPayment) && extraMonthlyPayment >= 0
+      ? extraMonthlyPayment
+      : Math.max(
+          0,
+          plannedMonthlyPayment -
+            activeDebts
+              .filter(debt => matchesSnapshotPaidDownScope(debt.category, 'non_mortgage'))
+              .reduce((sum, debt) => sum + Math.max(0, debt.minimumPayment), 0),
+        );
+  const scopedMinimums = activeDebts
+    .filter(debt => matchesSnapshotPaidDownScope(debt.category, scope))
+    .reduce((sum, debt) => sum + Math.max(0, debt.minimumPayment), 0);
+  const scopedTarget = scopedMinimums + extra;
+  if (scopedTarget <= 0) return null;
+  const safePaid = Number.isFinite(paidInScope) ? paidInScope : 0;
+  return Math.max(0, Math.round((safePaid / scopedTarget) * 100));
 }

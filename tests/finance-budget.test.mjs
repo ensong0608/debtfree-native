@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateActualExtraCardPaymentsForMonth, calculateMonthlyCashflow, calculateCategoryBreakdown, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeExpenseDebtPayments, summarizeMonthlyExpenses, selectBudgetItemsForMonth, selectCardDebtCommitment, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
+import { readFileSync } from 'node:fs';
+import { calculateActualExtraCardPaymentsForMonth, calculateMonthlyCashflow, calculateCategoryBreakdown, calculateSafeToSpendSummary, calculateSafeExtraToday, summarizeAnnualCardFeesMonthly, summarizeSinglePurchases, summarizeExpenseDebtPayments, summarizeMonthlyExpenses, selectBudgetItemsForMonth, selectCardDebtCommitment, selectDebtPlanBreakdown, selectDebtPlanCommitment, buildMonthlyBudgetBreakdown } from '../src/finance/budget.ts';
 import { makeMoney } from '../src/finance/money.ts';
 
 test('Budget carries dated items forward from the household month in which they were added', () => {
@@ -731,4 +732,80 @@ test('T-407: summarizeExpenseDebtPayments groups card payments per card and tota
     recurringBills: [],
   });
   assert.equal(summary.categories.find(c => c.categoryKey === 'debt')?.label, 'Cards');
+});
+
+test('WS2: Budget planned debt commitments use minimums only while Expense and Strategy preserve extraMonthlyPayment', () => {
+  const debts = [
+    { id: 'cc-1', category: 'Credit card', balance: 2500, minimumPayment: 75 },
+    { id: 'pl-1', category: 'Personal loan', balance: 1800, minimumPayment: 110 },
+  ];
+  const minOnly = selectDebtPlanBreakdown(debts, 0, 'USD');
+  assert.equal(minOnly.extra, 0);
+  assert.equal(minOnly.cardsTotal, 75);
+  assert.equal(minOnly.otherDebtsTotal, 110);
+  assert.equal(minOnly.total, 185);
+
+  const cashflow = calculateMonthlyCashflow({
+    monthlyIncome: 4000,
+    recurringBills: [],
+    monthlyDebtPlanPayment: minOnly.total,
+    currencyCode: 'USD',
+  });
+  const safeToSpend = calculateSafeToSpendSummary({
+    monthlyIncome: 4000,
+    billsAndDebtCommitments: cashflow.totalCommitments,
+    currencyCode: 'USD',
+  });
+  const safeExtra = calculateSafeExtraToday({
+    remainingMonthlyCashflow: cashflow.remainingFreeCashflow - safeToSpend.incrementalCaps,
+    unsettled14dObligations: 0,
+    variableCapOverage: safeToSpend.capOverage,
+    goalContributions: safeToSpend.goalContributions,
+    currencyCode: 'USD',
+  });
+  assert.equal(safeToSpend.safeToSpend, 3815);
+  assert.equal(safeExtra.safeExtraAmount, 3815);
+
+  const budgetSrc = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
+  assert.match(budgetSrc, /selectDebtPlanBreakdown\(budgetDebtAccounts,\s*0,\s*currencyCode\)/);
+  assert.doesNotMatch(budgetSrc, /selectDebtPlanBreakdown\(budgetDebtAccounts,\s*data\.extraMonthlyPayment/);
+  const expenseSectionStart = budgetSrc.indexOf('const renderExpenseDebtPayments');
+  const expenseSectionEnd = budgetSrc.indexOf('const chartWidth', expenseSectionStart);
+  assert.ok(expenseSectionStart > 0 && expenseSectionEnd > expenseSectionStart);
+  const expenseHelper = budgetSrc.slice(expenseSectionStart, expenseSectionEnd);
+  assert.match(expenseHelper, /Actual Extra/);
+  assert.match(expenseHelper, /Planned Extra/);
+  assert.match(expenseHelper, /data\.extraMonthlyPayment/);
+
+  const breakdownSectionStart = budgetSrc.indexOf('{isDebt ? (');
+  const breakdownSectionEnd = budgetSrc.indexOf('!matchingUnifiedLoans.length', breakdownSectionStart);
+  assert.ok(breakdownSectionStart > 0 && breakdownSectionEnd > breakdownSectionStart);
+  const breakdownAccordions = budgetSrc.slice(breakdownSectionStart, breakdownSectionEnd);
+  assert.doesNotMatch(breakdownAccordions, /Planned Extra/);
+  assert.match(breakdownAccordions, /Edit payoff plan →/);
+
+  const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  assert.match(debtSrc, /comparePayoffStrategies\(\s*scopedEngineInput\.debts,\s*strategy,\s*extraMonthlyPayment/);
+});
+
+test('WS4: off-tab Strategy, Forecast, and closed modals are gated and lazy-mounted', () => {
+  const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  assert.match(debtSrc, /view === 'Strategy'\s*\?\s*comparePayoffStrategies/);
+  assert.match(debtSrc, /view === 'Strategy'\s*\?\s*calculateStrategyScenario/);
+  assert.match(debtSrc, /needsMortgagePlans\s*\?\s*calculateIndependentMortgageProjections/);
+  assert.match(debtSrc, /\{selected \?\s*\(\s*<AdaptiveModal visible/);
+  assert.match(debtSrc, /\{unifiedAddOpen \?\s*\(\s*<UnifiedAccountEditorModal\s+visible/);
+
+  const budgetSrc = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
+  assert.match(budgetSrc, /budgetSection === 'Forecast'\s*\?\s*buildForecastPaydayWindows/);
+  assert.match(budgetSrc, /\{\(showAddBillModal \|\| endBillResult !== null\) \?\s*\(\s*<SheetModal/);
+  assert.match(budgetSrc, /\{budgetLoanSheet !== null \?\s*\(\s*<SheetModal/);
+  assert.match(budgetSrc, /\{capKey !== null \?\s*\(\s*<SheetModal/);
+  assert.match(budgetSrc, /\{showIncomeModal \?\s*\(\s*<SheetModal/);
+  assert.match(budgetSrc, /\{confirmEndBill !== null \?\s*\(\s*<ConfirmModal/);
+  assert.match(budgetSrc, /\{confirmRemoveIncome \?\s*\(\s*<ConfirmModal/);
+
+  const homeSrc = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+  assert.match(homeSrc, /\{welcomePending \?\s*\(/);
+  assert.match(homeSrc, /\{payUpcomingTarget \?\s*\(\s*<ObligationPaySheet/);
 });

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   filterTransactionsByPeriod,
   calculateActivitySummary,
@@ -407,4 +408,23 @@ test('monthly cashflow trends bucket early payments by cycle and separate living
 
   const byPostingMonth = calculateMonthlyCashflowTrends({ ...trendInputs, bucketByCycleMonth: false });
   assert.deepEqual(byPostingMonth.map(point => [point.totalOutflow, point.debtPaydown]), [[50, 50], [80, 0]]);
+});
+
+
+test('Check-In preserves transaction and income mounts and includes cash accounts', () => {
+  const source = readFileSync(new URL('../src/screens/ProgressScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /isZeroDebtMode && \(monthlyIncome > 0 \|\| transactions\.length > 0 \|\| savingsGoals\.length > 0 \|\| hasCashAccounts\)/);
+  assert.match(source, /const hasCashAccounts = cashAccounts\.length > 0/);
+  const mount = (income, transactions, goals, cash) => income > 0 || transactions > 0 || goals > 0 || cash > 0;
+  assert.equal(mount(0, 0, 0, 1), true);
+  assert.equal(mount(0, 1, 0, 0), true);
+  assert.equal(mount(0, 0, 0, 0), false);
+});
+
+test('MonthlyCheckInCard keeps its summary metrics and omits duplicate savings follow-through UI', () => {
+  const source = readFileSync(new URL('../src/components/MonthlyCheckInCard.tsx', import.meta.url), 'utf8');
+  for (const label of ['Planned Income', 'Living & Bills', 'Debt Paydown', 'Savings Rate', 'Goal Progress', 'Shared']) {
+    assert.ok(source.includes(label), `missing ${label} metric/status`);
+  }
+  assert.doesNotMatch(source, /Monthly savings target|Agreed \\${|Net saved \\${/);
 });

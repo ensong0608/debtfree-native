@@ -5,6 +5,7 @@ import { Card, ui } from './FinancialScreen';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import type { HouseholdMonthlyCheckInSummary } from '../finance/phase-c';
 import { formatCurrency } from '../onboarding-domain';
+import { getCurrency } from '../finance/currencies';
 
 export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
   summary,
@@ -12,14 +13,18 @@ export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
   compact = false,
   onOpenBudget,
   onOpenProgress,
+  dueBeforeNextPaydayMinorUnits, currencyCode = 'USD',
 }: {
   summary: HouseholdMonthlyCheckInSummary;
   currencySymbol: string;
   compact?: boolean;
   onOpenBudget?: () => void;
   onOpenProgress?: () => void;
+  dueBeforeNextPaydayMinorUnits?: number | null;
+  currencyCode?: string;
 }) {
   const { palette, isLight } = useNativeAppearance();
+  const scale = 10 ** getCurrency(currencyCode).scale;
 
   const statusLabel =
     summary.status === 'on_track' ? 'On track' : summary.status === 'tight' ? 'Tight' : summary.status === 'extra_paydown' ? 'Extra Paydown' : 'Overspent';
@@ -43,6 +48,7 @@ export const MonthlyCheckInCard = memo(function MonthlyCheckInCard({
           };
 
   const metrics = [
+    ...(dueBeforeNextPaydayMinorUnits != null ? [{ label: 'Due before next payday', value: formatCurrency(dueBeforeNextPaydayMinorUnits / scale, currencySymbol) }] : []),
     { label: 'Planned Income', value: formatCurrency(summary.income, currencySymbol) },
     { label: 'Living & Bills', value: formatCurrency(summary.livingSpending, currencySymbol) },
     ...(summary.debtPaydown > 0 ? [{ label: 'Debt Paydown', value: formatCurrency(summary.debtPaydown, currencySymbol) }] : []),

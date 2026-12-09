@@ -1,10 +1,11 @@
 import { TRACKING_MODE_OPTIONS } from './tracking-mode';
 import { resolveAuthenticatedStage } from './onboarding-domain';
 import { isEmailPasswordAuthEnabled, validateEmailInput } from './auth';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  DeviceEventEmitter,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -30,6 +31,8 @@ import {
   formatCurrency,
   homeDebtFreeEstimateDate,
   normalizeMonthlyIncome,
+  sanitizePaydayDate,
+  sanitizeSemiMonthlyDays,
   parseMoneyInput,
   validateDebtDraft,
   validateDebtsStep,
@@ -52,6 +55,7 @@ import {
 import {
   deleteUserDebt,
   loadUserOnboardingData,
+  persistedHouseholdSettings,
   saveUserOnboardingData,
   saveUserOnboardingSettingsPatch,
   upsertUserDebt,
@@ -85,7 +89,7 @@ import { createRecurringBillDeletionPreview, type RecurringBill } from './financ
 import { annualFeeTransactionId, createAnnualFeeTransaction, nextAnnualFeeRenewalDate } from './finance/annual-fees';
 import { validatedLoanBillLinks, withoutDeletedBillPairings, withoutIncompatibleDebtPairing, canEditDebtCategoryWithPairings, unifiedLoanRuntime } from './finance/loan-bill-pairing';
 import { prepareUnifiedLoanSettings } from './finance/unified-loan';
-import { parseMoney, type Money } from './finance/money';
+import { moneyFromMajor, parseMoney, type Money } from './finance/money';
 import { type DateOnly, currentHouseholdDate } from './finance/calendar';
 import {
   chooseObligationDueDateEdit,
@@ -98,7 +102,12 @@ import {
 } from './finance/obligation-editor';
 import { obligationScheduleKey } from './finance/obligation-schedule';
 import { getScheduledObligationRows } from './finance/payment-matching';
-import { cancelAllLocalNotifications, syncLocalObligationNotifications, syncMilestoneNotifications } from './notifications';
+import { buildMilestoneNotificationPayloads, buildObligationNotificationPayloads, clearActiveNotificationScope, clearScopeManagedNotifications, configureScopeAwareNotificationHandler, createScopedMilestoneController, getActiveNotificationScope, loadPromoShieldRemindersEnabled, setActiveNotificationScope, syncManagedNotifications, type ForegroundMilestone, type NotificationScope } from './notifications';
+import { buildPromoShieldReminderPayloads } from './finance/promo-shield';
+import { useCapability } from './entitlements';
+import { adoptLegacyPrimaryPayday, canAdoptLegacyPrimaryPayday, readHouseholdV5Extensions, saveHouseholdV5Extensions, savePrimaryIncomeWithPayday, type V5ExtensionsStatus } from './v5-extensions-storage';
+import type { HouseholdV5ExtensionsSnapshot, MonthlyFollowThroughEntry, PromoShieldEntry } from './finance/v5-extensions';
+import { ForegroundMilestoneBanner } from './components/ForegroundMilestoneBanner';
 import { calculateMilestones } from './finance/progress';
 import type { ObligationSchedule, ObligationScheduleKey } from './finance/obligation-schedule';
 import {
@@ -109,7 +118,7 @@ import {
   PROTOTYPE_TRANSACTIONS,
   PROTOTYPE_RECONCILIATION_ANCHORS,
 } from './finance/prototype-loader';
-import type { HouseholdMembershipSummary } from './household-context';
+import { canEditHousehold, type HouseholdMembershipSummary } from './household-context';
 import type { AppLockConfig } from './app-lock';
 
 type Props = {
@@ -423,29 +432,216 @@ function DebtFreeFlowContent({
   const [cashAccounts, setCashAccounts] = useState<CashAccount[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [verifiedFinanceScope, setVerifiedFinanceScope] = useState('');
+  const latestOnboardingDataRef = useRef(onboardingData);
+  latestOnboardingDataRef.current = onboardingData;
+  const latestTransactionsRef = useRef(transactions);
+  latestTransactionsRef.current = transactions;
+  const latestCashAccountsRef = useRef(cashAccounts);
+  latestCashAccountsRef.current = cashAccounts;
+  const latestSavingsGoalsRef = useRef(savingsGoals);
+  latestSavingsGoalsRef.current = savingsGoals;
+  const transactionCommitQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [reloadFeedback, setReloadFeedback] = useState<{
     kind: 'success' | 'warning' | 'error';
     message: string;
   } | null>(null);
   const financeRecordsVerified = verifiedFinanceScope === `${session?.user?.id ?? 'offline'}:${onboardingData?.userId ?? 'none'}:${onboardingData?.householdId ?? 'none'}:${currencyCode}`;
 
-  const [notificationRefresh, setNotificationRefresh] = useState<number>(0);
+  const [notificationRefresh, setNotificationRefresh] = useState(0);
+  const [foregroundMilestone, setForegroundMilestone] = useState<{ scope: NotificationScope; milestone: ForegroundMilestone } | null>(null);
+  const [v5Snapshot, setV5Snapshot] = useState<HouseholdV5ExtensionsSnapshot | null>(null);
+  const [v5Status, setV5Status] = useState<V5ExtensionsStatus | 'loading'>('loading');
+  const v5SnapshotRef = useRef(v5Snapshot);
+  v5SnapshotRef.current = v5Snapshot;
+  const v5MutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const paydayAdoptionAttemptsRef = useRef(new Set<string>());
+  const [promoPreference, setPromoPreference] = useState<{ scope: string; refresh: number; enabled: boolean } | null>(null);
+  const promoShieldCapability = useCapability('promo_shield');
+  const householdContext = onboardingData?.householdContext;
+  const scopeKey = stage === 'home' && financeRecordsVerified && session && householdContext && session.user.id === onboardingData?.userId
+    && householdContext.userId === session.user.id && householdContext.householdId === onboardingData?.householdId
+    ? `${session.user.id}:${householdContext.householdId}:${householdContext.membershipVersion}` : '';
+  const notificationUserId = session?.user.id;
+  const notificationHouseholdId = householdContext?.householdId;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const v5RequestRef = useRef(0);
   const milestoneSyncRef = useRef<Promise<void>>(Promise.resolve());
+  const milestoneCommitRef = useRef<(() => Promise<boolean>) | null>(null);
+  const milestoneShownRef = useRef(false);
+
   useEffect(() => {
+    void configureScopeAwareNotificationHandler();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') setNotificationRefresh(value => value + 1);
     });
-    return () => subscription.remove();
+    const preferenceSubscription = DeviceEventEmitter.addListener('bitless.promoReminderChanged', () => setNotificationRefresh(value => value + 1));
+    return () => { subscription.remove(); preferenceSubscription.remove(); };
   }, []);
+
+  useLayoutEffect(() => {
+    clearActiveNotificationScope();
+    void clearScopeManagedNotifications();
+    setForegroundMilestone(null);
+    milestoneCommitRef.current = null;
+    milestoneShownRef.current = false;
+    v5SnapshotRef.current = null;
+    setV5Snapshot(null);
+    setV5Status('loading');
+    setPromoPreference(null);
+    if (!scopeKey || !notificationUserId || !notificationHouseholdId) return;
+    setActiveNotificationScope({ userId: notificationUserId, householdId: notificationHouseholdId });
+    const requestRef = v5RequestRef;
+    return () => {
+      ++requestRef.current;
+      clearActiveNotificationScope();
+      void clearScopeManagedNotifications();
+    };
+  }, [scopeKey, notificationUserId, notificationHouseholdId]);
+
+  const refreshV5Extensions = useCallback(async () => {
+    if (!scopeKey || !householdContext) return;
+    const requestedScope = scopeKey;
+    const request = ++v5RequestRef.current;
+    v5SnapshotRef.current = null;
+    setV5Snapshot(null);
+    setV5Status('loading');
+    const result = await readHouseholdV5Extensions(householdContext);
+    if (scopeKeyRef.current !== requestedScope || request !== v5RequestRef.current) return;
+    v5SnapshotRef.current = result.v5Status === 'available' ? result.snapshot : null;
+    setV5Snapshot(v5SnapshotRef.current);
+    setV5Status(result.v5Status);
+    if (result.v5Status === 'available') {
+      const current = latestOnboardingDataRef.current;
+      const remoteData = result.snapshot.data;
+      const hasRemotePayday = Object.hasOwn(remoteData, 'primaryPaydayDate') || Object.hasOwn(remoteData, 'primarySemiMonthlyDays');
+      if (current && current.householdId === result.snapshot.householdId && (BigInt(result.snapshot.resetEpoch) > 0n || hasRemotePayday)) {
+        const nextPaydayDate = remoteData.primaryPaydayDate ?? null;
+        const nextSemiMonthlyDays = remoteData.primarySemiMonthlyDays ?? null;
+        const curDays = current.primarySemiMonthlyDays ?? null;
+        const sameDays = (curDays === null && nextSemiMonthlyDays === null)
+          || (Array.isArray(curDays) && Array.isArray(nextSemiMonthlyDays) && curDays[0] === nextSemiMonthlyDays[0] && curDays[1] === nextSemiMonthlyDays[1]);
+        if ((current.primaryPaydayDate ?? null) !== nextPaydayDate || !sameDays) {
+          const synced = {
+            ...current,
+            primaryPaydayDate: nextPaydayDate ? sanitizePaydayDate(nextPaydayDate) : undefined,
+            primarySemiMonthlyDays: nextSemiMonthlyDays ?? undefined,
+          };
+          latestOnboardingDataRef.current = synced;
+          onUpdateOnboardingData(synced);
+        }
+      }
+    }
+  }, [scopeKey, householdContext, onUpdateOnboardingData]);
+  useEffect(() => { void refreshV5Extensions(); }, [refreshV5Extensions]);
+
+  const queueV5Mutation = useCallback(<T,>(run: () => Promise<T>): Promise<T> => {
+    const next = v5MutationQueueRef.current.catch(() => {}).then(run);
+    v5MutationQueueRef.current = next.then(() => {}, () => {});
+    return next;
+  }, []);
+
+  const handleSavePromoShieldEntry = useCallback((debtId: string, entry: PromoShieldEntry | null) => queueV5Mutation(async () => {
+    const context = latestOnboardingDataRef.current?.householdContext;
+    const requestedScope = scopeKey;
+    if (!requestedScope || scopeKeyRef.current !== requestedScope || v5Status !== 'available' || !context) throw new Error('Household data is unavailable.');
+    // Refresh first so any settings/debt trigger bump (e.g. edited promo terms or turned-off promo) is observed before CAS.
+    const latest = await readHouseholdV5Extensions(context);
+    if (scopeKeyRef.current !== requestedScope) throw new Error('Household changed.');
+    if (latest.v5Status !== 'available') { setV5Status(latest.v5Status); throw new Error('Household data is unavailable.'); }
+    v5SnapshotRef.current = latest.snapshot;
+    setV5Snapshot(latest.snapshot);
+    if (entry === null && !latest.snapshot.data.promoShieldTermsByDebtId?.[debtId]) return;
+    const result = await saveHouseholdV5Extensions(context, latest.snapshot.revision, { promoShieldTermsByDebtId: { [debtId]: entry } });
+    if (scopeKeyRef.current !== requestedScope) throw new Error('Household changed.');
+    if (result.status !== 'saved') { setV5Status(result.v5Status); throw new Error('Unable to save. Retry.'); }
+    v5SnapshotRef.current = result.snapshot;
+    setV5Snapshot(result.snapshot);
+  }), [queueV5Mutation, scopeKey, v5Status]);
+
+  const handleSaveMonthlyFollowThrough = useCallback((month: string, entry: { goalKind: 'debt_extra'; targetMinorUnits: number } | { goalKind: 'savings_goal'; targetMinorUnits: number; savingsGoalId: string | null } | null) => queueV5Mutation(async () => {
+    const context = latestOnboardingDataRef.current?.householdContext;
+    const snap = v5SnapshotRef.current;
+    const requestedScope = scopeKey;
+    if (!requestedScope || scopeKeyRef.current !== requestedScope || v5Status !== 'available' || !context || !snap || snap.householdId !== context.householdId || String(snap.membershipVersion) !== String(context.membershipVersion)) throw new Error('Household data is unavailable.');
+    const goalId = entry?.goalKind === 'savings_goal' ? entry.savingsGoalId : null;
+    const payload: MonthlyFollowThroughEntry | null = entry ? { ...entry, savingsGoalId: goalId, savingsGoalNameSnapshot: latestSavingsGoalsRef.current.find(goal => goal.id === goalId)?.name ?? null, agreedAt: new Date().toISOString(), agreedByUserId: context.userId } : null;
+    const result = await saveHouseholdV5Extensions(context, snap.revision, { monthlyFollowThroughByMonth: { [month]: payload } });
+    if (scopeKeyRef.current !== requestedScope) throw new Error('Household changed.');
+    if (result.status !== 'saved') { setV5Status(result.v5Status); throw new Error('Unable to save. Retry.'); }
+    v5SnapshotRef.current = result.snapshot;
+    setV5Snapshot(result.snapshot);
+  }), [queueV5Mutation, scopeKey, v5Status]);
+
+  const handleSavePrimaryIncomeWithPayday = useCallback((patch: Partial<UserOnboardingData>, options?: { incomeExplicitZero?: boolean }) => queueV5Mutation(async () => {
+    const current = latestOnboardingDataRef.current;
+    if (!current) throw new Error('Settings are unavailable.');
+    const context = current.householdContext;
+    const snap = v5SnapshotRef.current;
+    const requestedScope = scopeKey;
+    if (v5Status === 'available') {
+      if (!requestedScope || scopeKeyRef.current !== requestedScope || !context || !snap || snap.householdId !== context.householdId || String(snap.membershipVersion) !== String(context.membershipVersion)) throw new Error('Household data is unavailable.');
+      const result = await savePrimaryIncomeWithPayday(context, {
+        expectedSettingsRevision: String(current.settingsRevision ?? 0), expectedV5Revision: snap.revision,
+        settings: persistedHouseholdSettings({ ...current, ...patch }),
+        schedule: { primaryPaydayDate: patch.primaryPaydayDate ?? null, primarySemiMonthlyDays: patch.primarySemiMonthlyDays ?? null },
+        incomeExplicitZero: options?.incomeExplicitZero,
+        incomeExplicitZeroOwnerKey: `${session?.user.id ?? current.userId ?? 'local'}:${current.householdId ?? 'default'}`,
+      });
+      if (scopeKeyRef.current !== requestedScope) throw new Error('Household changed.');
+      if (result.status === 'saved') {
+        v5SnapshotRef.current = result.snapshot;
+        setV5Snapshot(result.snapshot);
+        const revision = result.settingsResult && typeof result.settingsResult === 'object' && 'revision' in result.settingsResult ? Number(result.settingsResult.revision) : NaN;
+        const updated = { ...current, ...patch, settingsRevision: Number.isSafeInteger(revision) && revision >= 0 ? revision : (current.settingsRevision ?? 0) + 1 };
+        latestOnboardingDataRef.current = updated;
+        onUpdateOnboardingData(updated);
+        return;
+      }
+      setV5Status(result.v5Status);
+      if (result.v5Status !== 'unavailable') throw new Error('Unable to save income. Retry.');
+    }
+    const updated = await saveUserOnboardingSettingsPatch(current, patch, session, { persistLocalPrimaryPayday: true });
+    if (scopeKeyRef.current !== requestedScope) throw new Error('Household changed.');
+    latestOnboardingDataRef.current = updated;
+    onUpdateOnboardingData(updated);
+  }), [onUpdateOnboardingData, queueV5Mutation, scopeKey, session, v5Status]);
+
   useEffect(() => {
-    if (!onboardingData || stage !== 'home' || (session && session.user.id !== onboardingData.userId)) {
-      void cancelAllLocalNotifications();
-      return;
-    }
-    if (!financeRecordsVerified) {
-      void cancelAllLocalNotifications();
-      return;
-    }
+    const context = onboardingData?.householdContext;
+    if (!scopeKey || v5Status !== 'available' || !v5Snapshot || !context || !canEditHousehold(context) || !canAdoptLegacyPrimaryPayday(v5Snapshot)) return;
+    const days = sanitizeSemiMonthlyDays(onboardingData.primarySemiMonthlyDays);
+    const date = sanitizePaydayDate(onboardingData.primaryPaydayDate);
+    const frequency = onboardingData.primaryPayFrequency;
+    const schedule = frequency === 'twice_monthly' && days ? { primaryPaydayDate: null, primarySemiMonthlyDays: days }
+      : (frequency === 'weekly' || frequency === 'biweekly' || frequency === 'monthly') && date ? { primaryPaydayDate: date, primarySemiMonthlyDays: null } : null;
+    if (!schedule) return;
+    const key = `${context.userId}:${context.householdId}`;
+    if (paydayAdoptionAttemptsRef.current.has(key)) return;
+    paydayAdoptionAttemptsRef.current.add(key);
+    void queueV5Mutation(async () => {
+      if (scopeKeyRef.current !== scopeKey || !v5SnapshotRef.current || !canAdoptLegacyPrimaryPayday(v5SnapshotRef.current)) return;
+      const result = await adoptLegacyPrimaryPayday(context, schedule);
+      if (scopeKeyRef.current !== scopeKey) return;
+      if (result.status === 'saved' || result.status === 'already_initialized') {
+        v5SnapshotRef.current = result.snapshot;
+        setV5Snapshot(result.snapshot);
+      }
+    }).catch(() => {});
+  }, [onboardingData, queueV5Mutation, scopeKey, v5Snapshot, v5Status]);
+
+  useEffect(() => {
+    if (!scopeKey || !notificationUserId) return;
+    let cancelled = false;
+    void loadPromoShieldRemindersEnabled(notificationUserId).then(enabled => {
+      if (!cancelled) setPromoPreference({ scope: scopeKey, refresh: notificationRefresh, enabled });
+    }).catch(() => { if (!cancelled) setPromoPreference(null); });
+    return () => { cancelled = true; };
+  }, [scopeKey, notificationUserId, notificationRefresh]);
+
+  useEffect(() => {
+    const scope = getActiveNotificationScope();
+    if (!scopeKey || !scope || !onboardingData) return;
     const runtime = unifiedLoanRuntime({ debts: onboardingData.debts, bills: recurringBills, pairings: onboardingData.loanBillPairingByDebtId, archived: onboardingData.archivedPaidOffDebtIds, currency: currencyCode });
     const archived = new Set(onboardingData.archivedPaidOffDebtIds ?? []);
     const rows = getScheduledObligationRows({
@@ -454,27 +650,50 @@ function DebtFreeFlowContent({
       schedules: onboardingData.obligationSchedules, loanBillPairs: runtime.legacyPairs,
       excludedBillIds: runtime.excludedBillIds, historicalBillIdsByDebtId: runtime.aliases,
     });
-    void syncLocalObligationNotifications(rows, onboardingData.notifications);
-  }, [onboardingData, stage, session, financeRecordsVerified, recurringBills, transactions, currencyCode, notificationRefresh]);
+    const promos = v5Status === 'available' && v5Snapshot?.householdId === onboardingData.householdId && promoPreference?.scope === scopeKey && promoPreference.refresh === notificationRefresh && promoPreference.enabled && promoShieldCapability
+      ? onboardingData.debts.filter(debt => debt.category === 'Credit card' && !archived.has(debt.id) && onboardingData.promoTermsByDebtId?.[debt.id]).flatMap(debt => {
+        try {
+          return buildPromoShieldReminderPayloads({ debtId: debt.id, category: debt.category, active: true,
+            debtBalanceMinorUnits: moneyFromMajor(debt.balance, currencyCode).minorUnits, debtBalanceVerified: true,
+            dueDay: debt.dueDay, promo: onboardingData.promoTermsByDebtId?.[debt.id] ?? null,
+            shieldEntry: v5Snapshot.data.promoShieldTermsByDebtId?.[debt.id] ?? null,
+            schedule: onboardingData.obligationSchedules?.[obligationScheduleKey('debt', debt.id)],
+            householdTimeZone: onboardingData.householdTimeZone ?? 'UTC', currency: currencyCode });
+        } catch { return []; }
+      }) : [];
+    void syncManagedNotifications({ scope, obligations: buildObligationNotificationPayloads(rows, onboardingData.notifications, new Date()), promos }).catch(() => {});
+  }, [scopeKey, onboardingData, recurringBills, transactions, currencyCode, notificationRefresh, v5Status, v5Snapshot, promoPreference, promoShieldCapability]);
 
   useEffect(() => {
-    if (!onboardingData || stage !== 'home' || !financeRecordsVerified || (session && session.user.id !== onboardingData.userId)) return;
+    const scope = getActiveNotificationScope();
+    if (!scopeKey || !scope || !onboardingData || AppState.currentState !== 'active' || foregroundMilestone || milestoneShownRef.current) return;
     let cancelled = false;
     const data = onboardingData;
     milestoneSyncRef.current = milestoneSyncRef.current.catch(() => {}).then(async () => {
-      if (cancelled) return;
-      const safeKey = `${data.userId}:${data.householdId}`.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storageKey = `debtfree-notified-milestones.${safeKey}`;
+      const encode = (value: string) => Array.from(value, char => char.codePointAt(0)!.toString(16)).join('-');
+      const storageKey = `debtfree-notified-milestones.${encode(scope.userId)}.${encode(scope.householdId)}`;
       const stored = await SecureStore.getItemAsync(storageKey);
       const parsed: unknown = stored ? JSON.parse(stored) : [];
-      const alreadyNotifiedIds = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-      if (cancelled) return;
+      const ids = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+      if (cancelled || scopeKeyRef.current !== scopeKey) return;
       const milestones = calculateMilestones({ debts: data.debts, transactions, currencyCode, archivedPaidOffDebtIds: data.archivedPaidOffDebtIds });
-      const updatedIds = await syncMilestoneNotifications(milestones, alreadyNotifiedIds, data.notifications.milestonesAndProgress);
-      if (updatedIds.length > alreadyNotifiedIds.length) await SecureStore.setItemAsync(storageKey, JSON.stringify(updatedIds));
+      const milestone = buildMilestoneNotificationPayloads(milestones, ids, data.notifications.milestonesAndProgress)[0];
+      if (!milestone) return;
+      const controller = createScopedMilestoneController({ activeScope: getActiveNotificationScope,
+        present: item => milestoneShownRef.current && item.id === milestone.id && AppState.currentState === 'active',
+        acknowledge: async (_scope, id) => { await SecureStore.setItemAsync(storageKey, JSON.stringify([...new Set([...ids, id])])); },
+      });
+      milestoneCommitRef.current = controller.hold(scope, milestone);
+      setForegroundMilestone({ scope, milestone });
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [onboardingData, stage, session, financeRecordsVerified, transactions, currencyCode, notificationRefresh]);
+  }, [scopeKey, onboardingData, transactions, currencyCode, notificationRefresh, foregroundMilestone]);
+
+  useEffect(() => {
+    if (!foregroundMilestone || !scopeKey || AppState.currentState !== 'active') return;
+    milestoneShownRef.current = true;
+    void milestoneCommitRef.current?.().catch(() => {});
+  }, [foregroundMilestone, scopeKey, notificationRefresh]);
 
   const financeScopeResetKey = `${session?.user?.id ?? 'offline'}:${onboardingData?.userId ?? 'none'}:${onboardingData?.householdId ?? 'none'}:${currencyCode}:${isPrototypeHousehold}`;
   const [prevFinanceScopeResetKey, setPrevFinanceScopeResetKey] = useState(financeScopeResetKey);
@@ -850,29 +1069,43 @@ function DebtFreeFlowContent({
   };
 
   const handleAddTransaction = async (tx: LedgerTransaction) => {
-    if (!onboardingData) return { outcome: 'rejected' as const, syncStatus: 'cached_offline' as const };
-    try {
-      const res = await executeAddTransaction({
-        session,
-        onboardingData,
-        transaction: tx,
-        currentTransactions: transactions,
-        currencyCode,
-        currentCashAccounts: cashAccounts,
-        currentSavingsGoals: savingsGoals,
-      });
-      setTransactions(res.transactions);
-      if (res.updatedCashAccounts) setCashAccounts(res.updatedCashAccounts);
-      if (res.updatedSavingsGoals) setSavingsGoals(res.updatedSavingsGoals);
-      if (res.updatedOnboardingData) {
-        onUpdateOnboardingData(res.updatedOnboardingData);
+    const run = async () => {
+      const currentOnboarding = latestOnboardingDataRef.current;
+      if (!currentOnboarding) return { outcome: 'rejected' as const, syncStatus: 'cached_offline' as const };
+      try {
+        const res = await executeAddTransaction({
+          session,
+          onboardingData: currentOnboarding,
+          transaction: tx,
+          currentTransactions: latestTransactionsRef.current,
+          currencyCode,
+          currentCashAccounts: latestCashAccountsRef.current,
+          currentSavingsGoals: latestSavingsGoalsRef.current,
+        });
+        latestTransactionsRef.current = res.transactions;
+        setTransactions(res.transactions);
+        if (res.updatedCashAccounts) {
+          latestCashAccountsRef.current = res.updatedCashAccounts;
+          setCashAccounts(res.updatedCashAccounts);
+        }
+        if (res.updatedSavingsGoals) {
+          latestSavingsGoalsRef.current = res.updatedSavingsGoals;
+          setSavingsGoals(res.updatedSavingsGoals);
+        }
+        if (res.updatedOnboardingData) {
+          latestOnboardingDataRef.current = res.updatedOnboardingData;
+          onUpdateOnboardingData(res.updatedOnboardingData);
+        }
+        return { outcome: res.outcome, syncStatus: res.syncResult.syncStatus, updatedOnboardingData: res.updatedOnboardingData };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to record transaction.';
+        setLocalError(msg);
+        throw err;
       }
-      return { outcome: res.outcome, syncStatus: res.syncResult.syncStatus, updatedOnboardingData: res.updatedOnboardingData };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to record transaction.';
-      setLocalError(msg);
-      throw err;
-    }
+    };
+    const next = transactionCommitQueueRef.current.catch(() => {}).then(run);
+    transactionCommitQueueRef.current = next.then(() => {}, () => {});
+    return next;
   };
 
   const handleConfirmAnnualFee = async (debtId: string, renewalDate: DateOnly): Promise<{ outcome: 'confirmed' | 'pending' }> => {
@@ -3592,6 +3825,7 @@ function DebtFreeFlowContent({
   // SCREEN 11: HOME DASHBOARD (stage === 'home')
   // ============================================================================
   return (
+    <>
     <HomeScreen
       session={session}
       onboardingData={onboardingData}
@@ -3639,7 +3873,16 @@ function DebtFreeFlowContent({
       onAppLockConfigChange={onAppLockConfigChange}
       pendingAddExpenseNonce={pendingAddExpenseNonce}
       onConsumePendingAddExpense={onConsumePendingAddExpense}
+      v5Snapshot={v5Snapshot}
+      v5Status={v5Status}
+      onSavePromoShieldEntry={handleSavePromoShieldEntry}
+      onSaveMonthlyFollowThrough={handleSaveMonthlyFollowThrough}
+      onSavePrimaryIncomeWithPayday={handleSavePrimaryIncomeWithPayday}
     />
+    {scopeKey && foregroundMilestone && foregroundMilestone.scope.userId === session?.user.id && foregroundMilestone.scope.householdId === onboardingData.householdId ? (
+      <ForegroundMilestoneBanner milestone={foregroundMilestone.milestone} onDismiss={() => { milestoneShownRef.current = false; setForegroundMilestone(null); }} />
+    ) : null}
+    </>
   );
 }
 

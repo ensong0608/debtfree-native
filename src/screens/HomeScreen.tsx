@@ -38,6 +38,10 @@ import { BudgetScreen } from './BudgetScreen';
 import { ProgressScreen } from './ProgressScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { WelcomeSheet } from '../components/WelcomeSheet';
+import { PaydaySimulateSheet } from '../components/PaydaySimulateSheet';
+import type { StrategyDraftHandoff } from '../finance/strategy-scope';
+import type { HouseholdV5ExtensionsSnapshot, PromoShieldEntry } from '../finance/v5-extensions';
+import type { V5ExtensionsStatus } from '../v5-extensions-storage';
 import { ObligationPaySheet, type PayNowTarget } from '../components/ObligationPaySheet';
 import { SheetFormHeader, SheetModal } from '../components/SheetModal';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -53,7 +57,7 @@ import {
   activeDebts,
   calculateBalanceSnapshot,
   calculatePayoffPlan,
-  calculateTotalMonthlyIncome,
+  calculateTotalMonthlyIncomeForMonth,
   estimateMinimumPayment,
   validateLoanPaymentBreakdownDraft,
   formatCurrency,
@@ -87,12 +91,11 @@ import {
   calculateMonthlyCashflow,
   calculateMonthlyCategoryRollovers,
   calculateSafeExtraToday,
-  calculateSafeExtraVariableCapOverage,
   calculateSafeToSpendSummary,
   resolveSafeToSpendDisplay,
+  selectBudgetItemsForMonth,
   selectDebtPlanCommitment,
   summarizeMonthlyExpenses,
-  summarizeSinglePurchases,
 } from '../finance/budget';
 import {
   calculateGoalProjection,
@@ -178,6 +181,10 @@ const EMPTY_ARCHIVED_IDS: readonly string[] = [];
 const EMPTY_CASH_ACCOUNTS: CashAccount[] = [];
 const EMPTY_SAVINGS_GOALS: SavingsGoal[] = [];
 const DEVICE_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+function roundedAmount(value: number, currency: string): number {
+  const scale = getCurrency(currency).scale;
+  return Math.round(value * 10 ** scale) / 10 ** scale;
+}
 const SHORT_ACTIVITY_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const INSPIRE_BAR_COLORS = ['#14B8A6', '#06B6D4', '#38BDF8', '#60A5FA', '#A78BFA', '#F472B6', '#FBBF24'] as const;
 const INSPIRE_STRATEGY_ROWS_LIGHT = [
@@ -256,6 +263,20 @@ export type HomeScreenProps = {
   onAppLockConfigChange?: (config: AppLockConfig) => void;
   pendingAddExpenseNonce?: number;
   onConsumePendingAddExpense?: () => void;
+  v5Snapshot?: HouseholdV5ExtensionsSnapshot | null;
+  v5Status?: V5ExtensionsStatus | 'loading';
+  onSavePromoShieldEntry?: (debtId: string, entry: PromoShieldEntry | null) => Promise<void>;
+  onSaveMonthlyFollowThrough?: (
+    month: string,
+    entry:
+      | { goalKind: 'debt_extra'; targetMinorUnits: number }
+      | { goalKind: 'savings_goal'; targetMinorUnits: number; savingsGoalId: string | null }
+      | null,
+  ) => Promise<void>;
+  onSavePrimaryIncomeWithPayday?: (
+    patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>,
+    options?: { persistLocalPrimaryPayday?: boolean; incomeExplicitZero?: boolean },
+  ) => Promise<void>;
 };
 
 function HomeTabScrollResetEffect({ scrollRef }: { scrollRef: { current: ComponentRef<typeof NativeScrollView> | null } }) {
@@ -316,6 +337,10 @@ export function HomeScreen({
   onAppLockConfigChange,
   pendingAddExpenseNonce = 0,
   onConsumePendingAddExpense,
+  v5Snapshot = null,
+  v5Status,
+  onSavePromoShieldEntry,
+  onSavePrimaryIncomeWithPayday,
 }: HomeScreenProps) {
   const { trackingMode } = useNativeAppearance();
   const canEdit = session
@@ -681,52 +706,29 @@ export function HomeScreen({
     const sorted = visible.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
     return { futureUpcomingItems: future, sortedUpcomingItems: sorted, safeExtraUpcomingItems: allUpcomingCandidates };
   }, [scheduledRows, plannedInstallments, linkedDebtByBillId, windowEndKey, safeExtraWindowEndKey, todayKey, criticalEndKey, currencyScale]);
-  const safeExtra = useMemo(() => {
-    if (!financeRecordsVerified || pairingAudit.divergentLinks.length || pairingAudit.invalidLinks.length) return null;
-    const excludedBills = new Set(unifiedExcludedBillIds(onboardingData.loanBillPairingByDebtId, recurringBills, onboardingData.debts, archivedPaidOffIds));
-    const reserveBills = recurringBills.filter(bill => !excludedBills.has(bill.id)).map(bill => ({
-      ...bill, amount: calculateBillMonthlyReserveSafe(bill.amount, onboardingData.irregularBillScheduleByBillId?.[bill.id]?.frequency ?? 'monthly'),
-    }));
-    const unifiedLoans = selectUnifiedBudgetLoans(onboardingData.debts, archivedPaidOffIds);
-    const month = todayKey.slice(0, 7);
-    const expenses = summarizeMonthlyExpenses({ month, currencyCode, transactions, debts: onboardingData.debts, recurringBills, loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId, customCategoryLabelsByBillId: onboardingData.recurringBillCategoryLabelByBillId, archivedPaidOffDebtIds: archivedPaidOffIds, historicalBillIdsByDebtId: historicalLoanBillIds });
-    const rollovers = calculateMonthlyCategoryRollovers({
-      targetMonth: month,
-      variableCategoryCaps: onboardingData.variableCategoryCaps,
-      variableCategoryRollovers: onboardingData.variableCategoryRollovers,
-      transactions,
-      debts: onboardingData.debts,
-      recurringBills,
-      loanBillPairingByDebtId: onboardingData.loanBillPairingByDebtId,
-      customCategoryLabelsByBillId: onboardingData.recurringBillCategoryLabelByBillId,
-      archivedPaidOffDebtIds: archivedPaidOffIds,
-      historicalBillIdsByDebtId: historicalLoanBillIds,
-      currencyCode,
-    });
-    const singlePurchases = summarizeSinglePurchases(transactions, month, currencyCode);
-    const variableCapOverage = calculateSafeExtraVariableCapOverage({
-      categories: expenses.categories, variableCategoryCaps: onboardingData.variableCategoryCaps,
-      rolloverSummaries: rollovers, singlePurchaseTxIds: new Set(singlePurchases.items.map(tx => tx.id)), currencyCode,
-    });
-    const goalContributions = trackingMode === 'debt'
-      ? 0
-      : savingsGoals
-          .filter(goal => goal.active)
-          .reduce((sum, goal) => sum + Math.max(0, goal.monthlyContributionTarget), 0);
-    const cashflow = calculateMonthlyCashflow({
-      monthlyIncome: calculateTotalMonthlyIncome(onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode),
-      recurringBills: reserveBills,
-      monthlyDebtPlanPayment: plan.monthlyTotalPayment,
-      unifiedLoans,
-      pairedDebtMinimums: unifiedLoans.filter(loan => loan.category === 'Auto loan').reduce((sum, loan) => sum + loan.minimumPayment, 0),
-      singlePurchasesTotal: singlePurchases.total,
-      currencyCode,
-    });
-    return calculateSafeExtraToday({ remainingMonthlyCashflow: cashflow.remainingFreeCashflow, unsettled14dObligations: safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0), variableCapOverage, goalContributions, currencyCode });
-  }, [financeRecordsVerified, pairingAudit, onboardingData, recurringBills, archivedPaidOffIds, todayKey, currencyCode, transactions, historicalLoanBillIds, plan.monthlyTotalPayment, safeExtraUpcomingItems, savingsGoals, trackingMode]);
+  const currentMonth = todayKey.slice(0, 7);
   const monthlyIncomeTotal = useMemo(
-    () => calculateTotalMonthlyIncome(onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode),
-    [onboardingData.primaryIncomeAmount, onboardingData.primaryPayFrequency, onboardingData.additionalIncomes, currencyCode],
+    () =>
+      calculateTotalMonthlyIncomeForMonth(
+        {
+          primaryIncomeAmount: onboardingData.primaryIncomeAmount,
+          primaryPayFrequency: onboardingData.primaryPayFrequency,
+          primaryPaydayDate: onboardingData.primaryPaydayDate,
+          primarySemiMonthlyDays: onboardingData.primarySemiMonthlyDays,
+          additionalIncomes: onboardingData.additionalIncomes,
+        },
+        currentMonth,
+        currencyCode,
+      ),
+    [
+      onboardingData.primaryIncomeAmount,
+      onboardingData.primaryPayFrequency,
+      onboardingData.primaryPaydayDate,
+      onboardingData.primarySemiMonthlyDays,
+      onboardingData.additionalIncomes,
+      currentMonth,
+      currencyCode,
+    ],
   );
   const currentMonthCashflowTrend = useMemo(
     () => calculateMonthlyCashflowTrends({
@@ -754,6 +756,20 @@ export function HomeScreen({
   }, [monthlyIncomeTotal, currentMonthCashflowTrend]);
   const [addExpenseTrigger, setAddExpenseTrigger] = useState(0);
   const [externalNavRequest, setExternalNavRequest] = useState<{ nonce: number; tab: NavigationTabIconName; section?: string } | undefined>(undefined);
+  const [showPaydaySimulate, setShowPaydaySimulate] = useState(false);
+  const [homeStrategyDraftHandoff, setHomeStrategyDraftHandoff] = useState<StrategyDraftHandoff | null>(null);
+  const handoffNonceRef = useRef(0);
+  const handleOpenPaydaySimulate = useCallback(() => setShowPaydaySimulate(true), []);
+  const handleClosePaydaySimulate = useCallback(() => setShowPaydaySimulate(false), []);
+  const handleOpenPaydayInStrategy = useCallback((handoff: Omit<StrategyDraftHandoff, 'nonce'>) => {
+    setHomeStrategyDraftHandoff({ nonce: ++handoffNonceRef.current, ...handoff });
+    setExternalNavRequest(prev => ({ nonce: (prev?.nonce ?? 0) + 1, tab: 'debt', section: 'Strategy' }));
+  }, []);
+  const liquidCashTotal = useMemo(() => {
+    const liquid = cashAccounts.filter(account => isLiquidCashType(account.accountType));
+    if (!liquid.length) return null;
+    return liquid.reduce((sum, account) => sum + account.balance, 0);
+  }, [cashAccounts]);
   const lastAddExpenseNonceRef = useRef(0);
   useEffect(() => {
     if (pendingAddExpenseNonce === 0) {
@@ -768,28 +784,6 @@ export function HomeScreen({
       onConsumePendingAddExpense?.();
     }
   }, [pendingAddExpenseNonce, onConsumePendingAddExpense]);
-
-  useEffect(() => {
-    if (!financeRecordsVerified) return;
-    const safeToSpendText =
-      monthlyIncomeTotal > 0 && safeExtra
-        ? formatCurrency(safeExtra.safeExtraAmount, currencySymbol)
-        : formatCurrency(0, currencySymbol);
-    const subtitleText =
-      monthlyIncomeTotal <= 0
-        ? 'Add monthly income in Budget'
-        : safeExtra?.status === 'deficit'
-          ? 'Over planned budget'
-          : safeExtra?.status === 'tight'
-            ? 'Tight cashflow · 14d bills covered'
-            : 'Available after bills & 14d due';
-    syncAndroidHomeWidget({
-      safeToSpendText,
-      subtitleText,
-      statusLabel: 'Safe to Spend',
-      updatedAtText: `Updated ${todayKey}`,
-    });
-  }, [financeRecordsVerified, monthlyIncomeTotal, safeExtra, currencySymbol, todayKey]);
   const assetsExcludedBillIds = useMemo(() => {
     const excluded = new Set<string>(archivedLinkedBillIds);
     for (const bill of recurringBills) {
@@ -921,22 +915,24 @@ export function HomeScreen({
     () => calculateNetWorth({ cashAccounts, debts: onboardingData.debts, archivedPaidOffDebtIds: archivedPaidOffIds, currencyCode }),
     [cashAccounts, onboardingData.debts, archivedPaidOffIds, currencyCode],
   );
-  const homeHero = useMemo(() => {
+  const currentMonthBudgetSummary = useMemo(() => {
     const hasPairingIssue = trackingMode === 'all' && hasUnresolvedLegacyLoanLinks(pairingAudit);
     const divergentDebtIds = [
       ...pairingAudit.divergentLinks.map(link => link.debt.id),
       ...pairingAudit.invalidLinks.map(item => item.debtId),
     ];
+    const monthDebts = selectBudgetItemsForMonth(homeActiveDebts, currentMonth, householdTimeZone);
+    const monthBills = selectBudgetItemsForMonth(recurringBills, currentMonth, householdTimeZone);
     const excludedBillIdSet = new Set(
       unifiedExcludedBillIds(
         onboardingData.loanBillPairingByDebtId,
-        recurringBills,
+        monthBills,
         onboardingData.debts,
         archivedPaidOffIds,
         divergentDebtIds,
       ),
     );
-    const activeBills = recurringBills.filter(
+    const activeBills = monthBills.filter(
       bill => !excludedBillIdSet.has(bill.id) && (trackingMode !== 'assets' || bill.paymentMethod !== 'credit'),
     );
     const reserveBills = activeBills.map(bill => ({
@@ -949,16 +945,15 @@ export function HomeScreen({
     const unifiedLoans =
       trackingMode === 'assets'
         ? []
-        : selectUnifiedBudgetLoans(homeActiveDebts, archivedPaidOffIds, divergentDebtIds);
-    const month = todayKey.slice(0, 7);
+        : selectUnifiedBudgetLoans(monthDebts, archivedPaidOffIds, divergentDebtIds);
     const debtCommitment =
       trackingMode === 'assets'
         ? { accounts: [], cards: [], extra: 0, total: 0 }
-        : selectDebtPlanCommitment(homeActiveDebts, onboardingData.extraMonthlyPayment, currencyCode);
+        : selectDebtPlanCommitment(monthDebts, 0, currencyCode);
     const scopedDebts = trackingMode === 'assets' ? [] : onboardingData.debts;
     const scopedBillsForExpenses = trackingMode === 'assets' ? activeBills : recurringBills;
     const expenses = summarizeMonthlyExpenses({
-      month,
+      month: currentMonth,
       currencyCode,
       transactions: scopedFocusTransactions,
       debts: scopedDebts,
@@ -969,7 +964,7 @@ export function HomeScreen({
       historicalBillIdsByDebtId: historicalLoanBillIds,
     });
     const rollovers = calculateMonthlyCategoryRollovers({
-      targetMonth: month,
+      targetMonth: currentMonth,
       variableCategoryCaps: onboardingData.variableCategoryCaps,
       variableCategoryRollovers: onboardingData.variableCategoryRollovers,
       transactions: scopedFocusTransactions,
@@ -998,7 +993,7 @@ export function HomeScreen({
     });
     const goalContributionsTotal = trackingMode === 'debt'
       ? 0
-      : savingsGoals
+      : selectBudgetItemsForMonth(savingsGoals, currentMonth, householdTimeZone)
           .filter(goal => goal.active)
           .reduce((sum, goal) => sum + Math.max(0, goal.monthlyContributionTarget), 0);
     const safeToSpendSummary = calculateSafeToSpendSummary({
@@ -1011,9 +1006,85 @@ export function HomeScreen({
       goalContributionsTotal,
       currencyCode,
     });
-    const safeToSpendDisplay = resolveSafeToSpendDisplay(
+    return {
+      hasPairingIssue,
+      cashflow,
+      goalContributionsTotal,
       safeToSpendSummary,
-      incomeConfigured && !hasPairingIssue,
+    };
+  }, [
+    trackingMode,
+    pairingAudit,
+    homeActiveDebts,
+    currentMonth,
+    householdTimeZone,
+    recurringBills,
+    onboardingData.loanBillPairingByDebtId,
+    onboardingData.debts,
+    onboardingData.irregularBillScheduleByBillId,
+    onboardingData.recurringBillCategoryLabelByBillId,
+    onboardingData.variableCategoryCaps,
+    onboardingData.variableCategoryRollovers,
+    archivedPaidOffIds,
+    currencyCode,
+    scopedFocusTransactions,
+    historicalLoanBillIds,
+    monthlyIncomeTotal,
+    savingsGoals,
+  ]);
+  const safeExtra = useMemo(() => {
+    if (!financeRecordsVerified || pairingAudit.divergentLinks.length || pairingAudit.invalidLinks.length) return null;
+    const { cashflow, goalContributionsTotal, safeToSpendSummary } = currentMonthBudgetSummary;
+    const remainingMonthlyCashflow = roundedAmount(
+      cashflow.remainingFreeCashflow - safeToSpendSummary.incrementalCaps,
+      currencyCode,
+    );
+    const variableCapOverage = safeToSpendSummary.capOverage;
+    const goalContributions = goalContributionsTotal;
+    const unsettled14dObligations = safeExtraUpcomingItems.reduce((sum, item) => sum + item.amount, 0);
+    const upcoming14dItems = safeExtraUpcomingItems.map(({ id, name, dueDate, amount }) => ({ id, title: name, dueDate, amount }));
+    return {
+      ...calculateSafeExtraToday({
+        remainingMonthlyCashflow,
+        unsettled14dObligations,
+        variableCapOverage,
+        goalContributions,
+        currencyCode,
+      }),
+      remainingMonthlyCashflow,
+      unsettled14dObligations,
+      variableCapOverage,
+      goalContributions,
+      upcoming14dItems,
+    };
+  }, [financeRecordsVerified, pairingAudit, currentMonthBudgetSummary, currencyCode, safeExtraUpcomingItems]);
+  const safeExtraAmount = safeExtra?.safeExtraAmount ?? null;
+  const safeExtraStatus = safeExtra?.status ?? null;
+  useEffect(() => {
+    if (!financeRecordsVerified) return;
+    const safeToSpendText =
+      monthlyIncomeTotal > 0 && safeExtraAmount !== null
+        ? formatCurrency(safeExtraAmount, currencySymbol)
+        : formatCurrency(0, currencySymbol);
+    const subtitleText =
+      monthlyIncomeTotal <= 0
+        ? 'Add monthly income in Budget'
+        : safeExtraStatus === 'deficit'
+          ? 'Over planned budget'
+          : safeExtraStatus === 'tight'
+            ? 'Tight cashflow · 14d bills covered'
+            : 'Available after bills & 14d due';
+    syncAndroidHomeWidget({
+      safeToSpendText,
+      subtitleText,
+      statusLabel: 'Safe to Spend',
+      updatedAtText: `Updated ${todayKey}`,
+    });
+  }, [financeRecordsVerified, monthlyIncomeTotal, safeExtraAmount, safeExtraStatus, currencySymbol, todayKey]);
+  const homeHero = useMemo(() => {
+    const safeToSpendDisplay = resolveSafeToSpendDisplay(
+      currentMonthBudgetSummary.safeToSpendSummary,
+      incomeConfigured && !currentMonthBudgetSummary.hasPairingIssue,
       currencyCode,
     );
     const hasLiquidAccounts = cashAccounts.some(account => isLiquidCashType(account.accountType));
@@ -1027,20 +1098,11 @@ export function HomeScreen({
       incomeConfigured,
     });
   }, [
-    trackingMode,
-    pairingAudit,
-    onboardingData,
-    recurringBills,
-    archivedPaidOffIds,
-    homeActiveDebts,
-    currencyCode,
-    todayKey,
-    scopedFocusTransactions,
-    historicalLoanBillIds,
-    monthlyIncomeTotal,
-    savingsGoals,
+    currentMonthBudgetSummary,
     incomeConfigured,
+    currencyCode,
     cashAccounts,
+    trackingMode,
     netWorthSummary,
   ]);
   const featuredSavingsGoal = useMemo(() => {
@@ -1517,13 +1579,13 @@ export function HomeScreen({
     }
   }, [requireConfirmedSettings, session, onUpdateOnboardingData, markSettingsUncertain]);
 
-  const saveBudgetSettings = useCallback(async (patch: Partial<UserOnboardingData>) => {
+  const saveBudgetSettings = useCallback(async (patch: Partial<UserOnboardingData>, options?: { persistLocalPrimaryPayday?: boolean }) => {
     requireConfirmedSettings();
     if (savingRef.current) throw new Error('Another settings change is saving. Try again shortly.');
     savingRef.current = true;
     setSaving(true);
     try {
-      const updated = await saveUserOnboardingSettingsPatch(latestOnboardingRef.current, patch, session);
+      const updated = await saveUserOnboardingSettingsPatch(latestOnboardingRef.current, patch, session, options);
       latestOnboardingRef.current = updated;
       onUpdateOnboardingData(updated);
     } catch (error) {
@@ -1618,9 +1680,13 @@ export function HomeScreen({
     }
   }, [canEdit, requireConfirmedSettings, clearErrors, onUpdateOnboardingData, markSettingsUncertain]);
 
-  const handleSaveBudgetIncome = useCallback(async (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>) => {
-    await saveBudgetSettings(patch);
-  }, [saveBudgetSettings]);
+  const handleSaveBudgetIncome = useCallback(async (patch: Pick<UserOnboardingData, 'primaryIncomeName' | 'primaryIncomeAmount' | 'primaryGrossIncomeAmount' | 'primaryPayFrequency' | 'primaryMonthlyIncome' | 'primaryPaydayDate' | 'primarySemiMonthlyDays' | 'additionalIncomes'>, options?: { persistLocalPrimaryPayday?: boolean }) => {
+    if (options?.persistLocalPrimaryPayday && onSavePrimaryIncomeWithPayday) {
+      await onSavePrimaryIncomeWithPayday(patch, { ...options, incomeExplicitZero: patch.primaryIncomeAmount === 0 });
+      return;
+    }
+    await saveBudgetSettings(patch, options);
+  }, [saveBudgetSettings, onSavePrimaryIncomeWithPayday]);
 
   const handleSaveLoanBillPairings = useCallback(async (loanBillPairingByDebtId: NonNullable<UserOnboardingData['loanBillPairingByDebtId']>) => {
     for (const [id, relation] of Object.entries(latestOnboardingRef.current.loanBillPairingByDebtId ?? {})) {
@@ -1833,11 +1899,15 @@ export function HomeScreen({
       plan={plan}
       promoTermsByDebtId={onboardingData.promoTermsByDebtId}
       onSavePromoTerms={handleSavePromoTerms}
+      promoShieldTermsByDebtId={v5Status === 'available' ? v5Snapshot?.data.promoShieldTermsByDebtId : undefined}
+      v5Available={v5Status === 'available'}
+      onSavePromoShieldEntry={onSavePromoShieldEntry}
       customPayoffOrder={onboardingData.customPayoffOrder}
       onCustomPayoffOrder={handleSaveCustomPayoffOrder}
       minimumModeByDebtId={onboardingData.minimumModeByDebtId}
       onSaveMinimumMode={handleSaveMinimumMode}
       initialStrategyBoostAmount={strategyBoostAmount}
+      homeStrategyDraftHandoff={homeStrategyDraftHandoff}
       currencySymbol={currencySymbol}
       currencyCode={currencyCode}
       transactions={transactions}
@@ -1899,6 +1969,7 @@ export function HomeScreen({
     plan,
     onboardingData.promoTermsByDebtId, onboardingData.customPayoffOrder, onboardingData.minimumModeByDebtId,
     handleSavePromoTerms, handleSaveCustomPayoffOrder, handleSaveMinimumMode, strategyBoostAmount,
+    homeStrategyDraftHandoff, v5Status, v5Snapshot, onSavePromoShieldEntry,
     currencySymbol,
     currencyCode,
     transactions,
@@ -1950,6 +2021,7 @@ export function HomeScreen({
   ) => (
     <TransactionsScreen
       userId={session?.user.id}
+      householdContext={onboardingData.householdContext}
       initialTransactionId={targetTransactionId}
       initialSection={section}
       openAddTrigger={addExpenseTrigger}
@@ -1997,6 +2069,7 @@ export function HomeScreen({
     />
   ), [
     onboardingData.debts,
+    onboardingData.householdContext,
     cashAccounts,
     savingsGoals,
     onboardingData.primaryIncomeName,
@@ -2053,6 +2126,8 @@ export function HomeScreen({
       canEdit={canEdit}
       onAddRecurringBill={onAddRecurringBill}
       onDeleteRecurringBill={onDeleteRecurringBill}
+      paydaySafeExtraAmount={trackingMode !== 'assets' && !isZeroDebtVerified && homeActiveDebts.length > 0 && monthlyIncomeTotal > 0 && safeExtraAmount !== null ? safeExtraAmount : null}
+      onOpenPaydaySimulate={handleOpenPaydaySimulate}
       onOpenStrategy={() => navigate('debt', 'Strategy')}
       onSaveObligationSchedule={handleSaveObligationSchedule}
       onEditDebt={debtId => navigate('debt', debtId)}
@@ -2081,6 +2156,7 @@ export function HomeScreen({
     />
   ), [
     refreshOwnerKey,
+    trackingMode, isZeroDebtVerified, homeActiveDebts.length, monthlyIncomeTotal, safeExtraAmount, handleOpenPaydaySimulate,
     onboardingData,
     currencySymbol,
     currencyCode,
@@ -2134,6 +2210,7 @@ export function HomeScreen({
       currencyCode={currencyCode}
       strategy={plan.strategy}
       plannedMonthlyPayment={progressPayoffPlan.monthlyTotalPayment}
+      extraMonthlyPayment={onboardingData.extraMonthlyPayment}
       householdTimeZone={householdTimeZone}
       onSettings={openSettings}
       onSelectDebt={debtId => navigate('debt', debtId)}
@@ -2167,6 +2244,7 @@ export function HomeScreen({
     currencyCode,
     plan.strategy,
     progressPayoffPlan.monthlyTotalPayment,
+    onboardingData.extraMonthlyPayment,
     householdTimeZone,
     openSettings,
     householdMemberCount,
@@ -2185,47 +2263,51 @@ export function HomeScreen({
       return (
         <View style={[styles.root, { backgroundColor: isInspire ? 'transparent' : palette.canvas }]}>
           <HomeTabScrollResetEffect scrollRef={homeScrollRef} />
-          <HomePaneVisibilityContext.Consumer>
-            {homeVisible => <WelcomeSheet
-            visible={welcomePending && homeVisible && appActive && !showSettings && !showDebtForm && !homeInformationOpen && payUpcomingTarget === null}
-            onClose={closeWelcome}
-            name={greetingName}
-            timeZone={householdTimeZone}
-            currencySymbol={currencySymbol}
-            overdue={displayOverdueItems.map(item => ({ ...item, amount: moneyToMajor(item.remainingAmount) }))}
-            upcoming={displayFutureUpcomingItems}
-            pendingCount={displayPendingTxCount}
-            status={reloading ? 'Refreshing your data...' : localError || (reloadFeedback?.kind !== 'success' ? reloadFeedback?.message : '') || (!financeRecordsVerified ? 'Financial data is not yet verified. Attention items may be incomplete.' : '')}
-            dataVerified={financeRecordsVerified}
-            pairingCount={trackingMode === 'assets' ? 0 : pairingReviewCount}
-            onUpcoming={() => {
-              setWelcomePending(false);
-              if (displaySortedUpcomingItems.length > 0) {
-                homeScrollRef.current?.scrollTo({ y: upcomingSectionY.current, animated: true });
-              } else {
-                navigate('transactions', 'Scheduled');
-              }
-            }}
-            onPending={() => { setWelcomePending(false); navigate('transactions', 'History'); }}
-            onPairing={() => { setWelcomePending(false); homeScrollRef.current?.scrollTo({ y: pairingReviewY.current, animated: true }); }}
-            />}
-          </HomePaneVisibilityContext.Consumer>
-          <ObligationPaySheet
-            target={payUpcomingTarget}
-            onClose={closePaySheet}
-            transactions={transactions}
-            debts={onboardingData.debts}
-            mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
-            loanBillPairs={loanBillPairs}
-            historicalBillIdsByDebtId={historicalLoanBillIds}
-            householdTimeZone={householdTimeZone}
-            currencyCode={currencyCode}
-            currencySymbol={currencySymbol}
-            onRecordBillPayment={onRecordBillPayment}
-            onAddTransaction={onAddTransaction}
-            onUpdateTransaction={onUpdateTransaction}
-            readOnly={!canEdit}
-          />
+          {welcomePending ? (
+            <HomePaneVisibilityContext.Consumer>
+              {homeVisible => <WelcomeSheet
+              visible={homeVisible && appActive && !showSettings && !showDebtForm && !homeInformationOpen && payUpcomingTarget === null}
+              onClose={closeWelcome}
+              name={greetingName}
+              timeZone={householdTimeZone}
+              currencySymbol={currencySymbol}
+              overdue={displayOverdueItems.map(item => ({ ...item, amount: moneyToMajor(item.remainingAmount) }))}
+              upcoming={displayFutureUpcomingItems}
+              pendingCount={displayPendingTxCount}
+              status={reloading ? 'Refreshing your data...' : localError || (reloadFeedback?.kind !== 'success' ? reloadFeedback?.message : '') || (!financeRecordsVerified ? 'Financial data is not yet verified. Attention items may be incomplete.' : '')}
+              dataVerified={financeRecordsVerified}
+              pairingCount={trackingMode === 'assets' ? 0 : pairingReviewCount}
+              onUpcoming={() => {
+                setWelcomePending(false);
+                if (displaySortedUpcomingItems.length > 0) {
+                  homeScrollRef.current?.scrollTo({ y: upcomingSectionY.current, animated: true });
+                } else {
+                  navigate('transactions', 'Scheduled');
+                }
+              }}
+              onPending={() => { setWelcomePending(false); navigate('transactions', 'History'); }}
+              onPairing={() => { setWelcomePending(false); homeScrollRef.current?.scrollTo({ y: pairingReviewY.current, animated: true }); }}
+              />}
+            </HomePaneVisibilityContext.Consumer>
+          ) : null}
+          {payUpcomingTarget ? (
+            <ObligationPaySheet
+              target={payUpcomingTarget}
+              onClose={closePaySheet}
+              transactions={transactions}
+              debts={onboardingData.debts}
+              mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
+              loanBillPairs={loanBillPairs}
+              historicalBillIdsByDebtId={historicalLoanBillIds}
+              householdTimeZone={householdTimeZone}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              onRecordBillPayment={onRecordBillPayment}
+              onAddTransaction={onAddTransaction}
+              onUpdateTransaction={onUpdateTransaction}
+              readOnly={!canEdit}
+            />
+          ) : null}
           <View style={[ui.header, { backgroundColor: 'transparent', borderWidth: 0, borderBottomWidth: 0, elevation: 0, shadowOpacity: 0 }]}>
             <View style={[ui.row, { justifyContent: 'space-between' }]}><View style={[ui.row, { gap: 10 }]} accessible accessibilityRole="header" accessibilityLabel="BitLess">
               <BitLessMark />
@@ -2495,7 +2577,7 @@ export function HomeScreen({
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
                             {isZeroDebtVerified
-                              ? (monthlyIncomeTotal > 0 && safeExtra ? formatCurrency(safeExtra.safeExtraAmount, currencySymbol) : 'Add income')
+                              ? (monthlyIncomeTotal > 0 && safeExtraAmount !== null ? formatCurrency(safeExtraAmount, currencySymbol) : 'Add income')
                               : displayEstimateDate}
                           </Text>
                         </View>
@@ -3086,7 +3168,7 @@ export function HomeScreen({
     hasAutoDebt,
     displayEstimateDate,
     plan.monthsToPayoff,
-    safeExtra,
+    safeExtraAmount,
     plan.payoffOrder,
     freedomPercent,
     onboardingData.strategy,
@@ -3122,7 +3204,36 @@ export function HomeScreen({
       settingsSaveWarning={settingsSaveWarning}
       settingsVisible={showSettings}
       onCloseSettings={closeSettings}
-      overlay={debtEditor}
+      overlay={(
+        <>
+          {debtEditor}
+          {showPaydaySimulate && safeExtra ? (
+            <PaydaySimulateSheet
+              visible
+              onClose={handleClosePaydaySimulate}
+              debts={onboardingData.debts}
+              strategy={onboardingData.strategy}
+              customPayoffOrder={onboardingData.customPayoffOrder}
+              extraMonthlyPayment={onboardingData.extraMonthlyPayment}
+              promoTermsByDebtId={onboardingData.promoTermsByDebtId}
+              archivedPaidOffDebtIds={archivedPaidOffIds}
+              currencyCode={currencyCode}
+              currencySymbol={currencySymbol}
+              householdTimeZone={householdTimeZone}
+              todayKey={todayKey}
+              safeExtraAmount={safeExtra.safeExtraAmount}
+              remainingMonthlyCashflow={safeExtra.remainingMonthlyCashflow}
+              unsettled14dObligations={safeExtra.unsettled14dObligations}
+              upcoming14dItems={safeExtra.upcoming14dItems}
+              variableCapOverage={safeExtra.variableCapOverage}
+              goalContributions={safeExtra.goalContributions}
+              mortgageEscrowByDebtId={onboardingData.mortgageEscrowByDebtId}
+              liquidCashTotal={liquidCashTotal}
+              onOpenInStrategy={handleOpenPaydayInStrategy}
+            />
+          ) : null}
+        </>
+      )}
       settings={renderSettings}
       debt={renderDebt}
       transactions={renderTransactions}

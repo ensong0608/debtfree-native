@@ -13,11 +13,18 @@ import { getCurrency } from '../finance/currencies';
 import { moneyFromMajor } from '../finance/money';
 import { getScheduledObligationRows } from '../finance/payment-matching';
 import {
+  SNAPSHOT_PAID_DOWN_SCOPE_LABELS,
+  calculateScopedSnapshotGoalPercent,
+  getNextSnapshotPaidDownScope,
+  matchesSnapshotPaidDownScope,
+  resolveAvailableSnapshotPaidDownScopes,
   resolveDefaultRecapMonth,
+  resolveEffectiveSnapshotPaidDownScope,
   resolveFirstTrackedMonth,
   resolveSnapshotAccountPaymentLabel,
   summarizeMonthlyDebtRecap,
   summarizeMonthlyDebtRecapTrend,
+  type SnapshotPaidDownScope,
 } from '../finance/recap';
 import type { DebtItem, PayoffStrategy } from '../onboarding-domain';
 import type { RecurringBill } from '../finance/recurring-bills';
@@ -36,6 +43,7 @@ type MonthlyRecapViewProps = {
   historicalBillIdsByDebtId?: Readonly<Record<string, readonly string[]>>;
   archivedPaidOffDebtIds?: readonly string[];
   plannedMonthlyPayment?: number;
+  extraMonthlyPayment?: number | null;
   plannedMonthlyIncome?: number | null;
   milestones?: readonly Milestone[];
   onOpenAccountTransactions?: (accountId: string, month: string) => void;
@@ -94,11 +102,11 @@ function splitCurrencyParts(amount: number, currencySymbol: string): { symbol: s
 function resolveMilestoneGapLabel(
   accountRows: readonly SnapshotAccountRow[],
   debts: readonly DebtItem[],
-  effectiveScope: 'non_mortgage' | 'all',
+  effectiveScope: SnapshotPaidDownScope,
   currencySymbol: string,
 ): string | null {
   const debtById = new Map(debts.map(debt => [debt.id, debt]));
-  const scopedRows = accountRows.filter(row => effectiveScope === 'all' || row.category !== 'Mortgage');
+  const scopedRows = accountRows.filter(row => matchesSnapshotPaidDownScope(row.category, effectiveScope));
   const scopedDebts = scopedRows.flatMap(row => {
     const debt = debtById.get(row.accountId);
     return debt ? [{ debt, endingBalance: row.endingBalance }] : [];
@@ -136,6 +144,7 @@ export function MonthlyRecapView({
   historicalBillIdsByDebtId = EMPTY_HISTORY_RECORD,
   archivedPaidOffDebtIds = EMPTY_STRING_LIST,
   plannedMonthlyPayment,
+  extraMonthlyPayment = null,
   plannedMonthlyIncome = null,
   onOpenAccountTransactions,
   onOpenMonthTransactions,
@@ -145,7 +154,7 @@ export function MonthlyRecapView({
   const progressUi = useProgressUiPreferences();
   const setTabUiPreferences = useSetTabUiPreferences();
   const [localSelectedMonth, setLocalSelectedMonth] = useState<string | null>(null);
-  const [paidDownScope, setPaidDownScope] = useState<'non_mortgage' | 'all'>('non_mortgage');
+  const [paidDownScope, setPaidDownScope] = useState<SnapshotPaidDownScope>('credit_cards');
   const selectedMonth = progressUi ? progressUi.snapshotSelectedMonth : localSelectedMonth;
   const setSelectedMonth = (nextMonth: string) => {
     setLocalSelectedMonth(nextMonth);
@@ -197,13 +206,6 @@ export function MonthlyRecapView({
   const mutedBarColor = isLight ? 'rgba(15, 23, 42, 0.12)' : '#1E2E44';
   const activeMonthBorder = withHexAlpha(palette.brand, isLight ? 0.36 : 0.30);
   const heroBorderColor = !isLight && !isInspire ? '#2B3E59' : palette.cardBorder;
-
-  const goalPercent = useMemo(() => {
-    if (plannedMonthlyPayment == null || !Number.isFinite(plannedMonthlyPayment) || plannedMonthlyPayment <= 0) {
-      return null;
-    }
-    return Math.max(0, Math.round((recap.totalDebtPaid / plannedMonthlyPayment) * 100));
-  }, [plannedMonthlyPayment, recap.totalDebtPaid]);
 
   const allScheduledRows = useMemo(() => {
     const asOfDate: DateOnly = today ?? (`${currentMonth}-01` as DateOnly);
@@ -299,16 +301,48 @@ export function MonthlyRecapView({
       totalPositivePaydown: positivePaydown,
     };
   }, [debts, transactions, month, currentMonth, currencyCode, currencySymbol, recap.accountBreakdowns, archivedPaidOffDebtIds, scheduledRowByDebtId]);
-  const hasMortgage = debts.some(debt => !isPaidOffAccountArchived(debt, archivedPaidOffDebtIds) && debt.category === 'Mortgage');
-  const effectiveScope = hasMortgage ? paidDownScope : 'all';
-  const paidDownRows = effectiveScope === 'non_mortgage' ? accountRows.filter(row => row.category !== 'Mortgage') : accountRows;
-  const heroEndingBalance = paidDownRows.reduce((sum, row) => sum + row.endingBalance, 0);
-  const heroDebtBalanceDown = paidDownRows.reduce((sum, row) => sum + row.netReduction, 0);
-  const heroStartingBalance = Math.max(0, heroEndingBalance + heroDebtBalanceDown);
+  const availableScopes = useMemo(
+    () => resolveAvailableSnapshotPaidDownScopes(debts, archivedPaidOffDebtIds, accountRows.map(row => row.category)),
+    [debts, archivedPaidOffDebtIds, accountRows],
+  );
+  const effectiveScope = useMemo(
+    () => resolveEffectiveSnapshotPaidDownScope(paidDownScope, availableScopes),
+    [paidDownScope, availableScopes],
+  );
+  const nextScope = useMemo(
+    () => getNextSnapshotPaidDownScope(effectiveScope, availableScopes),
+    [effectiveScope, availableScopes],
+  );
+  const paidDownRows = useMemo(
+    () => accountRows.filter(row => matchesSnapshotPaidDownScope(row.category, effectiveScope)),
+    [accountRows, effectiveScope],
+  );
+  const { heroEndingBalance, heroDebtBalanceDown, heroStartingBalance, paidInScope } = useMemo(() => {
+    const heroEndingBalance = paidDownRows.reduce((sum, row) => sum + row.endingBalance, 0);
+    const heroDebtBalanceDown = paidDownRows.reduce((sum, row) => sum + row.netReduction, 0);
+    const heroStartingBalance = Math.max(0, heroEndingBalance + heroDebtBalanceDown);
+    const paidInScope = paidDownRows.reduce((sum, row) => sum + row.paid, 0);
+    return { heroEndingBalance, heroDebtBalanceDown, heroStartingBalance, paidInScope };
+  }, [paidDownRows]);
   const milestoneGapLabel = useMemo(
     () => resolveMilestoneGapLabel(accountRows, debts, effectiveScope, currencySymbol),
     [accountRows, debts, effectiveScope, currencySymbol],
   );
+  const goalPercent = useMemo(
+    () =>
+      calculateScopedSnapshotGoalPercent({
+        scope: effectiveScope,
+        paidInScope,
+        debts,
+        archivedPaidOffDebtIds,
+        plannedMonthlyPayment,
+        extraMonthlyPayment,
+      }),
+    [effectiveScope, paidInScope, debts, archivedPaidOffDebtIds, plannedMonthlyPayment, extraMonthlyPayment],
+  );
+  const scopeLabel = SNAPSHOT_PAID_DOWN_SCOPE_LABELS[effectiveScope];
+  const nextScopeLabel = SNAPSHOT_PAID_DOWN_SCOPE_LABELS[nextScope];
+  const isFilteredScope = effectiveScope !== 'all';
 
   const handleOpenMonthTransactions = () => {
     setTabUiPreferences?.(current => ({
@@ -470,6 +504,7 @@ export function MonthlyRecapView({
         </Pressable>
       </View>
 
+
       {/* 2. Asymmetric bento: Paid down hero (left) + Extra paid / Income (right) */}
       <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>
         {/* Left tall hero card */}
@@ -507,18 +542,34 @@ export function MonthlyRecapView({
 
           <View>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <Text style={{ fontSize: 10, fontWeight: '800', letterSpacing: 0.65, color: heroLabelColor }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 10, fontWeight: '800', letterSpacing: 0.65, color: heroLabelColor }}>
                 {heroLabel}
               </Text>
-              {hasMortgage ? (
+              {availableScopes.length > 1 ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={effectiveScope === 'non_mortgage' ? 'Show all debt' : 'Show cards and loans'}
-                  onPress={() => setPaidDownScope(effectiveScope === 'non_mortgage' ? 'all' : 'non_mortgage')}
-                  style={{ borderWidth: 1, borderColor: effectiveScope === 'non_mortgage' ? palette.selection : palette.border, backgroundColor: effectiveScope === 'non_mortgage' ? palette.selection : 'transparent', borderRadius: 10, paddingHorizontal: 7, paddingVertical: 4 }}
+                  accessibilityLabel={`Scope: ${scopeLabel}. Switch to ${nextScopeLabel}`}
+                  onPress={() => setPaidDownScope(nextScope)}
+                  style={{
+                    flexShrink: 0,
+                    borderWidth: 1,
+                    borderColor: isFilteredScope ? palette.selection : palette.border,
+                    backgroundColor: isFilteredScope ? palette.selection : 'transparent',
+                    borderRadius: 10,
+                    paddingHorizontal: 7,
+                    paddingVertical: 4,
+                  }}
                 >
-                  <Text style={{ fontSize: 9, fontWeight: '800', color: effectiveScope === 'non_mortgage' ? palette.selectionInk : palette.muted }}>
-                    {effectiveScope === 'non_mortgage' ? 'Cards & Loans' : 'All Debt'}
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 9,
+                      fontWeight: '800',
+                      color: isFilteredScope ? palette.selectionInk : palette.muted,
+                    }}
+                  >
+                    {scopeLabel}
                   </Text>
                 </Pressable>
               ) : null}

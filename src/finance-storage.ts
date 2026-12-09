@@ -4,7 +4,9 @@ import type { getSupabaseClient } from './auth.ts';
 // @ts-ignore TS5097: Node direct-load tests need explicit TypeScript extensions.
 import { createChunkedStorage, type KeyValueStore } from './secure-chunks.ts';
 // @ts-ignore TS5097
-import type { LedgerTransaction, ReconciliationAnchor } from './finance/ledger.ts';
+import type { LedgerTransaction, ReconciliationAnchor, TransactionCategory } from './finance/ledger.ts';
+// @ts-ignore TS5097
+import { moneyFromMajor, type Money } from './finance/money.ts';
 // @ts-ignore TS5097
 import type { RecurringBill } from './finance/recurring-bills.ts';
 // @ts-ignore TS5097
@@ -524,6 +526,95 @@ export async function getPendingFinanceOperations(context: HouseholdContext): Pr
     async () => (await preflightHouseholdPendingJournalsV2(chunkedStore, verified.userId, verified.householdId, verified.membershipVersion)).commands,
     verified,
   );
+}
+
+/** Encode logical storage keys (such as `import_state:<userId>:<householdId>`) into Expo SecureStore-safe keys. */
+export function createEncodedSecureStoreAdapter(inner: KeyValueStore = secureStoreAdapter): KeyValueStore {
+  const encode = (key: string) => key.replace(/[^a-zA-Z0-9.-]/g, ch => `_x${ch.codePointAt(0)!.toString(16)}_`);
+  return {
+    getItem: key => inner.getItem(encode(key)),
+    setItem: (key, value) => inner.setItem(encode(key), value),
+    removeItem: key => inner.removeItem(encode(key)),
+  };
+}
+
+export interface AuthoritativeReplayRow {
+  id: string;
+  deletedAt: string | null;
+  accountId: string | null;
+  cashAccountId: string | null;
+  toCashAccountId: string | null;
+  savingsGoalId: string | null;
+  date: string;
+  appliesToDate: string | null;
+  amount: Money;
+  category: TransactionCategory;
+  payee: string;
+  memo: string | null;
+  purchaseTag: string | null;
+  source: string;
+  reconciled: boolean;
+  principalMinorUnits: number | null;
+  interestMinorUnits: number | null;
+  escrowMinorUnits: number | null;
+  feeMinorUnits: number | null;
+}
+
+/** Lock-free authoritative server readback of exact replay columns for crash-after-commit verification. */
+export async function loadAuthoritativeTransactionsForReplay(
+  context: HouseholdContext,
+  transactionIds: readonly string[],
+  defaultCurrency: string,
+): Promise<{ authoritative: true; rows: AuthoritativeReplayRow[] } | { authoritative: false }> {
+  const verified = parseHouseholdContext(context.userId, context);
+  const ids = [...new Set(transactionIds.filter(Boolean))];
+  if (!ids.length) return { authoritative: true, rows: [] };
+  try {
+    const { data, error } = await supabaseClientProvider()
+      .from('transactions')
+      .select('id,deleted_at,account_id,cash_account_id,to_cash_account_id,savings_goal_id,date,applies_to_date,amount,category,payee,memo,purchase_tag,source,reconciled,principal_amount,interest_amount,escrow_amount,fee_amount')
+      .eq('household_id', verified.householdId)
+      .in('id', ids);
+    if (error || !Array.isArray(data)) return { authoritative: false };
+    const toMinor = (value: unknown, currency: string): number | null => {
+      if (value == null || value === '') return null;
+      const numeric = typeof value === 'number' ? value : Number(value);
+      return Number.isFinite(numeric) ? moneyFromMajor(numeric, currency).minorUnits : null;
+    };
+    const rows: AuthoritativeReplayRow[] = [];
+    for (const raw of data as Record<string, unknown>[]) {
+      const currency = defaultCurrency;
+      const amountNum = typeof raw.amount === 'number' ? raw.amount : Number(raw.amount);
+      if (typeof raw.id !== 'string' || typeof raw.date !== 'string' || typeof raw.category !== 'string'
+          || typeof raw.payee !== 'string' || !Number.isFinite(amountNum)) {
+        return { authoritative: false };
+      }
+      rows.push({
+        id: raw.id,
+        deletedAt: typeof raw.deleted_at === 'string' ? raw.deleted_at : null,
+        accountId: typeof raw.account_id === 'string' ? raw.account_id : null,
+        cashAccountId: typeof raw.cash_account_id === 'string' ? raw.cash_account_id : null,
+        toCashAccountId: typeof raw.to_cash_account_id === 'string' ? raw.to_cash_account_id : null,
+        savingsGoalId: typeof raw.savings_goal_id === 'string' ? raw.savings_goal_id : null,
+        date: raw.date,
+        appliesToDate: typeof raw.applies_to_date === 'string' ? raw.applies_to_date : null,
+        amount: moneyFromMajor(amountNum, currency),
+        category: raw.category as TransactionCategory,
+        payee: raw.payee,
+        memo: typeof raw.memo === 'string' ? raw.memo : null,
+        purchaseTag: typeof raw.purchase_tag === 'string' ? raw.purchase_tag : null,
+        source: typeof raw.source === 'string' && raw.source.trim() ? raw.source : 'manual',
+        reconciled: typeof raw.reconciled === 'boolean' ? raw.reconciled : false,
+        principalMinorUnits: toMinor(raw.principal_amount, currency),
+        interestMinorUnits: toMinor(raw.interest_amount, currency),
+        escrowMinorUnits: toMinor(raw.escrow_amount, currency),
+        feeMinorUnits: toMinor(raw.fee_amount, currency),
+      });
+    }
+    return { authoritative: true, rows };
+  } catch {
+    return { authoritative: false };
+  }
 }
 
 function isSafeVersion(value: unknown): value is number | string {
