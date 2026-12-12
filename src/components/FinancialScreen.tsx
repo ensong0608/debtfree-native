@@ -10,9 +10,6 @@ import {
   UIManager,
   requireNativeComponent,
   useWindowDimensions,
-  type GestureResponderEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -23,6 +20,7 @@ import { PullToRefreshScrollView } from './PullToRefreshScrollView';
 import { useTabRefresh, useTabScrollReset } from './TabShellContext';
 import { AmountText } from './AmountText';
 import { InformationButton } from './InformationSheet';
+import { SheetFormHeader, SheetModal } from './SheetModal';
 import { InspireCornerArt, InspireQuote } from './InspireArt';
 import {
   formatCurrency,
@@ -39,225 +37,29 @@ import { currentHouseholdDate, type DateOnly } from '../finance/calendar';
 import type { LedgerTransaction } from '../finance/ledger';
 import { getCurrency } from '../finance/currencies';
 
-export function useScrollFadeOpacity() {
-  const [opacity] = useState(() => new Animated.Value(1));
-  const [scale] = useState(() => new Animated.Value(1));
-  const [translateX] = useState(() => new Animated.Value(0));
-  const [translateY] = useState(() => new Animated.Value(0));
-  const dimmedRef = useRef(false);
-  const tuckedRef = useRef(false);
-  const lastYRef = useRef(0);
-  const restoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearRestoreTimer = () => {
-    if (restoreTimerRef.current) {
-      clearTimeout(restoreTimerRef.current);
-      restoreTimerRef.current = null;
-    }
-  };
-
-  const show = useCallback(() => {
-    clearRestoreTimer();
-    dimmedRef.current = false;
-    tuckedRef.current = false;
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.timing(scale, {
-        toValue: 1,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateX, {
-        toValue: 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateY, {
-        toValue: 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [opacity, scale, translateX, translateY]);
-
-  const tuck = () => {
-    clearRestoreTimer();
-    if (!tuckedRef.current) {
-      tuckedRef.current = true;
-      dimmedRef.current = false;
-      Animated.parallel([
-        Animated.timing(opacity, {
-          toValue: 0.9,
-          duration: 160,
-          useNativeDriver: true,
-        }),
-        Animated.timing(scale, {
-          toValue: 0.68,
-          duration: 160,
-          useNativeDriver: true,
-        }),
-        Animated.timing(translateX, {
-          toValue: 26,
-          duration: 160,
-          useNativeDriver: true,
-        }),
-        Animated.timing(translateY, {
-          toValue: 26,
-          duration: 160,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }
-  };
-
-  const dim = () => {
-    clearRestoreTimer();
-    if (tuckedRef.current) return;
-    if (!dimmedRef.current) {
-      dimmedRef.current = true;
-      Animated.timing(opacity, {
-        toValue: 0.78,
-        duration: 130,
-        useNativeDriver: true,
-      }).start();
-    }
-  };
-
-  const scheduleRestore = () => {
-    clearRestoreTimer();
-    if (tuckedRef.current) return;
-    restoreTimerRef.current = setTimeout(() => {
-      restoreTimerRef.current = null;
-      dimmedRef.current = false;
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 240,
-        useNativeDriver: true,
-      }).start();
-    }, 650);
-  };
-
-  useEffect(() => () => {
-    clearRestoreTimer();
-  }, []);
-
-  return {
-    opacity,
-    scale,
-    translateX,
-    translateY,
-    show,
-    scrollHandlers: {
-      onTouchStart: (_e?: GestureResponderEvent) => { dim(); },
-      onTouchEnd: (_e?: GestureResponderEvent) => { scheduleRestore(); },
-      onTouchCancel: (_e?: GestureResponderEvent) => { scheduleRestore(); },
-      onScrollBeginDrag: (_e?: NativeSyntheticEvent<NativeScrollEvent>) => { dim(); },
-      onMomentumScrollBegin: (_e?: NativeSyntheticEvent<NativeScrollEvent>) => { dim(); },
-      onScroll: (e?: NativeSyntheticEvent<NativeScrollEvent>) => {
-        const native = e?.nativeEvent;
-        if (native) {
-          const y = native.contentOffset.y;
-          const dy = y - lastYRef.current;
-          lastYRef.current = y;
-          const atTop = y <= 18;
-          const atBottom = native.contentSize.height > 0 &&
-            y + native.layoutMeasurement.height >= native.contentSize.height - 28;
-          if (atTop || atBottom || dy < -3) {
-            if (tuckedRef.current) show();
-            else {
-              dim();
-              scheduleRestore();
-            }
-            return;
-          }
-          if (y > 18 && dy > 4) {
-            tuck();
-            return;
-          }
-        }
-        dim();
-        scheduleRestore();
-      },
-      onScrollEndDrag: (_e?: NativeSyntheticEvent<NativeScrollEvent>) => { scheduleRestore(); },
-      onMomentumScrollEnd: (_e?: NativeSyntheticEvent<NativeScrollEvent>) => { scheduleRestore(); },
-      scrollEventThrottle: 16 as const,
-    },
-  };
-}
-
-export function FloatingAddButton({
-  onPress,
-  label,
-  opacity,
-  scale,
-  translateX,
-  translateY,
-  open = false,
-  bottom = 18,
-  right = 18,
-  style,
-}: {
-  open?: boolean;
+export function HeaderAddButton({ onPress, label, expanded }: {
   onPress: () => void;
   label: string;
-  opacity: Animated.Value;
-  scale?: Animated.Value;
-  translateX?: Animated.Value;
-  translateY?: Animated.Value;
-  bottom?: number;
-  right?: number;
-  style?: StyleProp<ViewStyle>;
+  expanded?: boolean;
 }) {
-  const { isLight, isInspire, palette, ctaBg, ctaFg } = useNativeAppearance();
-  const transforms: (
-    | { translateX: Animated.Value }
-    | { translateY: Animated.Value }
-    | { scale: Animated.Value }
-  )[] = [];
-  if (translateX) transforms.push({ translateX });
-  if (translateY) transforms.push({ translateY });
-  if (scale) transforms.push({ scale });
+  const { isInspire, palette, ctaBg, ctaFg } = useNativeAppearance();
   return (
-    <Animated.View
-      pointerEvents="box-none"
-      style={[{
-        position: 'absolute',
-        right,
-        bottom,
-        opacity,
-        transform: transforms.length > 0 ? transforms : undefined,
-        zIndex: 20,
-      }, style]}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        onPress={onPress}
-        style={{
-          width: 56,
-          height: 56,
-          borderRadius: 18,
-          backgroundColor: ctaBg,
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderWidth: isInspire ? 1.5 : 0,
-          borderColor: palette.graphOutline,
-          shadowColor: '#000000',
-          shadowOpacity: isLight ? 0.22 : 0.45,
-          shadowRadius: 8,
-          shadowOffset: { width: 0, height: 4 },
-          elevation: 6,
-        }}
-      >
-        <AppIcon name={open ? "close" : "plus"} size={26} color={ctaFg} strokeWidth={3.2} />
-      </Pressable>
-    </Animated.View>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      style={headerStyles.target}>
+      <View style={[headerStyles.add, { backgroundColor: ctaBg, borderColor: palette.graphOutline, borderWidth: isInspire ? 1.5 : 0 }]}>
+        <AppIcon name="plus" size={20} color={ctaFg} strokeWidth={2.8} />
+      </View>
+    </Pressable>
   );
 }
+
+const headerStyles = StyleSheet.create({
+  target: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  add: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  settings: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  menuItem: { flexDirection: 'row', alignItems: 'center', minHeight: 52, gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14 },
+});
 
 type FinancialSwipeContextValue = {
   setSwipeBlocked: (blocked: boolean) => void;
@@ -318,8 +120,7 @@ export function FinancialScreen({
   onSettings,
   onAdd,
   addLabel = 'Add item',
-  fabMenuItems,
-  equalFabMenuItems = false,
+  addMenuItems,
 }: {
   title: string;
   children?: ReactNode;
@@ -331,8 +132,7 @@ export function FinancialScreen({
   onSettings?: () => void;
   onAdd?: () => void;
   addLabel?: string;
-  fabMenuItems?: readonly { key: string; label: string; icon?: AppIconName; onPress: () => void }[];
-  equalFabMenuItems?: boolean;
+  addMenuItems?: readonly { key: string; label: string; icon?: AppIconName; onPress: () => void }[];
 }) {
   const { palette, isInspire } = useNativeAppearance();
   const tabRefresh = useTabRefresh();
@@ -340,13 +140,8 @@ export function FinancialScreen({
   const singleScrollRef = useRef<ComponentRef<typeof NativeScrollView> | null>(null);
   const segmentScrollRefs = useRef<Record<string, ComponentRef<typeof NativeScrollView> | null>>({});
   const lastHandledScrollResetRef = useRef(tabScrollReset);
-  const { opacity: fabOpacity, scale: fabScale, translateX: fabTranslateX, translateY: fabTranslateY, show: showFab, scrollHandlers } = useScrollFadeOpacity();
-  useEffect(() => {
-    showFab();
-  }, [selected, showFab]);
   useEffect(() => {
     if (tabScrollReset === 0) return;
-    showFab();
     const scrollAllToTop = () => {
       singleScrollRef.current?.scrollTo({ y: 0, animated: false });
       for (const ref of Object.values(segmentScrollRefs.current)) {
@@ -356,7 +151,7 @@ export function FinancialScreen({
     scrollAllToTop();
     const rafId = requestAnimationFrame(scrollAllToTop);
     return () => cancelAnimationFrame(rafId);
-  }, [tabScrollReset, showFab]);
+  }, [tabScrollReset]);
   const canSwipeSegments = Boolean(segments && segments.length > 1 && onSelect);
   const useSideBySidePager = Boolean(segments && segments.length > 1 && renderSegment);
   const selectedKey = selected ?? '';
@@ -367,16 +162,9 @@ export function FinancialScreen({
   const setScrollBlocked = useCallback((blocked: boolean) => {
     setScrollBlockState({ blocked, key: selectedKeyRef.current });
   }, []);
-  const menuScopeKey = `${selectedKey}:${fabMenuItems?.length ?? 0}`;
-  const [menuState, setMenuState] = useState<{ open: boolean; key: string }>({ open: false, key: menuScopeKey });
-  const menuOpen = menuState.open && menuState.key === menuScopeKey;
-  const setMenuOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setMenuState(prev => {
-      const currentOpen = prev.open && prev.key === menuScopeKey;
-      const open = typeof next === 'function' ? next(currentOpen) : next;
-      return { open, key: menuScopeKey };
-    });
-  }, [menuScopeKey]);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const menuOpen = openMenuKey === selectedKey && Boolean(addMenuItems?.length);
+  const closeMenu = () => setOpenMenuKey(null);
   const [swipeBlocked, setSwipeBlockedState] = useState(false);
   const swipeBlockedRef = useRef(false);
   const pagerScrollRef = useRef<ComponentRef<typeof NativeScrollView>>(null);
@@ -505,22 +293,19 @@ export function FinancialScreen({
       <View style={{ flex: 1 }}>
         <View style={[ui.header, { backgroundColor: 'transparent', borderWidth: 0, borderBottomWidth: 0, elevation: 0, shadowOpacity: 0 }]}>
           <View style={[ui.row, { justifyContent: 'space-between' }]}>
-            <View style={[ui.row, { gap: 10 }]}>
+            <View style={[ui.row, { flex: 1, minWidth: 0, gap: 10 }]}>
               <BitLessMark />
-              <Text accessibilityRole="header" style={[ui.title, { fontSize: 16, fontWeight: '700' }]}>{title}</Text>
+              <Text accessibilityRole="header" style={[ui.title, { flexShrink: 1, fontSize: 16, fontWeight: '700' }]}>{title}</Text>
             </View>
-            <View style={[ui.row, { gap: 8, alignItems: 'center' }]}>
+            <View style={[ui.row, { gap: 0, marginRight: -8 }]}>
+              {addMenuItems?.length ? (
+                <HeaderAddButton label={addLabel} expanded={menuOpen} onPress={() => setOpenMenuKey(selectedKey)} />
+              ) : onAdd ? <HeaderAddButton label={addLabel} onPress={onAdd} /> : null}
               {onSettings && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open settings"
-                  onPress={onSettings}
-                  hitSlop={6}
-                  style={{ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center',
-                    borderWidth: isInspire ? 1.5 : 1, borderColor: palette.cardBorder,
-                    backgroundColor: palette.surface }}
-                >
-                  <AppIcon name="settings" size={18} color={palette.muted} />
+                <Pressable accessibilityRole="button" accessibilityLabel="Open settings" onPress={onSettings} style={headerStyles.target}>
+                  <View style={[headerStyles.settings, { borderWidth: isInspire ? 1.5 : 1, borderColor: palette.cardBorder, backgroundColor: palette.surface }]}>
+                    <AppIcon name="settings" size={18} color={palette.muted} />
+                  </View>
                 </Pressable>
               )}
             </View>
@@ -574,21 +359,18 @@ export function FinancialScreen({
                   }
                 }}
                 onScroll={onPagerScroll}
-                onScrollBeginDrag={event => {
+                onScrollBeginDrag={() => {
                   clearSettleTimer();
                   draggingRef.current = true;
                   momentumActiveRef.current = false;
                   mountAllSegmentsNextFrame();
-                  scrollHandlers.onScrollBeginDrag(event);
                 }}
-                onMomentumScrollBegin={event => {
+                onMomentumScrollBegin={() => {
                   clearSettleTimer();
                   momentumActiveRef.current = true;
-                  scrollHandlers.onMomentumScrollBegin(event);
                 }}
                 onScrollEndDrag={event => {
                   const offsetX = event.nativeEvent.contentOffset.x;
-                  scrollHandlers.onScrollEndDrag(event);
                   clearSettleTimer();
                   settleTimerRef.current = setTimeout(() => {
                     settleTimerRef.current = null;
@@ -603,7 +385,6 @@ export function FinancialScreen({
                   draggingRef.current = false;
                   momentumActiveRef.current = false;
                   commitPageFromOffset(event.nativeEvent.contentOffset.x);
-                  scrollHandlers.onMomentumScrollEnd(event);
                 }}
               >
                 {segments.map(segment => {
@@ -613,14 +394,13 @@ export function FinancialScreen({
                       <PullToRefreshScrollView
                         scrollViewRef={node => { segmentScrollRefs.current[segment] = node; }}
                         scrollEnabled={!scrollBlocked}
-                        contentContainerStyle={[ui.screen, onAdd || fabMenuItems?.length ? { paddingBottom: 112 } : null]}
+                        contentContainerStyle={ui.screen}
                         keyboardShouldPersistTaps="handled"
                         refreshing={Boolean(tabRefresh?.refreshing)}
                         onRefresh={tabRefresh?.onRefresh}
                         headerContent={refreshHeaderNotice}
-                        {...scrollHandlers}
+                        scrollEventThrottle={16}
                         onScroll={event => {
-                          scrollHandlers.onScroll(event);
                           if (onSegmentScrollNearEnd && segmentReady) {
                             const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
                             if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 500) {
@@ -647,24 +427,32 @@ export function FinancialScreen({
               key={selected ?? segments?.[0] ?? title}
               scrollViewRef={singleScrollRef}
               scrollEnabled={!scrollBlocked}
-              contentContainerStyle={[ui.screen, onAdd || fabMenuItems?.length ? { paddingBottom: 112 } : null]}
+              contentContainerStyle={ui.screen}
               keyboardShouldPersistTaps="handled"
               refreshing={Boolean(tabRefresh?.refreshing)}
               onRefresh={tabRefresh?.onRefresh}
               headerContent={refreshHeaderNotice}
-              {...scrollHandlers}
             >
               {renderSegment && (selected ?? segments?.[0]) ? renderSegment(selected ?? segments![0]) : children}
             </PullToRefreshScrollView>
           )}
         </View>
-        {menuOpen && fabMenuItems?.length ? <>
-          <Pressable accessibilityLabel="Close add menu" onPress={() => setMenuOpen(false)} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.25)', zIndex: 18 }} />
-          <View style={{ position: 'absolute', right: 18, bottom: 84, zIndex: 19, gap: 8, alignItems: equalFabMenuItems ? 'stretch' : 'flex-end' }}>
-            {fabMenuItems.map(item => <Pressable key={item.key} accessibilityRole="button" onPress={() => { setMenuOpen(false); item.onPress(); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 20, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, elevation: 5 }}><AppIcon name={item.icon ?? 'plus'} size={18} color={palette.brand} /><Text style={{ color: palette.text, fontWeight: '700' }}>{item.label}</Text></Pressable>)}
-          </View>
-        </> : null}
-        {onAdd || fabMenuItems?.length ? <FloatingAddButton onPress={fabMenuItems?.length ? () => setMenuOpen(value => !value) : onAdd!} open={menuOpen} label={menuOpen ? 'Close add menu' : addLabel} opacity={fabOpacity} scale={fabScale} translateX={fabTranslateX} translateY={fabTranslateY} /> : null}
+        {menuOpen && addMenuItems ? (
+          <SheetModal visible contentSized onClose={closeMenu} closeLabel="Close add menu">
+            <SheetFormHeader title={title} onClose={closeMenu} closeLabel="Close add menu" />
+            <View style={{ gap: 8 }}>
+              {addMenuItems.map(item => (
+                <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.label}
+                  onPress={() => { closeMenu(); item.onPress(); }}
+                  style={[headerStyles.menuItem, { backgroundColor: palette.tint }]}>
+                  <AppIcon name={item.icon ?? 'plus'} size={20} color={palette.accentInk} />
+                  <Text style={[ui.text, { flex: 1, fontWeight: '700' }]}>{item.label}</Text>
+                  <AppIcon name="chevronRight" size={16} color={palette.muted} />
+                </Pressable>
+              ))}
+            </View>
+          </SheetModal>
+        ) : null}
       </View>
     </FinancialSwipeContext.Provider>
   );
@@ -748,7 +536,7 @@ export function Segments({
             onPress={() => onSelect(item)}
             style={[
               ui.segment,
-               { minHeight: compact ? 30 : 44, ...(compact ? { paddingVertical: 3 } : {}) },
+              { minHeight: compact ? 36 : 48, ...(compact ? { paddingVertical: 3 } : {}) },
               {
                 borderRadius: 0,
                 borderBottomWidth: tabWidth > 0 ? 0 : 2.5,
@@ -1008,7 +796,7 @@ export function SnapshotCard({
       )
     : null;
   return (
-    <Card style={{ gap: 10, padding: 16, borderRadius: 18, overflow: 'hidden' }}>
+    <Card style={{ gap: 5, paddingHorizontal: 16, paddingVertical: 11, borderRadius: 18, overflow: 'hidden' }}>
       {isInspire ? <InspireCornerArt kind="corner-wave" borderRadius={18} /> : null}
       <View pointerEvents="none" accessible={false} style={{ position: 'absolute', right: 8, top: 8, width: 84, height: 64, opacity: 0.14 }}>
         <Svg width="84" height="64" viewBox="0 0 84 64">
@@ -1049,10 +837,10 @@ export function SnapshotCard({
             const circumference = 2 * Math.PI * radius;
             const dashLength = (paidRatio / 100) * circumference;
             return (
-              <View key={category} style={{ width, paddingVertical: 2 }}>
-                <View style={[ui.row, { alignItems: 'center', gap: 14 }]}>
-                  <View style={{ width: 96, height: 96, alignItems: 'center', justifyContent: 'center' }}>
-                    <Svg width={96} height={96} viewBox="0 0 96 96" style={{ position: 'absolute' }}>
+              <View key={category} style={{ width }}>
+                <View style={[ui.row, { alignItems: 'center', gap: 12 }]}>
+                  <View style={{ width: 78, height: 78, alignItems: 'center', justifyContent: 'center' }}>
+                    <Svg width={78} height={78} viewBox="0 0 96 96" style={{ position: 'absolute' }}>
                       <Defs>
                         <LinearGradient id={ringGradId} x1="0%" y1="0%" x2="100%" y2="100%">
                           <Stop offset="0%" stopColor={palette.brand} />
@@ -1095,45 +883,21 @@ export function SnapshotCard({
                         />
                       ) : null}
                     </Svg>
-                    <Text style={{ color: palette.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.4 }}>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={{ maxWidth: 48, color: palette.text, fontSize: 16, fontWeight: '800', letterSpacing: -0.4 }}>
                       {selectedDebts.length === 0 ? '0%' : hasReference ? `${Math.round(paidRatio)}%` : '—'}
                     </Text>
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
-                    <View style={{
-                      borderRadius: 12,
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
-                      backgroundColor: palette.raised,
-                      borderWidth: isInspire ? 1.5 : 1,
-                      borderColor: palette.cardBorder,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                    }}>
+                    <View style={[ui.row, { flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: 6 }]}>
+                      <Text style={[ui.small, { color: palette.muted, fontWeight: '600' }]}>Balance</Text>
+                      <AmountText value={formatCurrency(stats.balance, currencySymbol)}
+                        style={[ui.value, { marginLeft: 'auto', fontSize: 18, fontWeight: '800', color: palette.text, textAlign: 'right' }]} />
+                    </View>
+                    <View style={[ui.row, { flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: 6 }]}>
                       <Text style={[ui.small, { color: palette.muted, fontWeight: '600' }]}>Paid</Text>
                       <AmountText
                         value={selectedDebts.length === 0 ? formatCurrency(0, currencySymbol) : hasReference ? formatCurrency(Math.max(0, stats.paid), currencySymbol) : '—'}
-                        style={[ui.value, { fontSize: 16.5, fontWeight: '800', color: palette.posInk, textAlign: 'right' }]}
-                      />
-                    </View>
-                    <View style={{
-                      borderRadius: 12,
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
-                      backgroundColor: palette.raised,
-                      borderWidth: isInspire ? 1.5 : 1,
-                      borderColor: palette.cardBorder,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                    }}>
-                      <Text style={[ui.small, { color: palette.muted, fontWeight: '600' }]}>Balance</Text>
-                      <AmountText
-                        value={formatCurrency(stats.balance, currencySymbol)}
-                        style={[ui.value, { fontSize: 16.5, fontWeight: '800', color: palette.neg, textAlign: 'right' }]}
+                        style={[ui.value, { marginLeft: 'auto', fontSize: 16, fontWeight: '800', color: palette.posInk, textAlign: 'right' }]}
                       />
                     </View>
                   </View>

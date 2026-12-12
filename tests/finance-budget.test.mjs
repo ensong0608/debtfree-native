@@ -785,7 +785,7 @@ test('WS2: Budget planned debt commitments use minimums only while Expense and S
   assert.match(breakdownAccordions, /Edit payoff plan →/);
 
   const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
-  assert.match(debtSrc, /comparePayoffStrategies\(\s*scopedEngineInput\.debts,\s*strategy,\s*extraMonthlyPayment/);
+  assert.match(debtSrc, /comparePayoffStrategies\(\s*scopedEngineInput\.debts,\s*(?:activeStrategy|strategy),\s*extraMonthlyPayment/);
 });
 
 test('WS4: off-tab Strategy, Forecast, and closed modals are gated and lazy-mounted', () => {

@@ -322,3 +322,30 @@ test('T-460b: precomputed Strategy memos sharply reduce 360-month amortization l
   assert.ok(optimizedMs < uncachedMs, `Expected precomputed (${optimizedMs.toFixed(2)}ms) < uncached (${uncachedMs.toFixed(2)}ms)`);
   t.diagnostic(`360-mo Strategy toggle (${iterations}x): uncached=${uncachedMs.toFixed(2)}ms vs precomputed=${optimizedMs.toFixed(2)}ms`);
 });
+
+test('T-462c: cached saved plans match fresh plans for each scope', () => {
+  const scopes = ['credit_cards', 'cards_and_loans', 'mortgage'];
+  const date = new Date('2026-01-15T12:00:00Z');
+  let calls = 0;
+  const run = (debts, strategy, extra) => {
+    calls++;
+    return calculatePayoffPlan(debts, strategy, extra, date, 'USD', 'UTC', [], 0, 0, 1, promoTerms);
+  };
+  const cache = Object.fromEntries(scopes.map(scope => {
+    const debts = prepareDebtsForScopedStrategyEngine(mortgageHousehold, scope, [], mortgageEscrow).debts;
+    return [scope, { debts, plans: ['snowball', 'avalanche'].flatMap(strategy => [run(debts, strategy, 0), run(debts, strategy, 250)]) }];
+  }));
+  assert.equal(calls, 12);
+  for (const scope of [...scopes, ...scopes.reverse()]) {
+    const { debts, plans } = cache[scope];
+    assert.deepEqual(plans, ['snowball', 'avalanche'].flatMap(strategy => [
+      calculatePayoffPlan(debts, strategy, 0, date, 'USD', 'UTC', [], 0, 0, 1, promoTerms),
+      calculatePayoffPlan(debts, strategy, 250, date, 'USD', 'UTC', [], 0, 0, 1, promoTerms),
+    ]));
+  }
+  assert.equal(calls, 12, 'selecting cached plans invokes no cache builder');
+  const screen = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /strategyScopePlans = useMemo\([\s\S]*?STRATEGY_SCOPES\.map/);
+  assert.match(screen, /strategyScopePlans\?\.\[strategyScope\]\.snowballMinimumsPlan/);
+  assert.match(screen, /strategyScopePlans\?\.\[strategyScope\]\.savedAvalanchePlan/);
+});

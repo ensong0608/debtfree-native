@@ -31,7 +31,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance, type AppearancePalette, type AccentColor } from '../components/NativeAppearance';
+import { FONT_SIZE_PRESETS, Pressable, ScrollView, Text, TextInput, View, appearanceColor, useNativeAppearance, type AppearancePalette, type AccentColor } from '../components/NativeAppearance';
 import type { Session } from '@supabase/supabase-js';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
@@ -45,6 +45,7 @@ import { SelectDropdown, type DropdownOption } from '../components/SelectDropdow
 import { formatShortDate } from '../components/DatePickerModal';
 import {
   CURRENCY_OPTIONS,
+  formatCurrency,
   type UserOnboardingData,
 } from '../onboarding-domain';
 import {
@@ -301,7 +302,7 @@ export function SettingsScreen({
   onAppLockConfigChange,
   accountDeletionEnabled = false,
 }: SettingsScreenProps) {
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, width: settingsWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const userId = session?.user?.id ?? onboardingData.userId;
   const verifiedContext = onboardingData.householdContext;
@@ -1406,6 +1407,44 @@ export function SettingsScreen({
   };
 
   const fontScalePercent = Math.round((fontScale || 1) * 100);
+  const samplePayment = formatCurrency(125, currencySymbol);
+  const appearanceSample = (
+    <View style={{ padding: 14, borderRadius: 16, gap: 8, backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.cardBorder }}>
+      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }]}>
+        <Text style={[ui.small, { fontSize: 11, fontWeight: '800', letterSpacing: 0.7, color: palette.accentInk }]}>SAMPLE ACCOUNT</Text>
+        <Text style={ui.small}>Dec 2026</Text>
+      </View>
+      <View style={[ui.row, { alignItems: 'center', gap: 8 }]}>
+        <AppIcon name="creditCard" size={20} color={palette.accentInk} />
+        <Text style={[ui.heading, { flex: 1 }]}>Everyday card</Text>
+      </View>
+      <View style={{ gap: 2 }}>
+        <Text style={ui.small}>Current balance</Text>
+        <Text adjustsFontSizeToFit numberOfLines={1} style={{ color: palette.text, fontSize: 26, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{formatCurrency(12345.67, currencySymbol)}</Text>
+      </View>
+      <View style={{ height: 7, borderRadius: 4, backgroundColor: palette.border }}>
+        <View style={{ width: '36%', height: 7, borderRadius: 4, backgroundColor: palette.brand }} />
+      </View>
+      <View style={[ui.row, { flexWrap: 'wrap', gap: 4, justifyContent: 'space-between' }]}>
+        <Text style={{ color: palette.posInk, fontSize: 13, fontWeight: '700' }}>↓ 36% reduced</Text>
+        <Text style={ui.small}>Since start</Text>
+      </View>
+      <View style={{ borderTopWidth: 1, borderTopColor: palette.border, paddingTop: 10, gap: 7 }}>
+        <View style={[ui.row, { flexWrap: 'wrap', columnGap: 6, rowGap: 4, justifyContent: 'space-between', alignItems: 'baseline' }]}>
+          <Text style={[ui.text, { fontSize: 14, fontWeight: '600' }]}>Minimum payment</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[ui.heading, { fontSize: 16, fontVariant: ['tabular-nums'] }]}>{samplePayment}</Text>
+        </View>
+        <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }]}>
+          <Text style={ui.small}>Due Dec 18</Text>
+          <Text style={{ color: palette.neg, fontWeight: '700', fontSize: 13 }}>Unpaid</Text>
+        </View>
+      </View>
+      <View accessible accessibilityRole="image" accessibilityLabel={`Sample payment button, ${samplePayment}`}
+        style={{ backgroundColor: ctaBg, borderRadius: 12, minHeight: 48, alignItems: 'center', justifyContent: 'center', padding: 8 }}>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 15, fontWeight: '800', color: ctaFg }}>Pay {samplePayment}</Text>
+      </View>
+    </View>
+  );
   const displayedMemberCount = session && rosterMembers.length > 0 ? rosterMembers.length : householdMembers.length;
   const focusLabel = TRACKING_MODE_OPTIONS.find(option => option.value === trackingMode)?.label ?? 'Debt & Assets';
   const settingsPageTitle: Record<SettingsPage, string> = {
@@ -1698,10 +1737,23 @@ export function SettingsScreen({
         </Card>}
         {activeSettingsPage === 'theme' && <Card>
           <Text style={styles.rowTitle}>Theme</Text>
-          <Segments items={THEME_MODES} selected={themeMode} onSelect={value => {
-            const mode = THEME_MODES.find(option => option === value);
-            if (mode) saveAppearance(setThemeMode(mode));
-          }} />
+          <View accessibilityRole="radiogroup" accessibilityLabel="Theme" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {THEME_MODES.map(mode => {
+              const checked = mode === themeMode;
+              return (
+                <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={mode} accessibilityState={{ checked }}
+                  onPress={() => saveAppearance(setThemeMode(mode))}
+                  style={{ flexGrow: 1, flexBasis: settingsWidth < 350 || (dynamicTextEnabled && fontScale * fontSizeScale > 1.2) ? '100%' : 86,
+                    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 6,
+                    minHeight: 48, borderRadius: 12, borderWidth: checked ? 2 : 1, borderColor: checked ? palette.accentInk : palette.cardBorder,
+                    backgroundColor: checked ? palette.selection : palette.surface }}>
+                  {checked ? <AppIcon name="check" size={16} color={palette.accentInk} /> : null}
+                  <Text style={{ fontSize: 14, color: checked ? palette.accentInk : palette.text, fontWeight: '700' }}>{mode}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {appearanceSample}
           {appearanceError ? <Text accessibilityRole="alert" style={{ color: palette.neg }}>{appearanceError}</Text> : null}
         </Card>}
         {activeSettingsPage === 'style' && <Card>
@@ -1720,28 +1772,28 @@ export function SettingsScreen({
                         <Text style={[styles.menuRowDetail, { color: palette.accentInk }]}>{accentDetails(themeStyle, accentColor).label}</Text>
                       </View>
                       <View accessibilityRole="radiogroup" accessibilityLabel={isInspire ? 'Horizon mood' : 'Accent color'} style={{ gap: 6 }}>
-                        {[ACCENT_COLORS.slice(0, 5), ACCENT_COLORS.slice(5)].map(row => (
-                          <View key={row[0]} style={{ flexDirection: 'row', gap: 6 }}>
+                        {(settingsWidth < 350 ? [ACCENT_COLORS.slice(0, 4), ACCENT_COLORS.slice(4, 7), ACCENT_COLORS.slice(7)] : [ACCENT_COLORS.slice(0, 5), ACCENT_COLORS.slice(5)]).map(row => (
+                          <View key={row[0]} style={{ flexDirection: 'row', gap: 4 }}>
                             {row.map(color => {
                               const { label, swatch } = accentDetails(themeStyle, color);
                               const checked = accentColor === color;
                               return (
                                 <Pressable key={color} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked }}
                                   onPress={() => saveAppearance(setAccentColor(color))}
-                                  style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10,
+                                  style={{ flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 10,
                                     borderWidth: checked ? 2 : 1, borderColor: checked ? palette.accentInk : palette.cardBorder,
                                     backgroundColor: checked ? palette.selection : palette.surface }}>
-                                  <View style={{ width: 21, height: 21, borderRadius: 11, backgroundColor: swatch }} />
+                                  <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: swatch }} />
+                                  {checked ? <View style={{ position: 'absolute', right: 2, bottom: 2, padding: 2, backgroundColor: palette.surface, borderRadius: 10 }}>
+                                    <AppIcon name="check" size={14} color={palette.accentInk} strokeWidth={3} />
+                                  </View> : null}
                                 </Pressable>
                               );
                             })}
                           </View>
                         ))}
                       </View>
-            <View style={{ padding: 12, borderRadius: 10, backgroundColor: palette.tint }}>
-              <Text style={ui.heading}>Your style preview</Text>
-              <Text style={ui.small}>Your colors update as you choose.</Text>
-            </View>
+            {appearanceSample}
             {appearanceError ? <Text accessibilityRole="alert" style={{ color: palette.neg }}>{appearanceError}</Text> : null}
           </View>
         </Card>}
@@ -1752,19 +1804,21 @@ export function SettingsScreen({
         <Card>
           <Text style={styles.rowTitle}>Font size</Text>
           <View style={{ gap: 8, marginVertical: 10 }}>
-            {([['Small - 95%', 0.95], ['Medium - 105%', 1.05], ['Large - 115%', 1.15]] as const).map(([label, scale]) => (
-              <Pressable key={label} accessibilityRole="radio" accessibilityState={{ checked: fontSizeScale === scale }} onPress={() => setFontSizeScale(scale)} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: fontSizeScale === scale ? palette.brand : palette.cardBorder, backgroundColor: fontSizeScale === scale ? palette.tint : palette.surface }}>
-                <Text style={styles.menuRowTitle}>{label}</Text>
+            {FONT_SIZE_PRESETS.map(({ label, shortLabel, scale }) => (
+              <Pressable key={label} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: fontSizeScale === scale }} onPress={() => setFontSizeScale(scale)}
+                style={{ padding: 12, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, borderWidth: 1, borderColor: fontSizeScale === scale ? palette.accentInk : palette.cardBorder, backgroundColor: fontSizeScale === scale ? palette.tint : palette.surface }}>
+                <Text style={[styles.menuRowTitle, { flex: 1 }]}>{shortLabel}</Text>
+                <Text style={[ui.small, { fontWeight: '700', color: fontSizeScale === scale ? palette.accentInk : palette.muted }]}>{Math.round(scale * 100)}%</Text>
+                <View style={{ width: 18 }}>{fontSizeScale === scale ? <AppIcon name="check" size={18} color={palette.accentInk} /> : null}</View>
               </Pressable>
             ))}
-            <Text style={ui.heading}>Preview your text size</Text>
-            <Text style={ui.small}>Your settings are easier to read at your chosen size.</Text>
+            {appearanceSample}
           </View>
           <View style={ui.divider}>
-            <View style={[ui.row, { justifyContent: 'space-between', marginBottom: 6 }]}>
-              <Text style={styles.subLabel}>Accessibility Text Scaling</Text>
+            <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 6 }]}>
+              <Text style={styles.subLabel}>Device text size</Text>
               <View style={ui.badge}>
-                <Text style={ui.badgeText}>{`OS Scale: ${fontScalePercent}%`}</Text>
+                <Text style={ui.badgeText}>{`${fontScalePercent}%`}</Text>
               </View>
             </View>
             <SettingSwitchRow
@@ -2441,9 +2495,9 @@ function createSettingsStyles(
       borderBottomColor: palette.border,
     },
     backButton: {
-      width: 36,
-      height: 36,
-      borderRadius: 10,
+      width: 48,
+      height: 48,
+      borderRadius: 15,
       backgroundColor: palette.raised,
       borderWidth: 1,
       borderColor: palette.border,
@@ -2451,15 +2505,15 @@ function createSettingsStyles(
       justifyContent: 'center',
     },
     headerRightSpacer: {
-      width: 36,
-      height: 36,
+      width: 48,
+      height: 48,
       alignItems: 'center',
       justifyContent: 'center',
     },
     closeSettingsButton: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
+      width: 48,
+      height: 48,
+      borderRadius: 24,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: palette.raised,

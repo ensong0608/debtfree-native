@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Card } from './FinancialScreen';
@@ -15,7 +15,6 @@ import { getScheduledObligationRows } from '../finance/payment-matching';
 import {
   SNAPSHOT_PAID_DOWN_SCOPE_LABELS,
   calculateScopedSnapshotGoalPercent,
-  getNextSnapshotPaidDownScope,
   matchesSnapshotPaidDownScope,
   resolveAvailableSnapshotPaidDownScopes,
   resolveDefaultRecapMonth,
@@ -63,7 +62,7 @@ type SnapshotAccountRow = {
 
 type AccountHealthStripState = {
   label: string;
-  dots: boolean[];
+  paidFraction: number | null;
 };
 
 const EMPTY_BILLS: readonly RecurringBill[] = [];
@@ -131,7 +130,7 @@ function resolveMilestoneGapLabel(
   return `${formatCurrency(gap, currencySymbol)} to ${target}% paid`;
 }
 
-export function MonthlyRecapView({
+export const MonthlyRecapView = memo(function MonthlyRecapView({
   debts,
   transactions,
   strategy,
@@ -200,7 +199,6 @@ export function MonthlyRecapView({
   const negInk = isLight ? '#B91C1C' : '#FCA5A5';
   const progressAccentInk = palette.accentInk;
   const progressAccentFill = palette.brand;
-  const mutedDotColor = palette.border;
   const goalAccent = isLight ? '#C27803' : '#F5B84B';
   const goalDivider = isLight ? 'rgba(194, 120, 3, 0.18)' : 'rgba(245, 184, 75, 0.16)';
   const mutedBarColor = isLight ? 'rgba(15, 23, 42, 0.12)' : '#1E2E44';
@@ -242,7 +240,11 @@ export function MonthlyRecapView({
 
   const healthStrip = useMemo<AccountHealthStripState>(() => {
     const paidCount = allScheduledRows.filter(row => row.state.status === 'paid').length;
-    return { label: `${paidCount} of ${allScheduledRows.length} paid so far`, dots: allScheduledRows.slice(0, 8).map(row => row.state.status === 'paid') };
+    if (!allScheduledRows.length) return { label: 'Nothing scheduled', paidFraction: null };
+    return {
+      label: `${paidCount} of ${allScheduledRows.length} paid so far`,
+      paidFraction: paidCount / allScheduledRows.length,
+    };
   }, [allScheduledRows]);
   const { accountRows, totalPositivePaydown } = useMemo(() => {
     const scale = getCurrency(currencyCode).scale;
@@ -309,10 +311,6 @@ export function MonthlyRecapView({
     () => resolveEffectiveSnapshotPaidDownScope(paidDownScope, availableScopes),
     [paidDownScope, availableScopes],
   );
-  const nextScope = useMemo(
-    () => getNextSnapshotPaidDownScope(effectiveScope, availableScopes),
-    [effectiveScope, availableScopes],
-  );
   const paidDownRows = useMemo(
     () => accountRows.filter(row => matchesSnapshotPaidDownScope(row.category, effectiveScope)),
     [accountRows, effectiveScope],
@@ -340,9 +338,6 @@ export function MonthlyRecapView({
       }),
     [effectiveScope, paidInScope, debts, archivedPaidOffDebtIds, plannedMonthlyPayment, extraMonthlyPayment],
   );
-  const scopeLabel = SNAPSHOT_PAID_DOWN_SCOPE_LABELS[effectiveScope];
-  const nextScopeLabel = SNAPSHOT_PAID_DOWN_SCOPE_LABELS[nextScope];
-  const isFilteredScope = effectiveScope !== 'all';
 
   const handleOpenMonthTransactions = () => {
     setTabUiPreferences?.(current => ({
@@ -505,12 +500,29 @@ export function MonthlyRecapView({
       </View>
 
 
-      {/* 2. Asymmetric bento: Paid down hero (left) + Extra paid / Income (right) */}
-      <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>
-        {/* Left tall hero card */}
+      {availableScopes.length > 1 ? (
+        <View accessibilityRole="radiogroup" accessibilityLabel="Paid down scope"
+          style={{ flexDirection: 'row', alignItems: 'stretch', gap: 5 }}>
+          {availableScopes.map(scope => {
+            const selected = scope === effectiveScope;
+            return (
+              <Pressable key={scope} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+                accessibilityLabel={SNAPSHOT_PAID_DOWN_SCOPE_LABELS[scope]} onPress={() => setPaidDownScope(scope)}
+                style={{ flex: 1, minHeight: 48, paddingHorizontal: 4, paddingVertical: 6, justifyContent: 'center', alignItems: 'center',
+                  borderWidth: 1, borderRadius: 13, borderColor: selected ? progressAccentInk : palette.cardBorder,
+                  backgroundColor: selected ? palette.selection : palette.surface }}>
+                <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: selected ? '800' : '600', color: selected ? palette.selectionInk : palette.muted }}>
+                  {SNAPSHOT_PAID_DOWN_SCOPE_LABELS[scope]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      <View style={{ gap: 10 }}>
         <View
           style={{
-            flex: 1.14,
+            flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12,
             minWidth: 0,
             borderRadius: 20,
             borderWidth: 1,
@@ -540,39 +552,11 @@ export function MonthlyRecapView({
             </Svg>
           ) : null}
 
-          <View>
+          <View style={{ flexGrow: 1, flexBasis: 172, minWidth: 0 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 10, fontWeight: '800', letterSpacing: 0.65, color: heroLabelColor }}>
                 {heroLabel}
               </Text>
-              {availableScopes.length > 1 ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Scope: ${scopeLabel}. Switch to ${nextScopeLabel}`}
-                  onPress={() => setPaidDownScope(nextScope)}
-                  style={{
-                    flexShrink: 0,
-                    borderWidth: 1,
-                    borderColor: isFilteredScope ? palette.selection : palette.border,
-                    backgroundColor: isFilteredScope ? palette.selection : 'transparent',
-                    borderRadius: 10,
-                    paddingHorizontal: 7,
-                    paddingVertical: 4,
-                  }}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      flexShrink: 0,
-                      fontSize: 9,
-                      fontWeight: '800',
-                      color: isFilteredScope ? palette.selectionInk : palette.muted,
-                    }}
-                  >
-                    {scopeLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'baseline', marginTop: 5 }}>
               {heroDebtBalanceDown < 0 ? (
@@ -603,59 +587,53 @@ export function MonthlyRecapView({
             <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 11, fontWeight: '700', color: palette.muted, marginTop: 5 }}>
               {formatCurrency(heroStartingBalance, currencySymbol, getCurrency(currencyCode).scale)}{' \u2192 '}<Text style={{ color: progressAccentInk }}>{formatCurrency(heroEndingBalance, currencySymbol, getCurrency(currencyCode).scale)}</Text>
             </Text>
-            {milestoneGapLabel ? (
-              <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 11, fontWeight: '700', color: goalAccent, marginTop: 5 }}>
-                {milestoneGapLabel}
-              </Text>
-            ) : null}
           </View>
 
           {goalPercent !== null ? (
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 10,
-                marginTop: 14,
-                paddingTop: 12,
-                borderTopWidth: StyleSheet.hairlineWidth,
-                borderTopColor: goalDivider,
-              }}
-            >
-              <Svg width={44} height={44} viewBox="0 0 44 44">
-                <Circle cx={22} cy={22} r={ringRadius} fill="none" stroke={mutedBarColor} strokeWidth={5} />
-                {ringProgress > 0 ? (
-                  <Circle
-                    cx={22}
-                    cy={22}
-                    r={ringRadius}
-                    fill="none"
-                    stroke={goalAccent}
-                    strokeWidth={5}
-                    strokeLinecap="round"
-                    strokeDasharray={`${ringCircumference} ${ringCircumference}`}
-                    strokeDashoffset={ringDashOffset}
-                    transform="rotate(-90 22 22)"
-                  />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexGrow: 1, flexBasis: 112,
+              borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: goalDivider, paddingLeft: 10 }}>
+              <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+                <Svg width={44} height={44} viewBox="0 0 44 44">
+                  <Circle cx={22} cy={22} r={ringRadius} fill="none" stroke={mutedBarColor} strokeWidth={5} />
+                  {ringProgress > 0 ? (
+                    <Circle
+                      cx={22}
+                      cy={22}
+                      r={ringRadius}
+                      fill="none"
+                      stroke={goalAccent}
+                      strokeWidth={5}
+                      strokeLinecap="round"
+                      strokeDasharray={`${ringCircumference} ${ringCircumference}`}
+                      strokeDashoffset={ringDashOffset}
+                      transform="rotate(-90 22 22)"
+                    />
+                  ) : null}
+                </Svg>
+                {goalPercent >= 100 ? (
+                  <View style={{ position: 'absolute' }}><AppIcon name="check" color={goalAccent} size={21} strokeWidth={3} /></View>
                 ) : null}
-              </Svg>
+              </View>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text
-                  numberOfLines={1}
-                  style={{ fontSize: 15, fontWeight: '900', color: palette.text, fontVariant: ['tabular-nums'] }}
-                >
+                <Text adjustsFontSizeToFit minimumFontScale={0.78} numberOfLines={1}
+                  style={{ fontSize: 17, fontWeight: '900', color: goalPercent >= 100 ? goalAccent : palette.text, fontVariant: ['tabular-nums'] }}>
                   {`${goalPercent}%`}
                 </Text>
-                <Text numberOfLines={1} style={{ fontSize: 10, fontWeight: '700', color: palette.muted, marginTop: 1 }}>
-                  {`${monthShort} goal`}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: palette.muted, marginTop: 1 }}>
+                  {goalPercent >= 100 ? 'Goal met' : `${monthShort} goal`}
                 </Text>
               </View>
             </View>
           ) : null}
+          {milestoneGapLabel ? (
+            <View style={{ flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingTop: 10, borderTopWidth: 1, borderTopColor: goalDivider }}>
+              <Text style={{ color: palette.muted, fontSize: 12, fontWeight: '600' }}>Next milestone</Text>
+              <Text style={{ color: goalAccent, fontSize: 13, fontWeight: '700' }}>{milestoneGapLabel}</Text>
+            </View>
+          ) : null}
         </View>
 
-        {/* Right column: Extra paid + Income */}
-        <View style={{ flex: 0.86, minWidth: 0, gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>
           <Card
             style={{
               flex: 1,
@@ -686,7 +664,7 @@ export function MonthlyRecapView({
               </Text>
             </View>
 
-            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 32, marginTop: 10 }}>
+            <View style={recapStyles.extraChart}>
               {visibleTrend.map(point => {
                 const isSelected = point.month === month;
                 const barHeight = point.extraPaid > 0
@@ -700,7 +678,7 @@ export function MonthlyRecapView({
                     accessibilityState={{ selected: isSelected }}
                     onPress={() => setSelectedMonth(point.month)}
                     hitSlop={4}
-                    style={{ flex: 1, height: 32, justifyContent: 'flex-end' }}
+                    style={recapStyles.extraBarTouch}
                   >
                     <View
                       style={{
@@ -718,6 +696,7 @@ export function MonthlyRecapView({
 
           <Card
             style={{
+              flex: 1, minWidth: 0, justifyContent: 'center',
               borderRadius: 18,
               borderColor: palette.cardBorder,
               paddingHorizontal: 13,
@@ -751,15 +730,20 @@ export function MonthlyRecapView({
       </View>
 
       {/* 3. Scheduled obligations */}
-      <Pressable accessibilityRole="button" accessibilityLabel="Open scheduled obligations" onPress={() => onOpenScheduled?.(month)}>
-        <Card style={{ borderRadius: 15, borderColor: palette.cardBorder, paddingHorizontal: 15, paddingVertical: 10, minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={{ flex: 1, fontSize: 12, fontWeight: '800', color: palette.text }}>{healthStrip.label}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-            {healthStrip.dots.map((paid, index) => (
-              <View key={index} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: paid ? progressAccentFill : mutedDotColor }} />
-            ))}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Open scheduled obligations, ${healthStrip.label}`} disabled={!onOpenScheduled} onPress={() => onOpenScheduled?.(month)}>
+        <Card style={{ borderRadius: 15, borderColor: palette.cardBorder, paddingHorizontal: 15, paddingVertical: 10, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View style={{ flex: 1, gap: 6 }}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: palette.text }}>{healthStrip.label}</Text>
+            {healthStrip.paidFraction !== null ? (
+              <View style={{ height: 6, borderRadius: 3, backgroundColor: palette.border, overflow: 'hidden' }}>
+                <View style={{ width: `${healthStrip.paidFraction * 100}%`, height: 6, borderRadius: 3, backgroundColor: progressAccentFill }} />
+              </View>
+            ) : null}
           </View>
-          <AppIcon name="chevronRight" size={16} color={progressAccentInk} />
+          {onOpenScheduled ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+            <Text style={{ color: progressAccentInk, fontSize: 13, fontWeight: '700' }}>Schedule</Text>
+            <AppIcon name="chevronRight" size={16} color={progressAccentInk} />
+          </View> : null}
         </Card>
       </Pressable>
 
@@ -852,7 +836,7 @@ export function MonthlyRecapView({
                     </View>
                   </View>
 
-                  <View style={{ alignItems: 'flex-end', marginRight: 2, flexShrink: 0 }}>
+                  <View style={recapStyles.accountAmounts}>
                     <Text style={{ fontSize: 12.5, fontWeight: '800', color: deltaColor, fontVariant: ['tabular-nums'] }}>
                       {deltaText}
                     </Text>
@@ -872,4 +856,10 @@ export function MonthlyRecapView({
       </Card>
     </View>
   );
-}
+});
+
+const recapStyles = StyleSheet.create({
+  extraChart: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 32, marginTop: 10 },
+  extraBarTouch: { flex: 1, height: 32, justifyContent: 'flex-end' },
+  accountAmounts: { alignItems: 'flex-end', marginRight: 2, flexShrink: 0 },
+});

@@ -11,7 +11,7 @@ import { formatShortDate } from '../components/DatePickerModal';
 import { Bar, Card, FinancialScreen, ui } from '../components/FinancialScreen';
 import { EditableCardStack, type EditableCardItem } from '../components/EditableCardStack';
 import { scopedCardLayoutOwnerKey } from '../components/card-layout';
-import { InformationButton as InfoButton } from '../components/InformationSheet';
+import { InformationButton as InfoButton, useInformationSheet } from '../components/InformationSheet';
 import { InspireCornerArt } from '../components/InspireArt';
 import { PeriodDateSheet } from '../components/PeriodDateSheet';
 import { Pressable, Text, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
@@ -106,7 +106,7 @@ function describeArc(cx: number, cy: number, radius: number, startAngleDeg: numb
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 0 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
-function ProgressSpeedometer({ percent, variant = 'paydown', outflowTone }: {
+const ProgressSpeedometer = memo(function ProgressSpeedometer({ percent, variant = 'paydown', outflowTone }: {
   percent: number;
   variant?: 'paydown' | 'outflow';
   outflowTone?: ProgressOutflowTone | null;
@@ -167,7 +167,7 @@ function ProgressSpeedometer({ percent, variant = 'paydown', outflowTone }: {
       </View>
     </View>
   );
-}
+});
 
 function utilizationBadgeColors(statusBand: string, isLight: boolean, mutedColor: string, raisedColor: string, borderColor: string) {
   if (statusBand === 'optimal' || statusBand === 'good') {
@@ -232,6 +232,38 @@ function AwardSeal({ earned, size = 68 }: { earned: boolean; size?: number }) {
         strokeLinejoin="round"
       />
     </Svg>
+  );
+}
+
+function PaidOffAccounts({ debts, currencySymbol }: { debts: readonly DebtItem[]; currencySymbol: string }) {
+  const { palette } = useNativeAppearance();
+  if (!debts.length) return null;
+  return (
+    <Card style={{ padding: 14, gap: 12 }}>
+      <InspireCornerArt kind="hero-paid" />
+      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }]}>
+        <Text accessibilityRole="header" style={ui.heading}>Paid Off Accounts</Text>
+        <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 16, backgroundColor: palette.posSoft }}>
+          <Text style={{ color: palette.posInk, fontWeight: '700' }}>{debts.length} {debts.length === 1 ? 'account' : 'accounts'}</Text>
+        </View>
+      </View>
+      <View style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
+        <Text style={ui.small}>Account</Text>
+        <Text style={ui.small}>Original balance</Text>
+      </View>
+      {debts.map(debt => (
+        <View key={debt.id} style={[ui.row, { flexWrap: 'wrap', alignItems: 'center', gap: 8 }]}>
+          <View style={[ui.row, { flexGrow: 1, flexBasis: 126, alignItems: 'center', gap: 8 }]}>
+            <AccountMark name={debt.name} category={debt.category} size={32} />
+            <Text style={[ui.heading, { flex: 1, fontSize: 14 }]}>{debt.name}</Text>
+          </View>
+          <View style={{ alignItems: 'flex-end', marginLeft: 'auto', maxWidth: '100%' }}>
+            <AmountText style={[ui.heading, { fontSize: 15 }]} value={debt.originalBalance != null && debt.originalBalance > 0 ? formatCurrency(debt.originalBalance, currencySymbol) : '—'} />
+            {debt.balance !== 0 ? <Text style={ui.small}>Balance {formatCurrency(debt.balance, currencySymbol)}</Text> : null}
+          </View>
+        </View>
+      ))}
+    </Card>
   );
 }
 
@@ -302,6 +334,8 @@ export const ProgressScreen = memo(function ProgressScreen({
   cardLayoutOwnerKey?: string;
   hapticsEnabled?: boolean;
 }) {
+  const { width: viewportWidth, fontScale } = useWindowDimensions();
+  const stackUtilization = viewportWidth < 370 || fontScale > 1.15;
   const hasCashAccounts = cashAccounts.length > 0;
   const progressUi = useProgressUiPreferences();
   const shellSetUiPreferences = useSetTabUiPreferences();
@@ -311,6 +345,7 @@ export const ProgressScreen = memo(function ProgressScreen({
   const tab = (uiPreferences.progressSection as string) === 'Overview' ? 'Snapshot' : uiPreferences.progressSection;
   const setTab = (value: 'Snapshot' | 'Utilization' | 'Milestones') => setUiPreferences(current => ({ ...current, progressSection: value }));
   const [period, setPeriod] = useState<ProgressPeriod>('current_month');
+  const { showInformation: showTarget, informationSheet: targetSheet } = useInformationSheet();
   const [showDate, setShowDate] = useState(false);
   const { isLight, isInspire, palette, trackingMode } = useNativeAppearance();
   const ownerKey = cardLayoutOwnerKey ?? 'local:default';
@@ -332,6 +367,7 @@ export const ProgressScreen = memo(function ProgressScreen({
       unsubscribe();
     };
   }, [ownerKey, monthlyIncome, primaryIncomeAmount, primaryMonthlyIncome, additionalIncomes]);
+  const recapLoanBillPairing = useMemo(() => linkedBillByDebtId(loanBillPairingByDebtId), [loanBillPairingByDebtId]);
   const incomeConfigured = useMemo(
     () =>
       isIncomeConfigured({
@@ -581,6 +617,10 @@ export const ProgressScreen = memo(function ProgressScreen({
         };
 
   const currentGoal = milestones.find(item => item.id === 'credit_util_30');
+  // The Utilization pane is computed lazily. Use the milestone's own verification state here.
+  const creditGoalLabel = currentGoal?.status === 'locked'
+    ? creditCards.some(card => (card.creditLimit ?? 0) > 0) ? 'Balance changes pending' : 'Credit limits missing'
+    : currentGoal?.status === 'completed' ? 'Within target · current state' : 'Above target · current state';
   const recorded = useMemo(
     () => milestones.filter(item => item.id !== 'credit_util_30' && item.status !== 'locked'),
     [milestones],
@@ -641,6 +681,12 @@ export const ProgressScreen = memo(function ProgressScreen({
   const nextUnlock = displayedPathMilestones.find(item => item.status === 'in_progress');
   const titleFor = (item: typeof milestones[number]) =>
     item.id === 'first_1000' ? 'First ' + formatCurrency(item.targetValue, currencySymbol) + ' paydown' : item.title;
+  const milestoneProgress = (item: typeof milestones[number]) => {
+    if (item.status === 'locked') return 'Unavailable';
+    if (item.id.startsWith('progress_')) return `${item.currentValue}% reduced · ${item.targetValue}% target`;
+    if (item.id === 'first_debt_cleared') return 'No payoff recorded';
+    return item.id === 'first_payment' ? 'No payment recorded' : item.description;
+  };
 
   useEffect(() => {
     if ((uiPreferences.progressSection as string) === 'Overview') {
@@ -954,6 +1000,50 @@ export const ProgressScreen = memo(function ProgressScreen({
         : effectivePathMilestones.filter(item => item.status === 'locked').length +
           (debts.length > 0 ? lockedHistory.length : 0);
   const effectiveNextUnlock = effectivePathMilestones.find(item => item.status === 'in_progress');
+  const pathRows = effectivePathMilestones.filter(item => !item.id.startsWith('progress_') || item.status === 'completed');
+  const progressTargets = milestones.filter(item => item.id.startsWith('progress_'));
+  const otherLocked = lockedHistory.filter(item => !item.id.startsWith('progress_'));
+  const balancePending = lockedHistory.length > 0 && transactions.some(tx => tx.isPending && tx.deletedAt === null && tx.accountId !== null);
+  const progressReference = progressTargets.find(item => item.status !== 'locked');
+  const targetLabel = balancePending ? 'Changes pending'
+    : !progressReference ? (debts.some(debt => (debt.originalBalance ?? 0) > 0) ? 'History incomplete' : 'Starting balance missing')
+    : `${progressReference.currentValue}% reduced`;
+  const nextTarget = progressTargets.find(item => item.status === 'in_progress');
+  const payoffTargets = isMilestonesTab && trackingMode !== 'assets' && debts.length > 0 && (progressTargets.length > 0 || otherLocked.length > 0) ? (
+    <Card style={{ gap: 12, padding: 14, borderRadius: 16 }}>
+      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }]}>
+        <Text accessibilityRole="header" style={ui.heading}>Payoff milestones</Text>
+        <Text style={[ui.small, { fontWeight: '600' }]}>{targetLabel}</Text>
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        {progressTargets.map(item => {
+          const met = item.status === 'completed';
+          const next = item === nextTarget;
+          const label = met ? 'Met' : next ? 'Next' : item.status === 'locked' ? 'Unverified' : 'Target';
+          const ink = met ? palette.posInk : next ? palette.accentInk : palette.muted;
+          return (
+            <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.title}, ${label}`}
+              onPress={() => showTarget(item.title, item.description)}
+              style={{ flexGrow: 1, flexBasis: item.status === 'locked' || stackUtilization ? '45%' : 60, minHeight: 48, alignItems: 'center', justifyContent: 'center',
+                gap: 4, paddingVertical: 9, borderRadius: 12, borderWidth: 1, borderColor: next ? palette.accentInk : palette.cardBorder,
+                backgroundColor: met ? palette.posSoft : next ? palette.selection : palette.raised }}>
+              <Text style={{ fontSize: 15, fontWeight: '800', color: met || next ? ink : palette.text }}>{item.targetValue}%</Text>
+              <View style={[ui.row, { alignItems: 'center', gap: 2 }]}>
+                <AppIcon name={met ? 'check' : next ? 'flag' : 'info'} size={12} color={ink} />
+                <Text style={{ color: ink, fontSize: 11, fontWeight: '600' }}>{label}</Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+      {otherLocked.map(item => (
+        <View key={item.id} style={[ui.row, { gap: 6 }]}>
+          <Text style={[ui.text, { flex: 1 }]}>{item.title}</Text>
+          <InfoButton label={item.title} detail={item.description} />
+        </View>
+      ))}
+    </Card>
+  ) : null;
   const advisor = useMemo(
     () => (isUtilizationTab ? calculateUtilizationAdvisor(creditCards, currencyCode) : null),
     [isUtilizationTab, creditCards, currencyCode],
@@ -1486,7 +1576,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                             <Text style={ui.heading}>Net balance change</Text>
                             <Text style={ui.small}>{movementTotal < 0 ? 'Net debt reduction' : movementTotal > 0 ? 'Net debt increase' : 'No net change'}</Text>
                           </View>
-                           <AmountText style={[ui.heading, { fontSize: 23, fontWeight: '800', color: movementTotal < 0 ? palette.posInk : movementTotal > 0 ? palette.neg : palette.text }]}
+                           <AmountText style={[ui.heading, { maxWidth: '55%', textAlign: 'right', fontSize: 23, fontWeight: '800', color: movementTotal < 0 ? palette.posInk : movementTotal > 0 ? palette.neg : palette.text }]}
                             value={`${movementTotal < 0 ? '↓ ' : movementTotal > 0 ? '↑ ' : ''}${formatCurrency(Math.abs(movementTotal), currencySymbol)}`} />
                         </Card>
                       ),
@@ -1718,7 +1808,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                     currentMonth={currentMonth}
                     today={today}
                     recurringBills={recurringBills}
-                    loanBillPairingByDebtId={linkedBillByDebtId(loanBillPairingByDebtId)}
+                    loanBillPairingByDebtId={recapLoanBillPairing}
                     historicalBillIdsByDebtId={historicalBillIdsByDebtId}
                     archivedPaidOffDebtIds={archivedPaidOffDebtIds}
                     plannedMonthlyPayment={plannedMonthlyPayment}
@@ -1737,14 +1827,14 @@ export const ProgressScreen = memo(function ProgressScreen({
           <Card style={{ padding: 18, borderRadius: 20, gap: 10 }}>
             <InspireCornerArt kind="hero-utilization" borderRadius={20} />
             {utilization.trackedCardsCount ? (
-              <View style={[ui.row, { gap: 16, alignItems: 'center', justifyContent: 'space-between' }]}>
-                <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={[ui.row, { gap: 16, flexDirection: stackUtilization ? 'column-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+                <View style={stackUtilization ? { alignSelf: 'stretch' } : { flex: 1, minWidth: 0 }}>
                   {[
                     { label: 'Total limit', value: formatCurrency(utilization.totalLimit, currencySymbol) },
                     { label: 'Used credit', value: formatCurrency(utilization.totalUsed, currencySymbol) },
                     { label: 'Available credit', value: formatCurrency(utilization.availableCredit, currencySymbol) },
                     { label: 'Target utilization', value: '30%' },
-                    { label: 'To reach 30%', value: formatCurrency(toReach30, currencySymbol) },
+                    { label: 'Paydown to target', value: toReach30 > 0 ? formatCurrency(toReach30, currencySymbol) : 'Target met' },
                   ].map((row, idx, arr) => (
                     <View
                       key={row.label}
@@ -1765,12 +1855,12 @@ export const ProgressScreen = memo(function ProgressScreen({
                   <View style={{ alignSelf: 'flex-end', marginBottom: -8 }}>
                     <InfoButton
                       label="Credit utilization"
-                      detail="Used credit includes nonnegative balances on tracked credit cards with a positive credit limit. The marker is the 30% target. Colors vary visually with utilization; existing Good, Watch and High status thresholds are unchanged. Missing limits are excluded from the aggregate."
+                      detail="The line marks 30% of the combined limit. Cards without a positive limit are excluded."
                     />
                   </View>
                   <View
                     accessible
-                    accessibilityLabel={`Overall utilization ${utilization.utilizationPercent}%`}
+                    accessibilityLabel={`Overall utilization ${utilization.utilizationPercent}%, ${overallUtilStatus}, target 30%`}
                     style={{ width: 142, height: 142, alignItems: 'center', justifyContent: 'center' }}
                   >
                     <Svg width={142} height={142} viewBox="0 0 142 142" style={{ position: 'absolute' }}>
@@ -1794,6 +1884,8 @@ export const ProgressScreen = memo(function ProgressScreen({
                           origin="71, 71"
                         />
                       ) : null}
+                      <Line x1={71} x2={71} y1={5} y2={27} rotation={108} origin="71, 71" stroke={palette.surface} strokeWidth={5} strokeLinecap="round" />
+                      <Line x1={71} x2={71} y1={5} y2={27} rotation={108} origin="71, 71" stroke={palette.text} strokeWidth={2} strokeLinecap="round" />
                     </Svg>
                     <Text style={{ color: palette.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.5, lineHeight: 28 }}>
                       {`${utilization.utilizationPercent}%`}
@@ -1814,7 +1906,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                 </View>
               </View>
             ) : (
-              <Text style={ui.text}>Unavailable. Add credit limits in Debt accounts.</Text>
+              <Text style={ui.heading}>{creditCards.length ? 'Credit limits missing' : 'No credit cards'}</Text>
             )}
           </Card>
 
@@ -1833,18 +1925,22 @@ export const ProgressScreen = memo(function ProgressScreen({
 
           {advisor ? (
             <Card style={{ padding: 16, borderRadius: 18, gap: 8 }}>
-              <Text style={[ui.small, { fontSize: 11, fontWeight: '700' }]}>FASTEST UTILIZATION LIFT</Text>
-              <Text style={[ui.heading, { fontSize: 17 }]}>30% Target Advisor</Text>
+              <Text style={[ui.small, { fontSize: 11, fontWeight: '700' }]}>INDIVIDUAL CARD</Text>
               <Text style={ui.heading}>{`${advisor.cardName} · ${advisor.currentPercent.toFixed(1)}% → 30%`}</Text>
-              <Text style={ui.small}>{`Pay ${formatCurrency(advisor.paydownTo30, currencySymbol)} · Overall → ${advisor.projectedOverallPercent.toFixed(1)}%`}</Text>
+              <View style={[ui.row, { flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 }]}>
+                <Text style={ui.small}>Paydown to target</Text>
+                <AmountText style={ui.heading} value={formatCurrency(advisor.paydownTo30, currencySymbol)} />
+              </View>
+              <Text style={ui.small}>{`Overall estimate ${advisor.projectedOverallPercent.toFixed(1)}%`}</Text>
               <Pressable accessibilityRole="button" onPress={() => onSimulateExtra ? onSimulateExtra(advisor.paydownTo30) : onOpenStrategy?.()} style={{ alignSelf: 'flex-start', backgroundColor: palette.brand, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 }}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Simulate</Text>
+                <Text style={{ color: palette.onBrand, fontWeight: '700' }}>Simulate</Text>
               </Pressable>
             </Card>
           ) : null}
 
           {creditCards.length ? (
             <View style={{ gap: 12 }}>
+              <View style={[ui.row, { justifyContent: 'space-between' }]}><Text accessibilityRole="header" style={ui.heading}>Utilization by card</Text><Text style={ui.small}>30% target</Text></View>
               {creditCards.map(debt => {
                 const card = calculateCreditUtilization([debt], currencyCode);
                 const known = card.trackedCardsCount > 0;
@@ -1870,17 +1966,17 @@ export const ProgressScreen = memo(function ProgressScreen({
                         ? formatCurrency(card.totalUsed, currencySymbol) +
                           ' used, ' +
                           card.utilizationPercent +
-                          '% utilization; target 30%'
+                          '% utilization, ' + (card.utilizationPercent > 100 ? 'over limit' : cardColors.label) + '; target 30%'
                         : 'credit limit unavailable')
                     }
                     onPress={() => onSelectDebt?.(debt.id)}
                   >
                     <Card style={{ padding: 16, borderRadius: 18, gap: 12 }}>
-                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 10 }]}>
-                        <View style={[ui.row, { flex: 1, minWidth: 0, gap: 10 }]}>
+                      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8 }]}>
+                        <View style={[ui.row, { flexGrow: 1, flexBasis: 120, minWidth: 0, gap: 8 }]}>
                           <AccountMark name={debt.name} category={debt.category} />
                           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                            <Text numberOfLines={1} style={[ui.heading, { fontSize: 16 }]}>
+                            <Text style={[ui.heading, { fontSize: 16 }]}>
                               {debt.name}
                             </Text>
                             <Text numberOfLines={1} style={[ui.small, { fontSize: 13 }]}>
@@ -1888,33 +1984,21 @@ export const ProgressScreen = memo(function ProgressScreen({
                             </Text>
                           </View>
                         </View>
-                        <View style={[ui.row, { gap: 8, alignItems: 'center', flexShrink: 0 }]}>
-                          <View style={{ alignItems: 'center', gap: 4 }}>
-                            <View
-                              style={{
-                                paddingHorizontal: 12,
-                                paddingVertical: 5,
-                                borderRadius: 999,
-                                backgroundColor: known ? cardColors.solidBg : palette.raised,
-                                minWidth: 66,
-                                alignItems: 'center',
-                              }}
-                            >
-                              <Text style={{ color: known ? '#FFFFFF' : palette.muted, fontSize: 14, fontWeight: '700' }}>
-                                {known ? `${card.utilizationPercent}%` : 'No limit'}
-                              </Text>
+                        <View style={[ui.row, { gap: 6, alignItems: 'center', marginLeft: 'auto' }]}>
+                          {known ? (
+                            <View style={[ui.row, { flexWrap: 'wrap', alignItems: 'center', gap: 6 }]}>
+                              <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>{card.utilizationPercent}%</Text>
+                              <View style={[ui.row, { alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 5, borderRadius: 12, backgroundColor: cardColors.bg }]}>
+                                <AppIcon size={14} color={cardColors.color} name={cardColors.label === 'Good' ? 'check' : cardColors.label === 'Watch' ? 'flag' : 'warning'} />
+                                <Text style={{ color: cardColors.color, fontSize: 12, fontWeight: '700' }}>{card.utilizationPercent > 100 ? 'Over limit' : cardColors.label}</Text>
+                              </View>
                             </View>
-                            {known ? (
-                              <Text style={{ color: cardColors.color, fontSize: 12, fontWeight: '600' }}>
-                                {card.utilizationPercent > 100 ? 'Over limit' : cardColors.label}
-                              </Text>
-                            ) : null}
-                          </View>
+                          ) : <Text style={ui.small}>No limit</Text>}
                           <AppIcon name="chevronRight" size={16} color={palette.brand} />
                         </View>
                       </View>
 
-                      <View style={{ gap: 6 }}>
+                      {known ? <View style={{ gap: 6 }}>
                         <View
                           style={{
                             height: 12,
@@ -1925,7 +2009,6 @@ export const ProgressScreen = memo(function ProgressScreen({
                             position: 'relative',
                           }}
                         >
-                          {known ? (
                             <View
                               style={{
                                 width: fillWidth,
@@ -1936,7 +2019,6 @@ export const ProgressScreen = memo(function ProgressScreen({
                                 borderColor: palette.graphOutline,
                               }}
                             />
-                          ) : null}
                           <View
                             style={{
                               position: 'absolute',
@@ -1949,78 +2031,26 @@ export const ProgressScreen = memo(function ProgressScreen({
                             }}
                           />
                         </View>
-                        <Text style={[ui.small, { fontSize: 13, textAlign: 'center' }]}>30% target</Text>
+                      </View> : null}
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {[
+                          { label: 'Balance', value: formatCurrency(Math.max(0, debt.balance), currencySymbol) },
+                          { label: 'Limit', value: known ? formatCurrency(card.totalLimit, currencySymbol) : '—' },
+                          { label: 'Available', value: known ? formatCurrency(card.availableCredit, currencySymbol) : '—' },
+                        ].map(({ label, value }) => (
+                          <View key={label} style={{ flexGrow: 1, flexBasis: stackUtilization ? '100%' : 85,
+                            flexDirection: stackUtilization ? 'row' : 'column', flexWrap: 'wrap', justifyContent: 'space-between', gap: 3 }}>
+                            <Text style={[ui.small, { fontSize: 12 }]}>{label}</Text>
+                            <AmountText style={[ui.heading, { fontSize: 14 }]} value={value} />
+                          </View>
+                        ))}
                       </View>
 
-                      <View
-                        style={[
-                          ui.row,
-                          {
-                            justifyContent: 'space-between',
-                            paddingTop: 10,
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.border,
-                          },
-                        ]}
-                      >
-                        <Text style={[ui.small, { fontSize: 14 }]}>Balance</Text>
-                        <AmountText
-                          style={[ui.heading, { fontSize: 18 }]}
-                          value={formatCurrency(Math.max(0, debt.balance), currencySymbol)}
-                        />
-                      </View>
-
-                      <View
-                        style={[
-                          ui.row,
-                          {
-                            paddingTop: 10,
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.border,
-                            gap: 12,
-                          },
-                        ]}
-                      >
-                        <View style={{ flex: 1, gap: 4 }}>
-                          <Text style={[ui.small, { fontSize: 13 }]}>Limit</Text>
-                          <AmountText
-                            style={[ui.heading, { fontSize: 17 }]}
-                            value={known ? formatCurrency(card.totalLimit, currencySymbol) : '—'}
-                          />
-                        </View>
-                        <View style={{ flex: 1, gap: 4 }}>
-                          <Text style={[ui.small, { fontSize: 13 }]}>Available</Text>
-                          <AmountText
-                            style={[ui.heading, { fontSize: 17 }]}
-                            value={known ? formatCurrency(card.availableCredit, currencySymbol) : '—'}
-                          />
-                        </View>
-                      </View>
-
-                      <View
-                        style={[
-                          ui.row,
-                          {
-                            justifyContent: 'space-between',
-                            paddingTop: 10,
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.border,
-                          },
-                        ]}
-                      >
-                        <Text style={[ui.small, { fontSize: 14, color: palette.text }]}>Paydown targets</Text>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '600',
-                            color: !known ? palette.muted : paydown > 0 ? cardColors.color : appearanceColor('#76DCB9', isLight),
-                          }}
-                        >
-                          {known
-                            ? paydown > 0
-                              ? `To 30%: ${formatCurrency(paydown, currencySymbol)}`
-                              : 'Within 30% target'
-                            : 'Add credit limit'}
+                      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 4, paddingTop: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }]}>
+                        <Text style={ui.small}>{known && paydown > 0 ? 'To reach 30%' : '30% target'}</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: !known ? palette.muted : paydown > 0 ? cardColors.color : palette.posInk }}>
+                          {!known ? 'Add credit limit' : paydown > 0 ? formatCurrency(paydown, currencySymbol) : 'Target met'}
                         </Text>
                       </View>
                     </Card>
@@ -2045,7 +2075,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                 {`${effectiveEarnedCount} `}
                 <Text style={{ fontSize: 17, fontWeight: '500' }}>{effectiveEarnedCount === 1 ? 'achievement' : 'achievements'}</Text>
               </Text>
-              <Text style={ui.small}>{effectiveInProgressCount + ' in progress · ' + effectiveLockedCount + ' locked'}</Text>
+              <Text style={ui.small}>{effectiveInProgressCount + ' in progress' + (effectiveLockedCount ? ' · ' + effectiveLockedCount + ' locked' : '')}</Text>
             </View>
           </Card>
 
@@ -2079,29 +2109,7 @@ export const ProgressScreen = memo(function ProgressScreen({
             </Card>
           ) : null}
 
-          {trackingMode === 'all' && paidOffDebts.length > 0 ? (
-            <Card style={{ padding: 14, gap: 10 }}>
-              <InspireCornerArt kind="hero-paid" />
-              <View style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
-                <Text accessibilityRole="header" style={[ui.heading, { flex: 1 }]}>Paid Off Accounts</Text>
-                <View style={{ borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, backgroundColor: palette.posSoft, borderWidth: isInspire ? 1.5 : 0, borderColor: palette.cardBorder }}>
-                  <Text style={{ color: palette.posInk, fontWeight: '700' }}>{paidOffDebts.length} Paid Off</Text>
-                </View>
-              </View>
-              {paidOffDebts.map(debt => (
-                <View key={debt.id} style={[ui.row, { gap: 9 }]}>
-                  <AccountMark name={debt.name} category={debt.category} />
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={ui.heading}>{debt.name}</Text>
-                    {debt.originalBalance !== null && debt.originalBalance > 0 ? (
-                      <Text style={ui.small}>{formatCurrency(debt.originalBalance, currencySymbol)} original balance</Text>
-                    ) : null}
-                  </View>
-                  <AmountText style={[ui.heading, { color: palette.posInk }]} value={formatCurrency(debt.balance, currencySymbol)} />
-                </View>
-              ))}
-            </Card>
-          ) : null}
+          {trackingMode === 'all' ? <PaidOffAccounts debts={paidOffDebts} currencySymbol={currencySymbol} /> : null}
 
           <Card style={{ padding: 16, borderRadius: 18, gap: 12 }}>
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
@@ -2118,8 +2126,8 @@ export const ProgressScreen = memo(function ProgressScreen({
               </View>
             </View>
             <View>
-              {effectivePathMilestones.map((item, index) => {
-                const isLast = index === effectivePathMilestones.length - 1;
+              {pathRows.map((item, index) => {
+                const isLast = index === pathRows.length - 1;
                 const isNonDebtMilestone = item.id === 'first_budget_month';
                 return (
                   <View key={item.id} style={{ flexDirection: 'row', gap: 12 }}>
@@ -2179,7 +2187,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                                 '%'
                               : isZeroDebtMode
                                 ? item.description
-                                : 'Record your first payment'}
+                                : milestoneProgress(item)}
                       </Text>
                       {item.status === 'in_progress' && item.id === 'first_1000' ? (
                         <>
@@ -2241,46 +2249,18 @@ export const ProgressScreen = memo(function ProgressScreen({
                         }}
                       >
                         <Text style={{ color: goalBadge.color, fontSize: 12, fontWeight: '700' }}>
-                          {currentGoal.currentValue}%
+                          {currentGoal.status === 'locked' ? 'Unavailable' : `${currentGoal.currentValue}%`}
                         </Text>
                       </View>
                     </View>
                     <Text style={[ui.heading, { fontSize: 16 }]}>Credit utilization ≤ 30%</Text>
-                    <Text style={ui.small}>Current state · not a historical award</Text>
+                    <Text style={ui.small}>{creditGoalLabel}</Text>
                   </Card>
                 );
               })()
             : null}
 
-          {trackingMode === 'all' && debts.length > 0 && lockedHistory.length > 0 ? (
-            <Card style={{ padding: 14, borderRadius: 16, gap: 6 }}>
-              <View style={{ gap: 2 }}>
-                <Text style={[ui.heading, { fontSize: 16 }]}>Payoff milestones</Text>
-                <Text style={ui.small}>Locked · complete history needed</Text>
-              </View>
-              {lockedHistory.map((item, idx) => (
-                <View
-                  key={item.id}
-                  style={[
-                    ui.row,
-                    {
-                      justifyContent: 'space-between',
-                      gap: 12,
-                      paddingTop: 8,
-                      paddingBottom: idx < lockedHistory.length - 1 ? 6 : 0,
-                      borderTopWidth: 1,
-                      borderTopColor: palette.border,
-                    },
-                  ]}
-                >
-                  <Text style={[ui.text, { flex: 1 }]}>{item.title}</Text>
-                  <View style={{ marginVertical: -10 }}>
-                    <InfoButton label={item.title} detail={item.description} />
-                  </View>
-                </View>
-              ))}
-            </Card>
-          ) : null}
+          {payoffTargets}
         </View>
       ) : (
         <View style={{ gap: 10 }}>
@@ -2293,31 +2273,11 @@ export const ProgressScreen = memo(function ProgressScreen({
                 {`${earnedCount} `}
                 <Text style={{ fontSize: 17, fontWeight: '500' }}>{earnedCount === 1 ? 'achievement' : 'achievements'}</Text>
               </Text>
-              <Text style={ui.small}>{inProgressCount + ' in progress · ' + lockedCount + ' locked'}</Text>
+              <Text style={ui.small}>{inProgressCount + ' in progress' + (lockedCount ? ' · ' + lockedCount + ' locked' : '')}</Text>
             </View>
           </Card>
 
-          <Card style={{ padding: 14, gap: 10 }}>
-            <InspireCornerArt kind="hero-paid" />
-            <View style={[ui.row, { justifyContent: 'space-between', gap: 8 }]}>
-              <Text accessibilityRole="header" style={[ui.heading, { flex: 1 }]}>Paid Off Accounts</Text>
-              <View style={{ borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, backgroundColor: palette.posSoft, borderWidth: isInspire ? 1.5 : 0, borderColor: palette.cardBorder }}>
-                <Text style={{ color: palette.posInk, fontWeight: '700' }}>{paidOffDebts.length} Paid Off</Text>
-              </View>
-            </View>
-            {paidOffDebts.length ? paidOffDebts.map(debt => (
-              <View key={debt.id} style={[ui.row, { gap: 9 }]}>
-                <AccountMark name={debt.name} category={debt.category} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={ui.heading}>{debt.name}</Text>
-                  {debt.originalBalance !== null && debt.originalBalance > 0 ? (
-                    <Text style={ui.small}>{formatCurrency(debt.originalBalance, currencySymbol)} original balance</Text>
-                  ) : null}
-                </View>
-                <AmountText style={[ui.heading, { color: palette.posInk }]} value={formatCurrency(debt.balance, currencySymbol)} />
-              </View>
-            )) : <Text style={ui.small}>No accounts marked paid off.</Text>}
-          </Card>
+          <PaidOffAccounts debts={paidOffDebts} currencySymbol={currencySymbol} />
 
           <Card style={{ padding: 16, borderRadius: 18, gap: 12 }}>
             <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
@@ -2330,8 +2290,8 @@ export const ProgressScreen = memo(function ProgressScreen({
               </View>
             </View>
             <View>
-              {displayedPathMilestones.map((item, index) => {
-                const isLast = index === displayedPathMilestones.length - 1;
+              {pathRows.map((item, index) => {
+                const isLast = index === pathRows.length - 1;
                 return (
                   <View key={item.id} style={{ flexDirection: 'row', gap: 12 }}>
                     <View style={{ width: 34, alignItems: 'center' }}>
@@ -2388,7 +2348,7 @@ export const ProgressScreen = memo(function ProgressScreen({
                             '%'
                           : isZeroDebtMode
                             ? item.description
-                            : 'Record your first payment'}
+                            : milestoneProgress(item)}
                       </Text>
                       {item.status === 'in_progress' && (item.id === 'first_1000' || item.id === 'positive_cashflow_streak' || item.id === 'savings_rate_20') ? (
                         <>
@@ -2450,49 +2410,24 @@ export const ProgressScreen = memo(function ProgressScreen({
                         }}
                       >
                         <Text style={{ color: goalBadge.color, fontSize: 12, fontWeight: '700' }}>
-                          {currentGoal.currentValue}%
+                          {currentGoal.status === 'locked' ? 'Unavailable' : `${currentGoal.currentValue}%`}
                         </Text>
                       </View>
                     </View>
                     <Text style={[ui.heading, { fontSize: 16 }]}>Credit utilization ≤ 30%</Text>
-                    <Text style={ui.small}>Current state · not a historical award</Text>
+                    <Text style={ui.small}>{creditGoalLabel}</Text>
                   </Card>
                 );
               })()
             : null}
 
-          <Card style={{ padding: 14, borderRadius: 16, gap: 6 }}>
-            <View style={{ gap: 2 }}>
-              <Text style={[ui.heading, { fontSize: 16 }]}>Payoff milestones</Text>
-              <Text style={ui.small}>Locked · complete history needed</Text>
-            </View>
-            {lockedHistory.map((item, idx) => (
-              <View
-                key={item.id}
-                style={[
-                  ui.row,
-                  {
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    paddingTop: 8,
-                    paddingBottom: idx < lockedHistory.length - 1 ? 6 : 0,
-                    borderTopWidth: 1,
-                    borderTopColor: palette.border,
-                  },
-                ]}
-              >
-                <Text style={[ui.text, { flex: 1 }]}>{item.title}</Text>
-                <View style={{ marginVertical: -10 }}>
-                  <InfoButton label={item.title} detail={item.description} />
-                </View>
-              </View>
-            ))}
-          </Card>
+          {payoffTargets}
         </View>
       )}
         </>
       )}
     />
+    {targetSheet}
     {showDate ? <PeriodDateSheet value={selectedPeriod} currentYear={currentYear} earliestYear={earliestYear}
       onSelect={setPeriod} onClose={() => setShowDate(false)} /> : null}
     </>

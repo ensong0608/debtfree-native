@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
+import { createContext, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import { StyleSheet } from 'react-native';
 import { NativeAppearanceProvider, Pressable, Text, View, useNativeAppearance } from './components/NativeAppearance';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -24,6 +24,7 @@ import {
 import { loadAccountsSort, saveAccountsSort } from './components/tab-preferences';
 import { bottomInsetPadding } from './components/bottom-inset';
 import { InspireBackdrop } from './components/InspireArt';
+import { ModalOverlayHost } from './components/ModalOverlay';
 
 type Navigate = (tab: NavigationTabIconName, section?: string) => void;
 export const HomePaneVisibilityContext = createContext(false);
@@ -45,6 +46,34 @@ type FiveTabShellProps = {
   settingsSaveWarning?: { checking: boolean; onCheck: () => void };
   externalNavigationRequest?: { nonce: number; tab: NavigationTabIconName; section?: string };
 };
+
+const FrozenTabPane = memo(
+  function FrozenTabPane({
+    active,
+    scrollResetKey,
+    children,
+  }: {
+    active: boolean;
+    scrollResetKey: number;
+    children: ReactNode;
+  }) {
+    return (
+      <View
+        style={[styles.tabPane, !active && styles.hidden]}
+        pointerEvents={active ? 'auto' : 'none'}
+        accessibilityElementsHidden={!active}
+        importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+      >
+        <TabScrollResetContext.Provider value={scrollResetKey}>
+          {children}
+        </TabScrollResetContext.Provider>
+      </View>
+    );
+  },
+  (prev, next) =>
+    (!prev.active && !next.active)
+    || (prev.active && next.active && prev.scrollResetKey === next.scrollResetKey && prev.children === next.children),
+);
 
 export function FiveTabShell(props: FiveTabShellProps) {
   return (
@@ -285,19 +314,11 @@ function FiveTabShellContent({
     : null, [visitedTabs.progress, progress, navigate]);
 
   const renderTabPane = (tab: NavigationTabIconName, content: ReactNode) => {
-    const active = selectedTab === tab;
+    const active = selectedTab === tab && !showSettings;
     return (
-      <View
-        key={tab}
-        style={[styles.tabPane, !active && styles.hidden]}
-        pointerEvents={active ? 'auto' : 'none'}
-        accessibilityElementsHidden={!active}
-        importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-      >
-        <TabScrollResetContext.Provider value={tabScrollResetKeys[tab]}>
-          {content}
-        </TabScrollResetContext.Provider>
-      </View>
+      <FrozenTabPane key={tab} active={active} scrollResetKey={tabScrollResetKeys[tab]}>
+        {content}
+      </FrozenTabPane>
     );
   };
 
@@ -309,6 +330,7 @@ function FiveTabShellContent({
     <TransactionsUiContext.Provider value={transactionsUi}>
     <BudgetUiContext.Provider value={budgetUi}>
     <ProgressUiContext.Provider value={progressUi}>
+    <ModalOverlayHost>
     <ThemedSafeArea edges={['top', 'left', 'right']}>
       {settingsSaveWarning ? <SettingsSaveWarning checking={settingsSaveWarning.checking} onCheck={settingsSaveWarning.onCheck} /> : null}
       <View style={[styles.content, showSettings && styles.hidden]}>
@@ -340,6 +362,7 @@ function FiveTabShellContent({
       ) : null}
       {overlay}
     </ThemedSafeArea>
+    </ModalOverlayHost>
     </ProgressUiContext.Provider>
     </BudgetUiContext.Provider>
     </TransactionsUiContext.Provider>

@@ -606,12 +606,26 @@ function DebtFreeFlowContent({
     onUpdateOnboardingData(updated);
   }), [onUpdateOnboardingData, queueV5Mutation, scopeKey, session, v5Status]);
 
+  const odHouseholdContext = onboardingData?.householdContext;
+  const odPrimarySemiMonthlyDays = onboardingData?.primarySemiMonthlyDays;
+  const odPrimaryPaydayDate = onboardingData?.primaryPaydayDate;
+  const odPrimaryPayFrequency = onboardingData?.primaryPayFrequency;
+  const odDebts = onboardingData?.debts;
+  const odLoanBillPairingByDebtId = onboardingData?.loanBillPairingByDebtId;
+  const odArchivedPaidOffDebtIds = onboardingData?.archivedPaidOffDebtIds;
+  const odHouseholdTimeZone = onboardingData?.householdTimeZone;
+  const odObligationSchedules = onboardingData?.obligationSchedules;
+  const odHouseholdId = onboardingData?.householdId;
+  const odPromoTermsByDebtId = onboardingData?.promoTermsByDebtId;
+  const odNotifications = onboardingData?.notifications;
+  const odMilestonesNotificationsEnabled = onboardingData?.notifications?.milestonesAndProgress;
+
   useEffect(() => {
-    const context = onboardingData?.householdContext;
+    const context = odHouseholdContext;
     if (!scopeKey || v5Status !== 'available' || !v5Snapshot || !context || !canEditHousehold(context) || !canAdoptLegacyPrimaryPayday(v5Snapshot)) return;
-    const days = sanitizeSemiMonthlyDays(onboardingData.primarySemiMonthlyDays);
-    const date = sanitizePaydayDate(onboardingData.primaryPaydayDate);
-    const frequency = onboardingData.primaryPayFrequency;
+    const days = sanitizeSemiMonthlyDays(odPrimarySemiMonthlyDays);
+    const date = sanitizePaydayDate(odPrimaryPaydayDate);
+    const frequency = odPrimaryPayFrequency;
     const schedule = frequency === 'twice_monthly' && days ? { primaryPaydayDate: null, primarySemiMonthlyDays: days }
       : (frequency === 'weekly' || frequency === 'biweekly' || frequency === 'monthly') && date ? { primaryPaydayDate: date, primarySemiMonthlyDays: null } : null;
     if (!schedule) return;
@@ -627,7 +641,7 @@ function DebtFreeFlowContent({
         setV5Snapshot(result.snapshot);
       }
     }).catch(() => {});
-  }, [onboardingData, queueV5Mutation, scopeKey, v5Snapshot, v5Status]);
+  }, [odHouseholdContext, odPrimarySemiMonthlyDays, odPrimaryPaydayDate, odPrimaryPayFrequency, queueV5Mutation, scopeKey, v5Snapshot, v5Status]);
 
   useEffect(() => {
     if (!scopeKey || !notificationUserId) return;
@@ -640,34 +654,54 @@ function DebtFreeFlowContent({
 
   useEffect(() => {
     const scope = getActiveNotificationScope();
-    if (!scopeKey || !scope || !onboardingData) return;
-    const runtime = unifiedLoanRuntime({ debts: onboardingData.debts, bills: recurringBills, pairings: onboardingData.loanBillPairingByDebtId, archived: onboardingData.archivedPaidOffDebtIds, currency: currencyCode });
-    const archived = new Set(onboardingData.archivedPaidOffDebtIds ?? []);
+    if (!scopeKey || !scope || !odDebts || !odNotifications) return;
+    const runtime = unifiedLoanRuntime({ debts: odDebts, bills: recurringBills, pairings: odLoanBillPairingByDebtId, archived: odArchivedPaidOffDebtIds, currency: currencyCode });
+    const archived = new Set(odArchivedPaidOffDebtIds ?? []);
     const rows = getScheduledObligationRows({
-      debts: onboardingData.debts.filter(debt => !runtime.excludedDebtIds.includes(debt.id) && !archived.has(debt.id)),
-      recurringBills, transactions, asOfDate: currentHouseholdDate(onboardingData.householdTimeZone), currencyCode,
-      schedules: onboardingData.obligationSchedules, loanBillPairs: runtime.legacyPairs,
+      debts: odDebts.filter(debt => !runtime.excludedDebtIds.includes(debt.id) && !archived.has(debt.id)),
+      recurringBills, transactions, asOfDate: currentHouseholdDate(odHouseholdTimeZone), currencyCode,
+      schedules: odObligationSchedules, loanBillPairs: runtime.legacyPairs,
       excludedBillIds: runtime.excludedBillIds, historicalBillIdsByDebtId: runtime.aliases,
     });
-    const promos = v5Status === 'available' && v5Snapshot?.householdId === onboardingData.householdId && promoPreference?.scope === scopeKey && promoPreference.refresh === notificationRefresh && promoPreference.enabled && promoShieldCapability
-      ? onboardingData.debts.filter(debt => debt.category === 'Credit card' && !archived.has(debt.id) && onboardingData.promoTermsByDebtId?.[debt.id]).flatMap(debt => {
+    const promos = v5Status === 'available' && v5Snapshot && odHouseholdId && v5Snapshot.householdId === odHouseholdId && promoPreference?.scope === scopeKey && promoPreference.refresh === notificationRefresh && promoPreference.enabled && promoShieldCapability
+      ? odDebts.filter(debt => debt.category === 'Credit card' && !archived.has(debt.id) && odPromoTermsByDebtId?.[debt.id]).flatMap(debt => {
         try {
           return buildPromoShieldReminderPayloads({ debtId: debt.id, category: debt.category, active: true,
             debtBalanceMinorUnits: moneyFromMajor(debt.balance, currencyCode).minorUnits, debtBalanceVerified: true,
-            dueDay: debt.dueDay, promo: onboardingData.promoTermsByDebtId?.[debt.id] ?? null,
+            dueDay: debt.dueDay, promo: odPromoTermsByDebtId?.[debt.id] ?? null,
             shieldEntry: v5Snapshot.data.promoShieldTermsByDebtId?.[debt.id] ?? null,
-            schedule: onboardingData.obligationSchedules?.[obligationScheduleKey('debt', debt.id)],
-            householdTimeZone: onboardingData.householdTimeZone ?? 'UTC', currency: currencyCode });
+            schedule: odObligationSchedules?.[obligationScheduleKey('debt', debt.id)],
+            householdTimeZone: odHouseholdTimeZone ?? 'UTC', currency: currencyCode });
         } catch { return []; }
       }) : [];
-    void syncManagedNotifications({ scope, obligations: buildObligationNotificationPayloads(rows, onboardingData.notifications, new Date()), promos }).catch(() => {});
-  }, [scopeKey, onboardingData, recurringBills, transactions, currencyCode, notificationRefresh, v5Status, v5Snapshot, promoPreference, promoShieldCapability]);
+    void syncManagedNotifications({ scope, obligations: buildObligationNotificationPayloads(rows, odNotifications, new Date()), promos }).catch(() => {});
+  }, [
+    scopeKey,
+    odDebts,
+    odLoanBillPairingByDebtId,
+    odArchivedPaidOffDebtIds,
+    odHouseholdTimeZone,
+    odObligationSchedules,
+    odHouseholdId,
+    odPromoTermsByDebtId,
+    odNotifications,
+    recurringBills,
+    transactions,
+    currencyCode,
+    notificationRefresh,
+    v5Status,
+    v5Snapshot,
+    promoPreference,
+    promoShieldCapability,
+  ]);
 
   useEffect(() => {
     const scope = getActiveNotificationScope();
-    if (!scopeKey || !scope || !onboardingData || AppState.currentState !== 'active' || foregroundMilestone || milestoneShownRef.current) return;
+    if (!scopeKey || !scope || !odDebts || odMilestonesNotificationsEnabled === undefined || AppState.currentState !== 'active' || foregroundMilestone || milestoneShownRef.current) return;
     let cancelled = false;
-    const data = onboardingData;
+    const debtsSnapshot = odDebts;
+    const archivedSnapshot = odArchivedPaidOffDebtIds;
+    const milestonesEnabled = odMilestonesNotificationsEnabled;
     milestoneSyncRef.current = milestoneSyncRef.current.catch(() => {}).then(async () => {
       const encode = (value: string) => Array.from(value, char => char.codePointAt(0)!.toString(16)).join('-');
       const storageKey = `debtfree-notified-milestones.${encode(scope.userId)}.${encode(scope.householdId)}`;
@@ -675,8 +709,8 @@ function DebtFreeFlowContent({
       const parsed: unknown = stored ? JSON.parse(stored) : [];
       const ids = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
       if (cancelled || scopeKeyRef.current !== scopeKey) return;
-      const milestones = calculateMilestones({ debts: data.debts, transactions, currencyCode, archivedPaidOffDebtIds: data.archivedPaidOffDebtIds });
-      const milestone = buildMilestoneNotificationPayloads(milestones, ids, data.notifications.milestonesAndProgress)[0];
+      const milestones = calculateMilestones({ debts: debtsSnapshot, transactions, currencyCode, archivedPaidOffDebtIds: archivedSnapshot });
+      const milestone = buildMilestoneNotificationPayloads(milestones, ids, milestonesEnabled)[0];
       if (!milestone) return;
       const controller = createScopedMilestoneController({ activeScope: getActiveNotificationScope,
         present: item => milestoneShownRef.current && item.id === milestone.id && AppState.currentState === 'active',
@@ -686,7 +720,7 @@ function DebtFreeFlowContent({
       setForegroundMilestone({ scope, milestone });
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [scopeKey, onboardingData, transactions, currencyCode, notificationRefresh, foregroundMilestone]);
+  }, [scopeKey, odDebts, odArchivedPaidOffDebtIds, odMilestonesNotificationsEnabled, transactions, currencyCode, notificationRefresh, foregroundMilestone]);
 
   useEffect(() => {
     if (!foregroundMilestone || !scopeKey || AppState.currentState !== 'active') return;

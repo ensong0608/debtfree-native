@@ -1,5 +1,5 @@
 import { useCapability } from '../entitlements';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatPurchaseTagLabel, resolveTransactionPurchaseTag } from '../finance/purchase-tags';
 import { AmountText } from '../components/AmountText';
 import { Alert, Keyboard, StyleSheet, Switch, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
@@ -164,7 +164,8 @@ type BudgetAddAction =
   | { kind: 'bill'; category: RecurringBillCategory; preset?: BudgetBillPreset }
   | { kind: 'limit'; key: string }
   | { kind: 'page'; page: BudgetAddPage }
-  | { kind: 'income' };
+  | { kind: 'income' }
+  | { kind: 'goal' };
 type BudgetAddRow = { label: string; icon: AppIconName; action: BudgetAddAction; available?: boolean };
 
 const SPENDING_LIMIT_CATEGORIES: readonly Readonly<{
@@ -199,6 +200,36 @@ const EMPTY_BILL_BY_ID: ReadonlyMap<string, RecurringBill> = new Map();
 const EMPTY_ADD_ROWS: BudgetAddRow[] = [];
 
 export const BudgetScreen = memo(BudgetScreenInner);
+
+const BudgetCategoryAccordionItem = memo(function BudgetCategoryAccordionItem({ categoryKey, categoryLabel, expanded, onToggle, icon, catColor, percent, amount, count, isDebt, isOtherDebt, loanCount, budgetUnresolved, currencySymbol, graphOutlineColor }: {
+  categoryKey: string; categoryLabel: string; expanded: boolean; onToggle: (key: string) => void;
+  icon: AppIconName; catColor: string; percent: number; amount: number; count: number;
+  isDebt: boolean; isOtherDebt: boolean; loanCount: number; budgetUnresolved: boolean;
+  currencySymbol: string; graphOutlineColor: string | undefined;
+}) {
+  return <>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+      accessibilityLabel={`${categoryLabel}, ${expanded ? 'hide' : 'show'} line items`}
+      onPress={() => onToggle(categoryKey)} style={styles.rowBetween8}>
+      <View style={styles.rowGap8Flex1}>
+        <View style={[styles.catIconCircle, { backgroundColor: catColor + '18' }]}><AppIcon name={icon} size={18} color={catColor} /></View>
+        <View style={styles.flex1MinW0}>
+          <View style={styles.rowGap6Nowrap}>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} ellipsizeMode="tail" style={styles.catTitleText}>{categoryLabel}</Text>
+            <View style={[styles.catPctPill, { backgroundColor: catColor + '18' }]}><Text numberOfLines={1} style={[styles.catPctText, { color: catColor }]}>{budgetUnresolved ? 'N/A' : `${percent}%`}</Text></View>
+          </View>
+          <Text numberOfLines={1} style={ui.small}>{isDebt || isOtherDebt ? 'Minimums' : count > 0 ? (loanCount > 0 ? `${count} active ${count === 1 ? 'item' : 'items'}` : `${count} active bill${count > 1 ? 's' : ''}`) : 'No bills added yet · tap + to add one'}</Text>
+        </View>
+      </View>
+      <View style={styles.alignEndShrink0}><AmountText style={[styles.valueRight, { color: catColor }]} value={budgetUnresolved ? 'Review needed' : formatCurrency(amount, currencySymbol)} /></View>
+      <AppIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={15} color="#AAB3AD" />
+    </Pressable>
+    <View accessibilityLabel={budgetUnresolved ? 'Percentage unavailable until loan review' : categoryLabel + ': ' + percent + '% of income'}
+      style={graphOutlineColor ? [styles.catBarTrack, styles.catBarTrackOutlined, { borderColor: graphOutlineColor }] : styles.catBarTrack}>
+      <View style={[styles.catBarFill, { backgroundColor: catColor, width: budgetUnresolved ? '0%' : `${Math.max(0, Math.min(100, percent))}%` }]} />
+    </View>
+  </>;
+});
 
 function BudgetScreenInner({
   data,
@@ -343,6 +374,7 @@ function BudgetScreenInner({
   const [incomeSemiMonthlyDay2, setIncomeSemiMonthlyDay2] = useState('15');
   const [incomeBusy, setIncomeBusy] = useState(false);
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
+  const handleToggleCategory = useCallback((categoryKey: string) => setExpandedCategory(curr => curr === categoryKey ? null : categoryKey), []);
   const [expandedExpenseCategory, setExpandedExpenseCategory] = useState<string | null>(null);
   const [paidEarlyExpanded, setPaidEarlyExpanded] = useState(false);
   const [expandedExpenseDebtAccountId, setExpandedExpenseDebtAccountId] = useState<string | null>(null);
@@ -1540,27 +1572,25 @@ function BudgetScreenInner({
 
         {trackingMode !== 'assets' ? <Card style={{ paddingHorizontal: 16, paddingVertical: 16, marginTop: 10, borderRadius: 20, gap: 16, borderColor: cardBorderColor }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-            <Text style={{ fontSize: 12, letterSpacing: 1.1, fontWeight: '800', color: palette.muted }}>DEBT TUG-OF-WAR</Text>
-            <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 15, backgroundColor: netBadgeBackground }}>
-              <Text style={{ fontSize: 12, fontWeight: '800', color: netBadgeColor }}>{netBadgeText}</Text>
-            </View>
+              <Text style={ui.heading}>Debt activity</Text>
+              <Text style={[ui.small, { color: palette.muted, fontWeight: '700' }]}>{spendingMonthLabel}</Text>
           </View>
-          <View style={{ height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: palette.raised, flexDirection: 'row', gap: 4 }}>
-            {totalDebtPayments > 0 ? <View style={{ flex: totalDebtPayments, backgroundColor: posInkColor }} /> : null}
-            {unpaidCharges > 0 ? <View style={{ flex: unpaidCharges, backgroundColor: negColor }} /> : null}
+          <View style={[ui.row, { justifyContent: 'space-between', gap: 12 }]}>
+            <Text style={[ui.small, { color: palette.muted, fontWeight: '600', flexShrink: 1 }]}>Payments</Text>
+            <AmountText style={[ui.value, { color: posInkColor, textAlign: 'right' }]} value={(totalDebtPayments > 0 ? '-' : '') + formatCurrency(totalDebtPayments, currencySymbol)} />
           </View>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[ui.small, { color: palette.muted, fontWeight: '600' }]}>Paid to Debt</Text>
-              <AmountText style={[ui.value, { color: posInkColor, marginTop: 3 }]} value={formatCurrency(totalDebtPayments, currencySymbol)} />
-            </View>
-            <Pressable accessibilityRole={chargeCategory ? 'button' : undefined} accessibilityState={chargeCategory ? { expanded: expandedExpenseCategory === 'charges' } : undefined} accessibilityLabel={chargeCategory ? 'New Card Charges, ' + (expandedExpenseCategory === 'charges' ? 'hide' : 'show') + ' transactions' : 'New Card Charges'} disabled={!chargeCategory} onPress={() => setExpandedExpenseCategory(expandedExpenseCategory === 'charges' ? null : 'charges')} style={{ flex: 1, minWidth: 0, alignItems: 'flex-end' }}>
-              <Text style={[ui.small, { color: palette.muted, fontWeight: '600', textAlign: 'right' }]}>New Card Charges</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 }}>
+          <Pressable accessibilityRole={chargeCategory ? 'button' : undefined} accessibilityState={chargeCategory ? { expanded: expandedExpenseCategory === 'charges' } : undefined} accessibilityLabel={chargeCategory ? 'New Card Charges, ' + (expandedExpenseCategory === 'charges' ? 'hide' : 'show') + ' transactions' : 'New Card Charges'} disabled={!chargeCategory} onPress={() => setExpandedExpenseCategory(expandedExpenseCategory === 'charges' ? null : 'charges')} style={[ui.row, { justifyContent: 'space-between', gap: 12 }]}>
+              <Text style={[ui.small, { color: palette.muted, fontWeight: '600', flexShrink: 1 }]}>New card charges</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <AmountText style={[ui.value, { color: negColor, textAlign: 'right' }]} value={(unpaidCharges > 0 ? '+' : '') + formatCurrency(unpaidCharges, currencySymbol)} />
                 {chargeCategory ? <AppIcon name={expandedExpenseCategory === 'charges' ? 'chevronDown' : 'chevronRight'} size={14} color={negColor} /> : null}
               </View>
-            </Pressable>
+          </Pressable>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }}>
+            <Text style={[ui.small, { color: palette.text, fontWeight: '700', flexShrink: 1 }]}>Balance change</Text>
+            <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 15, backgroundColor: netBadgeBackground }}>
+              <AmountText style={{ fontSize: 12, fontWeight: '800', color: netBadgeColor }} value={netBadgeText} />
+            </View>
           </View>
           {chargeCategory && expandedExpenseCategory === 'charges' ? (
             <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border, paddingTop: 8 }}>
@@ -1667,6 +1697,9 @@ function BudgetScreenInner({
       case 'limit': return openLimitEditor(action.key);
       case 'page': return setBudgetAddPage(action.page);
       case 'income': return openIncomeEditor();
+      case 'goal':
+        setBudgetAddPage(null);
+        return setGoalAddRequest({ category: 'emergency_fund' });
     }
   };
 
@@ -1680,6 +1713,7 @@ function BudgetScreenInner({
     { label: 'Insurance', icon: 'shield', action: { kind: 'bill', category: 'insurance' } },
     { label: 'Other', icon: 'grid', action: { kind: 'bill', category: 'other_bill', preset: 'custom' } },
     { label: 'Income', icon: 'cash', action: { kind: 'income' } },
+    { label: 'Savings Goal', icon: 'flag', action: { kind: 'goal' }, available: Boolean(showBudgetGoals) },
   ];
   const housingBudgetCategories: BudgetAddRow[] = [
     { label: 'Mortgage Loan', icon: 'homeLoan', action: { kind: 'account', accountType: 'Mortgage' }, available: canAddDebtAccount },
@@ -1747,7 +1781,7 @@ function BudgetScreenInner({
               <View style={styles.incomeHeaderRow}>
                 <View style={styles.flexShrink1}>
                   <View style={styles.incomeLabelWrap}>
-                    <Text style={styles.cardTitleSmall}>Planned income</Text>
+                    <Text style={styles.cardTitleSmall}>{incomeExpanded || !incomeConfigured ? 'Planned income' : 'Income sources'}</Text>
                     {incomeHasEstimatedPaydays ? (
                       <View style={[styles.estimatedBadge, { backgroundColor: isLight ? 'rgba(245,197,99,0.22)' : 'rgba(245,197,99,0.16)' }]}>
                         <Text style={[styles.estimatedBadgeText, { color: isLight ? '#8A5600' : '#F5C563' }]}>Estimated</Text>
@@ -1760,7 +1794,9 @@ function BudgetScreenInner({
                       </Text>
                     </View>
                   </View>
-                  <AmountText style={!incomeConfigured ? styles.incomeAmountUnset : styles.incomeAmount} value={incomeConfigured ? formatCurrency(monthlyIncome, currencySymbol) : 'Not set'} />
+                  {incomeExpanded || !incomeConfigured || budgetUnresolved ? (
+                    <AmountText style={!incomeConfigured ? styles.incomeAmountUnset : styles.incomeAmount} value={incomeConfigured ? formatCurrency(monthlyIncome, currencySymbol) : 'Not set'} />
+                  ) : null}
                 </View>
                 <InspireQuote slot="budgetIncome" tiltDeg={-3} style={styles.incomeQuote} />
               </View>
@@ -1895,24 +1931,27 @@ function BudgetScreenInner({
 
                 return (
                   <>
-                    <MultiBar segments={barSegments} />
                     <View style={styles.plannedSummaryRow}>
+                      <View style={[styles.statusBoxBase, statusBoxStyle]}>
+                        <Text style={styles.statusBoxLabel}>{statusLabel}</Text>
+                        <AmountText style={[styles.statusBoxValue, { color: discretionaryColor }]} value={statusValue} />
+                      </View>
                       <View style={styles.plannedSummaryCol}>
+                        <Text style={styles.cardTitleSmall}>Planned income</Text>
+                        <AmountText style={styles.plannedAmountText} value={incomeConfigured ? formatCurrency(monthlyIncome, currencySymbol) : 'Not set'} />
+                      </View>
+                    </View>
+                    <MultiBar segments={barSegments} />
+                    <View style={{ gap: 4 }}>
+                      <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }]}>
                         <Text style={styles.cardTitleSmall}>Planned</Text>
-                        <AmountText style={styles.plannedAmountText} value={formatCurrency(plannedOutflow, currencySymbol)} />
+                        <AmountText style={ui.value} value={formatCurrency(plannedOutflow, currencySymbol)} />
+                      </View>
                         {(effectiveGoalContributions > 0 || safeToSpendSummary.incrementalCaps > 0) ? (
                           <Text style={styles.plannedSubText}>
                             {`Bills ${formatCurrency(committedOutflow, currencySymbol)}${effectiveGoalContributions > 0 ? ` · Goals ${formatCurrency(effectiveGoalContributions, currencySymbol)}` : ''}${safeToSpendSummary.incrementalCaps > 0 ? ` · Caps ${formatCurrency(safeToSpendSummary.incrementalCaps, currencySymbol)}` : ''}`}
                           </Text>
                         ) : null}
-                      </View>
-                      <View style={styles.plannedSummaryDivider} />
-                      <View style={[styles.statusBoxBase, statusBoxStyle]}>
-                        <Text style={styles.statusBoxLabel}>
-                          {statusLabel}
-                        </Text>
-                        <AmountText style={[styles.statusBoxValue, { color: discretionaryColor }]} value={statusValue} />
-                      </View>
                     </View>
                   </>
                 );
@@ -1959,47 +1998,11 @@ function BudgetScreenInner({
 
               return (
                 <View key={item.categoryKey} style={idx < displayBreakdown.length - 1 || showBudgetGoals ? styles.catRowContainerBorder : styles.catRowContainer}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: expandedCategory === item.categoryKey }}
-                    accessibilityLabel={`${categoryLabel}, ${expandedCategory === item.categoryKey ? 'hide' : 'show'} line items`}
-                    onPress={() => setExpandedCategory(expandedCategory === item.categoryKey ? null : item.categoryKey)}
-                    style={styles.rowBetween8}
-                  >
-                    <View style={styles.rowGap8Flex1}>
-                      <View style={[styles.catIconCircle, { backgroundColor: catColor + '18' }]}>
-                        <AppIcon name={icon} size={18} color={catColor} />
-                      </View>
-                      <View style={styles.flex1MinW0}>
-                        <View style={styles.rowGap6Nowrap}>
-                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} ellipsizeMode="tail" style={styles.catTitleText}>{categoryLabel}</Text>
-                          <View style={[styles.catPctPill, { backgroundColor: catColor + '18' }]}>
-                            <Text numberOfLines={1} style={[styles.catPctText, { color: catColor }]}>{budgetUnresolved ? 'N/A' : `${item.percentOfIncome}%`}</Text>
-                          </View>
-                        </View>
-                        <Text numberOfLines={1} style={ui.small}>
-                            {isDebt || isOtherDebt
-                              ? 'Minimums'
-                              : item.count > 0
-                                ? (matchingUnifiedLoans.length > 0
-                                    ? `${item.count} active ${item.count === 1 ? 'item' : 'items'}`
-                                    : `${item.count} active bill${item.count > 1 ? 's' : ''}`)
-                                : 'No bills added yet · tap + to add one'}
-                        </Text>
-                      </View>
-                    </View>
-                    <View style={styles.alignEndShrink0}>
-                      <AmountText style={[styles.valueRight, { color: catColor }]} value={budgetUnresolved ? 'Review needed' : formatCurrency(item.amount, currencySymbol)} />
-                    </View>
-                    <AppIcon name={expandedCategory === item.categoryKey ? 'chevronDown' : 'chevronRight'} size={15} color="#AAB3AD" />
-                  </Pressable>
-
-                  <View
-                    accessibilityLabel={budgetUnresolved ? 'Percentage unavailable until loan review' : categoryLabel + ': ' + item.percentOfIncome + '% of income'}
-                    style={graphOutlineColor ? [styles.catBarTrack, styles.catBarTrackOutlined, { borderColor: graphOutlineColor }] : styles.catBarTrack}
-                  >
-                    <View style={[styles.catBarFill, { backgroundColor: catColor, width: budgetUnresolved ? '0%' : `${Math.max(0, Math.min(100, item.percentOfIncome))}%` }]} />
-                  </View>
+                  <BudgetCategoryAccordionItem categoryKey={item.categoryKey} categoryLabel={categoryLabel}
+                    expanded={expandedCategory === item.categoryKey} onToggle={handleToggleCategory}
+                    icon={icon} catColor={catColor} percent={item.percentOfIncome} amount={item.amount} count={item.count}
+                    isDebt={isDebt} isOtherDebt={isOtherDebt} loanCount={matchingUnifiedLoans.length}
+                    budgetUnresolved={budgetUnresolved} currencySymbol={currencySymbol} graphOutlineColor={graphOutlineColor} />
 
                   {expandedCategory === item.categoryKey ? (
                     <View style={styles.catExpandedWrap}>
@@ -2151,7 +2154,6 @@ function BudgetScreenInner({
                       onPress={() => setGoalAddRequest({ category: 'emergency_fund' })}
                       style={[ui.row, { gap: 4, minHeight: 44, paddingHorizontal: 8 }]}
                     >
-                      <AppIcon name="plus" size={14} color={palette.brand} />
                       <Text style={[ui.small, { color: palette.brand, fontWeight: '700' }]}>Add goal</Text>
                     </Pressable>
                   ) : null}
@@ -2192,9 +2194,8 @@ function BudgetScreenInner({
                           accessibilityRole="button"
                           accessibilityLabel="Set spending limit"
                           onPress={() => openLimitEditor(nextUnsetKey)}
-                          style={[ui.row, { gap: 4, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border }]}
+                          style={[ui.row, { alignItems: 'center', paddingHorizontal: 10, minHeight: 44, borderRadius: 999, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border }]}
                         >
-                          <AppIcon name="plus" size={12} color={palette.brand} />
                           <Text style={{ color: palette.brand, fontSize: 12, fontWeight: '700' }}>Add limit</Text>
                         </Pressable>
                       ) : null}
@@ -3265,12 +3266,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#222A25',
   },
-  plannedSummaryRow: { flexDirection: 'row', gap: 10, marginTop: 0, alignItems: 'stretch' },
-  plannedSummaryCol: { flex: 1, justifyContent: 'center' },
-  plannedAmountText: { color: '#F1F5F2', fontSize: 21, fontWeight: '800', letterSpacing: -0.2, marginTop: 2 },
+  plannedSummaryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'stretch' },
+  plannedSummaryCol: { flexGrow: 1, flexBasis: 122, alignItems: 'flex-end', justifyContent: 'center' },
+  plannedAmountText: { color: '#F1F5F2', fontSize: 18, fontWeight: '700', letterSpacing: -0.2, marginTop: 2 },
   plannedSubText: { color: '#728078', fontSize: 11.5, lineHeight: 18 },
-  plannedSummaryDivider: { width: 1, backgroundColor: '#222A25', marginHorizontal: 12 },
-  statusBoxBase: { flex: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6 },
+  statusBoxBase: { flexGrow: 1, flexBasis: 148, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   statusBoxLabel: { color: '#F1F5F2', fontSize: 14, lineHeight: 18, fontWeight: '700' },
   statusBoxValue: { fontSize: 21, fontWeight: '800', letterSpacing: -0.2, marginTop: 2 },
   catRowContainer: { paddingVertical: 12, paddingHorizontal: 16, gap: 9 },

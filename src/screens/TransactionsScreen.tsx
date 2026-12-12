@@ -65,6 +65,7 @@ import {
 } from '../finance/purchase-tags';
 
 const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const SHORT_MONTH_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' });
 const HISTORY_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const LONG_MONTH_FMT = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const HISTORY_DATE_CACHE = new Map<string, string>();
@@ -298,29 +299,29 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
   const isCharge = dir === 'increase_debt';
   const isPaymentLikePayee = isPayment && (!tx.payee || /^Payment\b/i.test(tx.payee) || tx.category === 'payment');
   const isBalanceAdj = tx.category === 'credit_adjustment' || tx.category === 'balance_adjustment' || /^Reconciliation credit adjustment$/i.test(tx.payee || '');
-  const primaryLabel = isPaymentLikePayee ? 'Payment' : isBalanceAdj ? 'Balance Adjustment' : (tx.payee || accountLabel);
+  const primaryLabel = isPaymentLikePayee ? accountLabel : isBalanceAdj ? 'Balance Adjustment' : (tx.payee || accountLabel);
   const categoryLabel = formatTransactionCategoryLabel(tx.category);
   const amountFormatted = formatCurrency(moneyToMajor(tx.amount), currencySymbol);
   const cycleDate = getTransactionCycleDate(tx);
-  const appliesTag = cycleDate && cycleDate.slice(0, 7) !== tx.date.slice(0, 7)
-    ? ` · For ${formatShortMonthDay(cycleDate)}`
-    : '';
+  const appliesTag = cycleDate ? ` · For ${formatShortMonthDay(cycleDate)}` : '';
+  const detail = primaryLabel === accountLabel ? categoryLabel : `${accountLabel} · ${categoryLabel}`;
   const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
-  const showMemo = Boolean(tx.memo && !tx.memo.includes('[bill:') && tx.source !== 'recurring_bill');
+  const showMemo = Boolean(tx.memo && !tx.memo.includes('[bill:') && tx.source !== 'recurring_bill'
+    && !(cycleDate && tx.memo === `Payment for ${cycleDate}` && tx.category === 'payment'));
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={canEdit ? `Edit transaction ${primaryLabel}` : `View transaction ${primaryLabel}`}
+      accessibilityLabel={`${canEdit ? 'Edit' : 'View'} transaction ${primaryLabel}, ${detail}${appliesTag}${tx.isPending ? ', Pending' : ''}`}
       onPress={() => onPress(tx)}
     >
-      <View style={{ paddingHorizontal: 14, paddingVertical: 8 }}>
-        <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 10 }]}>
-          <View style={[ui.row, { gap: 10, flex: 1, minWidth: 0, alignItems: 'center' }]}>
+      <View style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
+        <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }]}>
+          <View style={[ui.row, { gap: 9, flexGrow: 1, flexBasis: 145, minWidth: 0, alignItems: 'center' }]}>
             <AccountMark name={accountLabel} category={targetDebt?.category} size={34} />
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <View style={[ui.row, { gap: 6, alignItems: 'center' }]}>
-                <Text numberOfLines={1} style={[ui.heading, { fontSize: 14.5, lineHeight: 18, fontWeight: '700', includeFontPadding: false, flexShrink: 1 }]}>{primaryLabel}</Text>
+              <View style={[ui.row, { gap: 6, flexWrap: 'wrap', alignItems: 'center' }]}>
+                <Text numberOfLines={2} style={[ui.heading, { fontSize: 14.5, fontWeight: '700', flexShrink: 1 }]}>{primaryLabel}</Text>
                 {purchaseTag ? (
                   <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: palette.tint, borderWidth: 1, borderColor: palette.border }}>
                     <Text style={{ color: palette.brand, fontSize: 10.5, lineHeight: 13, fontWeight: '700', includeFontPadding: false }}>
@@ -329,8 +330,8 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
                   </View>
                 ) : null}
               </View>
-              <Text numberOfLines={1} style={[ui.small, { fontSize: 11.5, lineHeight: 15, color: mutedColor, includeFontPadding: false }]}>
-                {`${accountLabel} - ${categoryLabel}${appliesTag}`}
+              <Text numberOfLines={cycleDate ? undefined : 2} style={[ui.small, { fontSize: 12, color: mutedColor }]}>
+                {`${detail}${appliesTag}`}
               </Text>
               {showMemo ? (
                 <Text numberOfLines={1} style={[ui.small, { fontSize: 11.5, lineHeight: 15, color: mutedColor, includeFontPadding: false }]}>
@@ -339,7 +340,7 @@ const TransactionHistoryRow = memo(function TransactionHistoryRow({
               ) : null}
             </View>
           </View>
-          <View style={[ui.row, { gap: 6, alignItems: 'center', flexShrink: 0 }]}>
+          <View style={[ui.row, { gap: 6, alignItems: 'center', maxWidth: '100%', marginLeft: 'auto' }]}>
             <View style={{ alignItems: 'flex-end', gap: 1 }}>
               <AmountText
                 style={[ui.value, { fontSize: 15, fontWeight: '700', textAlign: 'right', color: isPayment ? palette.posInk : isCharge ? palette.neg : textColor }]}
@@ -589,70 +590,74 @@ const ScheduledObligationRowItem = memo(function ScheduledObligationRowItem({
 
   return (
     <View style={[showTopBorder ? { borderTopWidth: 1, borderTopColor: palette.border } : undefined, mutedPaid ? { opacity: 0.78 } : undefined]}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 13, gap: 12 }}>
-        <AccountMark name={displayName} category={row.kind === 'debt' ? debt?.category : undefined} size={38} />
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={[ui.heading, { fontSize: 15.5 }, mutedPaid ? { color: palette.muted } : undefined]}>{displayName}</Text>
-          <Text style={ui.small}>
-            {`${isPastDue ? 'Past due ' : 'Due '}${formatShortMonthDay(due)} · ${row.kind === 'debt' ? 'Minimum payment' : bill?.paymentMethod === 'credit' ? 'Credit Card' : 'Debit Card'}`}
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 12, paddingVertical: 12, gap: 10 }}>
+        <View accessible accessibilityLabel={`Due ${formatShortMonthDay(due)}`}
+          style={{ minWidth: 40, alignItems: 'center', paddingHorizontal: 5, paddingVertical: 6, borderRadius: 12, backgroundColor: palette.raised }}>
+          <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' }}>
+            {SHORT_MONTH_FMT.format(new Date(`${due}T00:00:00Z`))}
           </Text>
-          <Text style={[ui.small, { color: statusColor, fontWeight: match.isSatisfied || isPending || isPastDue || match.isPartiallyPaid ? '700' : '500' }]}>
-            {statusText}
-          </Text>
+          <Text style={{ color: isPastDue ? palette.neg : palette.text, fontSize: 17, fontWeight: '800' }}>{Number(due.slice(-2))}</Text>
         </View>
-        <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
-          <View style={{ alignItems: 'flex-end' }}>
-            <AmountText style={[ui.value, { fontSize: 16, textAlign: 'right' }, mutedPaid ? { color: palette.muted } : undefined]} value={formatCurrency(moneyToMajor(rightAmountMoney), currencySymbol)} />
-            {match.isPartiallyPaid ? (
-              <Text style={[ui.small, { color: palette.posInk }]}>remaining</Text>
-            ) : null}
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', justifyContent: 'space-between', gap: 4 }}>
+            <Text style={[ui.heading, { flexBasis: 105, flexGrow: 1, fontSize: 15 }, mutedPaid ? { color: palette.muted } : undefined]}>{displayName}</Text>
+            <View style={{ alignItems: 'flex-end', maxWidth: '100%', marginLeft: 'auto' }}>
+              <AmountText style={[ui.value, { fontSize: 16, textAlign: 'right' }, mutedPaid ? { color: palette.muted } : undefined]} value={formatCurrency(moneyToMajor(rightAmountMoney), currencySymbol)} />
+              {match.isPartiallyPaid ? <Text style={[ui.small, { color: palette.posInk }]}>remaining</Text> : null}
+            </View>
           </View>
-          <View style={{ alignItems: 'flex-end', gap: 6 }}>
-            {canEdit && !match.isSatisfied && !isPending ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${hasMatchCandidates ? 'Match or pay' : 'Pay'} ${displayName} due ${due}`}
-                disabled={!canPayRow}
-                onPress={() => onOpenPaySheet(buildPayTarget())}
-                style={{
-                  backgroundColor: payBackground,
-                  borderColor: isInspire ? (isLight ? 'rgba(255,255,255,0.42)' : 'rgba(9,13,20,0.3)') : payBackground,
-                  borderWidth: isInspire ? 1.5 : 1,
-                  minHeight: 32,
-                  paddingHorizontal: 14,
-                  paddingVertical: 5,
-                  borderRadius: 999,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                }}
-              >
-                <Text style={{ color: payText, fontSize: 13, fontWeight: '700', textAlign: 'center' }}>
-                  {hasMatchCandidates ? 'Match / Pay' : 'Pay'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canSplit && !hasPlan ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Split payment plan for ${displayName}`}
-                onPress={() => onOpenSplit(row)}
-                style={{
-                  backgroundColor: isInspire ? palette.surface : palette.tint,
-                  borderColor: palette.brand,
-                  borderWidth: 1.5,
-                  minHeight: 32,
-                  paddingHorizontal: 12,
-                  paddingVertical: 5,
-                  borderRadius: 999,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                }}
-              >
-                <Text style={{ color: palette.accentInk, fontSize: 13, fontWeight: '700', textAlign: 'center' }}>
-                  Split
-                </Text>
-              </Pressable>
-            ) : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <View style={{ flexBasis: 83, flexGrow: 1, gap: 2 }}>
+              <Text style={[ui.small, { fontSize: 12 }]}>{row.kind === 'debt' ? 'Minimum payment' : bill?.paymentMethod === 'credit' ? 'Credit Card' : 'Debit Card'}</Text>
+              <Text style={{ color: statusColor, fontSize: 12, fontWeight: '600' }}>{statusText}</Text>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginLeft: 'auto' }}>
+              {canEdit && !match.isSatisfied && !isPending ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${hasMatchCandidates ? 'Match or pay' : 'Pay'} ${displayName} due ${due}`}
+                  disabled={!canPayRow}
+                  onPress={() => onOpenPaySheet(buildPayTarget())}
+                  style={{
+                    backgroundColor: payBackground,
+                    borderColor: isInspire ? (isLight ? 'rgba(255,255,255,0.42)' : 'rgba(9,13,20,0.3)') : payBackground,
+                    borderWidth: isInspire ? 1.5 : 1,
+                    minHeight: 44,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: payText, fontSize: 13, fontWeight: '700', textAlign: 'center' }}>
+                    {hasMatchCandidates ? 'Match / Pay' : 'Pay'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canSplit && !hasPlan ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Split payment plan for ${displayName}`}
+                  onPress={() => onOpenSplit(row)}
+                  style={{
+                    backgroundColor: isInspire ? palette.surface : palette.tint,
+                    borderColor: palette.brand,
+                    borderWidth: 1.5,
+                    minHeight: 44,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: palette.accentInk, fontSize: 13, fontWeight: '700', textAlign: 'center' }}>
+                    Split
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
         </View>
       </View>
@@ -893,6 +898,11 @@ const ScheduledSegment = memo(function ScheduledSegment({
     };
   }, [scheduledAllRows, scheduledPlannedEvents, selectedMonth, currentMonthStr, trackingMode, debts, transactions, scheduledDate]);
 
+  const nextDue = scheduledDate ? undefined : unpaidVisibleRows.find(row =>
+    row.state.status !== 'pending_confirmation' && row.dueCycleMonth === selectedMonth && row.dueDate.startsWith(selectedMonth),
+  );
+  const visibleUnpaid = unpaidVisibleRows.filter(row => row.state.status !== 'pending_confirmation').length;
+
   const scheduledSubscriptionSummary = useMemo(
     () =>
       calculateSubscriptionCreepSummary({
@@ -954,18 +964,24 @@ const ScheduledSegment = memo(function ScheduledSegment({
         <View style={{ paddingVertical: 24, alignItems: 'center', gap: 6 }}>
           <AppIcon name="calendar" size={26} color={palette.muted} />
           <Text style={ui.heading}>{scheduledDate ? 'No items on this date' : 'Nothing scheduled this month'}</Text>
-          <Text style={ui.small}>Choose another day or browse another month.</Text>
         </View>
       ) : null}
       {sortedVisibleRows.length > 0 ? (
-        <View style={{ marginTop: 12, gap: 10 }}>
-          <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16 }]}>
-            <Text accessibilityRole="header" style={ui.heading}>{monthLabel}</Text>
-            <View style={{ paddingHorizontal: 11, paddingVertical: 4, borderRadius: 999, backgroundColor: palette.selection, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.brand }}>
-              <Text style={{ color: palette.accentInk, fontSize: 12, fontWeight: '700' }}>
-                {`${sortedVisibleRows.length} ${sortedVisibleRows.length === 1 ? 'item' : 'items'}`}
-              </Text>
-            </View>
+        <View style={{ marginTop: 6, gap: 5 }}>
+          <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, alignItems: 'center', paddingHorizontal: 12, minHeight: 44 }]}>
+            <Text accessibilityRole="header" accessibilityLabel={`${monthLabel}, ${sortedVisibleRows.length} scheduled`} style={[ui.small, { fontWeight: '600' }]}>
+              {scheduledDate ? formatShortMonthDay(scheduledDate) : `${sortedVisibleRows.length} scheduled`}
+            </Text>
+            <Text style={[ui.heading, { fontSize: 14 }]}>{scheduledDate
+              ? `${sortedVisibleRows.length} ${sortedVisibleRows.length === 1 ? 'item' : 'items'}`
+              : `${visibleUnpaid} unpaid`}</Text>
+            {nextDue ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={`Next due, ${formatShortMonthDay(nextDue.dueDate)}`}
+                onPress={() => onSelectDate(nextDue.dueDate)} style={[ui.row, { minHeight: 44, alignItems: 'center', gap: 3 }]}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: palette.accentInk }}>Next due</Text>
+                <AppIcon name="chevronRight" size={14} color={palette.accentInk} />
+              </Pressable>
+            ) : null}
           </View>
           {unpaidVisibleRows.length > 0 ? (
             <Card style={{ padding: 0, gap: 0, borderRadius: 16, overflow: 'hidden' }}>
@@ -1562,13 +1578,14 @@ export const TransactionsScreen = memo(function TransactionsScreen({
   );
 
   // Older manual payees may actually be notes, so reuse only the account and category.
-  const { categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions } = useTransactionEditorOptions(
+  const editorOptions = useTransactionEditorOptions(
     debts,
     cashAccounts,
     cashAccounts.length,
     currencySymbol,
     trackingMode !== 'assets',
   );
+  const { categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions } = editorOptions;
 
   const cashAccountById = useMemo(
     () => new Map(cashAccounts.map(acc => [acc.id, acc])),
@@ -1578,6 +1595,28 @@ export const TransactionsScreen = memo(function TransactionsScreen({
     () => new Map(savingsGoals.map(goal => [goal.id, goal])),
     [savingsGoals],
   );
+
+  const searchIndexByTxId = useMemo(() => new Map(scopedTransactions.map(tx => {
+    const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
+    const fields = [tx.payee, tx.category, tx.memo, purchaseTag && formatPurchaseTagLabel(purchaseTag),
+      tx.accountId && debtById.get(tx.accountId)?.name,
+      tx.cashAccountId && cashAccountById.get(tx.cashAccountId)?.name,
+      tx.toCashAccountId && cashAccountById.get(tx.toCashAccountId)?.name,
+      tx.savingsGoalId && savingsGoalById.get(tx.savingsGoalId)?.name];
+    if (tx.accountId === null && (tx.id.startsWith('bill:') || tx.memo?.includes('bill:'))) {
+      const ids = new Set(tx.memo?.includes('bill:') ? extractBillIdsFromMemo(tx.memo) : EMPTY_BILL_ID_SET);
+      const id = extractBillIdFromTxId(tx.id);
+      if (id) ids.add(id);
+      for (const billId of ids) {
+        fields.push(billNameById.get(billId), linkedDebtNameByBillId.get(billId));
+        // Preserve search for every linked debt even if several share a bill ID.
+        for (const [debtId, linkedBillId] of identityLoanBillEntries) {
+          if (linkedBillId === billId) fields.push(debtById.get(debtId)?.name);
+        }
+      }
+    }
+    return [tx.id, fields.filter((field): field is string => typeof field === 'string').map(field => field.toLowerCase()).join('\0')] as const;
+  })), [scopedTransactions, debtById, cashAccountById, savingsGoalById, billNameById, linkedDebtNameByBillId, identityLoanBillEntries]);
 
 
   const filterHistoryTransactions = useCallback((
@@ -1596,31 +1635,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       return id.startsWith('bill:') && transactionHasBillId(tx, id.slice(5));
     };
     const matchesSearch = (tx: LedgerTransaction): boolean => {
-      if (!trimmedSearch) return true;
-      if (tx.payee.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.category.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.memo?.toLowerCase().includes(trimmedSearch)) return true;
-      const purchaseTag = resolveTransactionPurchaseTag(tx, debtById);
-      if (purchaseTag && formatPurchaseTagLabel(purchaseTag).toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.accountId && debtNamesById.get(tx.accountId)?.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.cashAccountId && cashAccountById.get(tx.cashAccountId)?.name.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.toCashAccountId && cashAccountById.get(tx.toCashAccountId)?.name.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.savingsGoalId && savingsGoalById.get(tx.savingsGoalId)?.name.toLowerCase().includes(trimmedSearch)) return true;
-      if (tx.accountId === null && (tx.id.startsWith('bill:') || tx.memo?.includes('bill:'))) {
-        const idBillId = extractBillIdFromTxId(tx.id);
-        const memoBillIds = tx.memo && tx.memo.includes('bill:') ? extractBillIdsFromMemo(tx.memo) : EMPTY_BILL_ID_SET;
-        if (idBillId || memoBillIds.size > 0) {
-          for (let i = 0; i < recurringBills.length; i += 1) {
-            const bill = recurringBills[i];
-            if ((bill.id === idBillId || memoBillIds.has(bill.id)) && bill.name.toLowerCase().includes(trimmedSearch)) return true;
-          }
-          for (let i = 0; i < identityLoanBillEntries.length; i += 1) {
-            const [debtId, billId] = identityLoanBillEntries[i];
-            if ((billId === idBillId || memoBillIds.has(billId)) && debtNamesById.get(debtId)?.toLowerCase().includes(trimmedSearch)) return true;
-          }
-        }
-      }
-      return false;
+      return !trimmedSearch || Boolean(searchIndexByTxId.get(tx.id)?.includes(trimmedSearch));
     };
     return scopedTransactions.filter(tx => {
       if (tx.deletedAt !== null) return false;
@@ -1631,7 +1646,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       if (!matchesSearch(tx)) return false;
       return true;
     });
-  }, [resolveAccountIds, currentMonthStr, identityLoanBillPairs, historicalBillIdsByDebtId, scopedTransactions, debtById, debtNamesById, cashAccountById, savingsGoalById, recurringBills, identityLoanBillEntries]);
+  }, [resolveAccountIds, currentMonthStr, identityLoanBillPairs, historicalBillIdsByDebtId, scopedTransactions, searchIndexByTxId]);
 
   const filtered = useMemo(
     () => (tab === 'History' ? filterHistoryTransactions(effectiveTypes, effectiveAccountGroups, transactionsAccountIds, dateFilter, search) : EMPTY_TRANSACTIONS),
@@ -1952,14 +1967,12 @@ export const TransactionsScreen = memo(function TransactionsScreen({
         if (resolvedTab !== 'History') closeAddForm();
       }}
       onSettings={onSettings}
-      onAdd={canShowTransactionActions ? openAddTransaction : undefined}
-      fabMenuItems={canShowTransactionActions ? [
+      addMenuItems={canShowTransactionActions ? [
         { key: 'import-statement', label: 'Import Statement', icon: 'layers', onPress: () => setShowStatementImport(true) },
         { key: 'bulk-add', label: 'Bulk Add', icon: 'calendar', onPress: openBulkAdd },
         { key: 'add-transaction', label: 'Add Transaction', icon: 'creditCard', onPress: openAddTransaction },
       ] : undefined}
-      equalFabMenuItems
-      addLabel="Add Transaction"
+      addLabel="Add transaction options"
       onSegmentScrollNearEnd={handleSegmentScrollNearEnd}
       renderSegment={segment => (segment === 'Scheduled' ? (
         <ScheduledSegment
@@ -2369,8 +2382,8 @@ export const TransactionsScreen = memo(function TransactionsScreen({
                 </View>
               );
             })}
-            <Pressable accessibilityRole="button" disabled={bulkSaving} onPress={() => setBulkRows(current => [...current, createBulkRow()])} style={{ alignSelf: 'flex-start', minHeight: 38, paddingHorizontal: 9, justifyContent: 'center' }}>
-              <Text style={{ color: palette.brand, fontSize: 13, fontWeight: '700' }}>+ Add another item</Text>
+            <Pressable accessibilityRole="button" disabled={bulkSaving} onPress={() => setBulkRows(current => [...current, createBulkRow()])} style={{ alignSelf: 'flex-start', minHeight: 48, paddingHorizontal: 9, justifyContent: 'center' }}>
+              <Text style={{ color: palette.brand, fontSize: 13, fontWeight: '700' }}>Add another item</Text>
             </Pressable>
           </ScrollView>
           )}
@@ -2650,6 +2663,7 @@ export const TransactionsScreen = memo(function TransactionsScreen({
       {editingTx !== null ? (
         <TransactionDetailsSheet
           key={editingTx.id}
+          editorOptions={editorOptions}
           tx={editingTx}
           debts={debts}
           cashAccounts={cashAccounts}
@@ -3568,8 +3582,9 @@ function useTransactionEditorOptions(
   cashAccountCount: number,
   currencySymbol: string,
   includeCreditCards = true,
+  provided?: TransactionEditorOptions,
 ) {
-  const categoryDropdownOptions = useMemo<readonly DropdownOption<number>[]>(() => CATEGORY_CHOICES.flatMap((choice, value) => {
+  const categoryDropdownOptions = useMemo<readonly DropdownOption<number>[]>(() => provided?.categoryDropdownOptions ?? CATEGORY_CHOICES.flatMap((choice, value) => {
     if (choice.category === 'transfer' && cashAccountCount < 2) return [];
     return [{
       value,
@@ -3591,11 +3606,11 @@ function useTransactionEditorOptions(
               ? 'creditCard'
               : 'calendar',
     }];
-  }), [cashAccountCount]);
-  const debtAccountDropdownOptions = useMemo<readonly DropdownOption<string>[]>(() => debts.map(debt => ({
+  }), [cashAccountCount, provided]);
+  const debtAccountDropdownOptions = useMemo<readonly DropdownOption<string>[]>(() => provided?.debtAccountDropdownOptions ?? debts.map(debt => ({
     value: debt.id, label: debt.name, subtitle: `Balance: ${formatCurrency(debt.balance, currencySymbol)}`, icon: 'creditCard',
-  })), [debts, currencySymbol]);
-  const spendAccountDropdownOptions = useMemo<readonly DropdownOption<string>[]>(() => [
+  })), [debts, currencySymbol, provided]);
+  const spendAccountDropdownOptions = useMemo<readonly DropdownOption<string>[]>(() => provided?.spendAccountDropdownOptions ?? [
     ...(includeCreditCards
       ? debts
           .filter(debt => debt.category === 'Credit card')
@@ -3618,9 +3633,15 @@ function useTransactionEditorOptions(
       subtitle: 'Record spending without linking a cash account',
       icon: 'cash' as const,
     },
-  ], [includeCreditCards, debts, cashAccounts, currencySymbol]);
-  return { categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions };
+  ], [includeCreditCards, debts, cashAccounts, currencySymbol, provided]);
+  return useMemo(() => provided ?? { categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions }, [provided, categoryDropdownOptions, debtAccountDropdownOptions, spendAccountDropdownOptions]);
 }
+
+type TransactionEditorOptions = {
+  categoryDropdownOptions: readonly DropdownOption<number>[];
+  debtAccountDropdownOptions: readonly DropdownOption<string>[];
+  spendAccountDropdownOptions: readonly DropdownOption<string>[];
+};
 
 export const AccountAddTransactionSheet = memo(function AccountAddTransactionSheet({
   initialAccountId, onAddTransaction, onClose, ...props
@@ -3659,7 +3680,7 @@ export const AccountAddTransactionSheet = memo(function AccountAddTransactionShe
 });
 
 export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
-  cashAccounts = EMPTY_CASH_ACCOUNTS, cashAccountCount, recurringBills, obligationSchedules, debtById: debtByIdProp, cashAccountById: cashAccountByIdProp, onUpdateTransaction, onDeleteTransaction, ...editor
+  cashAccounts = EMPTY_CASH_ACCOUNTS, cashAccountCount, recurringBills, obligationSchedules, debtById: debtByIdProp, cashAccountById: cashAccountByIdProp, editorOptions, onUpdateTransaction, onDeleteTransaction, ...editor
 }: Omit<React.ComponentProps<typeof EditTransactionModal>, 'debtById' | 'cashAccountById' | 'deletingTx' | 'categoryDropdownOptions' | 'debtAccountDropdownOptions' | 'spendAccountDropdownOptions' | 'onSave' | 'onRequestDelete'> & {
   cashAccounts?: readonly CashAccount[];
   cashAccountCount?: number;
@@ -3667,13 +3688,14 @@ export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
   obligationSchedules?: ObligationSchedules;
   debtById?: Map<string, DebtItem>;
   cashAccountById?: Map<string, CashAccount>;
+  editorOptions?: TransactionEditorOptions;
   onUpdateTransaction?: (tx: LedgerTransaction) => unknown;
   onDeleteTransaction?: (id: string) => unknown;
 }) {
   const { trackingMode } = useNativeAppearance();
   const { tx, debts, currencySymbol, canEdit, onClose } = editor;
   const effectiveCashAccountCount = cashAccountCount ?? cashAccounts.length;
-  const options = useTransactionEditorOptions(debts, cashAccounts, effectiveCashAccountCount, currencySymbol, trackingMode !== 'assets');
+  const options = useTransactionEditorOptions(debts, cashAccounts, effectiveCashAccountCount, currencySymbol, trackingMode !== 'assets', editorOptions);
   const fallbackDebtById = useMemo(() => (debtByIdProp ? undefined : new Map(debts.map(debt => [debt.id, debt]))), [debtByIdProp, debts]);
   const fallbackCashAccountById = useMemo(() => (cashAccountByIdProp ? undefined : new Map(cashAccounts.map(acc => [acc.id, acc]))), [cashAccountByIdProp, cashAccounts]);
   const debtById = debtByIdProp ?? fallbackDebtById!;
@@ -3723,6 +3745,19 @@ export const TransactionDetailsSheet = memo(function TransactionDetailsSheet({
       onConfirm={() => void remove()} onCancel={() => setConfirmDelete(null)}
     /> : null}
   </>;
+});
+
+const editTransactionStyles = StyleSheet.create({
+  groupedCard: { borderRadius: 16, borderWidth: 1, paddingHorizontal: 14, overflow: 'hidden' },
+  row: { minHeight: 48, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  rowBorder: { borderBottomWidth: 1 },
+  inlineInput: { minHeight: 40, paddingVertical: 6, paddingHorizontal: 0, textAlign: 'right', fontSize: 15, fontWeight: '600' },
+  footer: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, borderTopWidth: 1, gap: 8 },
+  footerRow: { flexDirection: 'row', gap: 10 },
+  footerButton: { minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  deleteButton: { borderWidth: 1 },
+  saveButton: { flex: 1 },
+  footerButtonText: { fontSize: 15, fontWeight: '700' },
 });
 
 const EditTransactionModal = memo(function EditTransactionModal({
@@ -3803,6 +3838,10 @@ const EditTransactionModal = memo(function EditTransactionModal({
   const [editError, setEditError] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const savingEditRef = useRef(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const fields = [editPayee, editAmount, editCategoryIdx, editAccountId, editSpendAccount, editDate, editMemo, editPrincipal, editInterest, editEscrow, editFee];
+  const [initialFields] = useState(() => fields);
+  const saveDisabled = savingEdit || deletingTx || fields.every((value, index) => value === initialFields[index]);
 
   const isInternalFlow = isNonSpendingTransferCategory(tx.category);
   const editCatOption: CategoryChoice = !isInternalFlow && editCategoryIdx >= 0
@@ -3945,32 +3984,10 @@ const EditTransactionModal = memo(function EditTransactionModal({
     }
   };
 
-  const groupedCardStyle = {
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: isLight ? palette.surface : palette.raised,
-    paddingHorizontal: 14,
-    overflow: 'hidden' as const,
-  };
-  const rowStyle = {
-    minHeight: 48,
-    paddingVertical: 6,
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'space-between' as const,
-    gap: 12,
-  };
-  const rowBorderStyle = { borderBottomWidth: 1, borderBottomColor: palette.border };
-  const inlineInputStyle = {
-    minHeight: 40,
-    paddingVertical: 6,
-    paddingHorizontal: 0,
-    textAlign: 'right' as const,
-    color: palette.text,
-    fontSize: 15,
-    fontWeight: '600' as const,
-  };
+  const groupedCardStyle = [editTransactionStyles.groupedCard, { borderColor: palette.border, backgroundColor: isLight ? palette.surface : palette.raised }];
+  const rowStyle = editTransactionStyles.row;
+  const rowBorderStyle = [editTransactionStyles.rowBorder, { borderBottomColor: palette.border }];
+  const inlineInputStyle = [editTransactionStyles.inlineInput, { color: palette.text }];
 
   return (
     <SheetModal
@@ -3979,50 +3996,25 @@ const EditTransactionModal = memo(function EditTransactionModal({
       contentSized
       closeLabel="Close edit form"
       footer={canEdit ? (
-        <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, borderTopWidth: 1, borderTopColor: palette.border, backgroundColor: palette.surface, gap: 8 }}>
+        <View style={[editTransactionStyles.footer, { borderTopColor: palette.border, backgroundColor: palette.surface }]}>
           {!!editError ? (
             <Text accessibilityRole="alert" style={[ui.small, { color: appearanceColor('#F08B78', isLight), textAlign: 'center' }]}>
               {editError}
             </Text>
           ) : null}
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Delete transaction"
-              disabled={deletingTx || savingEdit}
-              onPress={() => onRequestDelete(tx)}
-              style={{
-                flex: 1,
-                minHeight: 46,
-                borderRadius: 12,
-                backgroundColor: isLight ? '#FEE2E2' : '#3D2520',
-                borderColor: isLight ? '#FCA5A5' : '#8B4F42',
-                borderWidth: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: deletingTx || savingEdit ? 0.65 : 1,
-              }}
-            >
-              <Text style={{ color: isLight ? '#DC2626' : '#F08B78', fontSize: 15, fontWeight: '700' }}>
-                {deletingTx ? 'Deleting…' : 'Delete'}
-              </Text>
-            </Pressable>
+          <View style={editTransactionStyles.footerRow}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Save Changes"
-              disabled={savingEdit || deletingTx}
+              disabled={saveDisabled}
+              accessibilityState={{ disabled: saveDisabled, busy: savingEdit }}
               onPress={() => void handleSaveEdit()}
-              style={{
-                flex: 1.5,
-                minHeight: 46,
-                borderRadius: 12,
+              style={[editTransactionStyles.footerButton, editTransactionStyles.saveButton, {
                 backgroundColor: ctaBg,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: savingEdit || deletingTx ? 0.65 : 1,
-              }}
+                opacity: saveDisabled ? 0.55 : 1,
+              }]}
             >
-              <Text style={{ color: ctaFg, fontSize: 15, fontWeight: '700' }}>
+              <Text style={[editTransactionStyles.footerButtonText, { color: ctaFg }]}>
                 {savingEdit ? 'Saving…' : 'Save'}
               </Text>
             </Pressable>
@@ -4033,11 +4025,26 @@ const EditTransactionModal = memo(function EditTransactionModal({
       <View style={{ gap: 12 }}>
         <SheetFormHeader
           centered
+          leading={canEdit ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Transaction actions"
+              accessibilityState={{ expanded: actionsOpen }} onPress={() => setActionsOpen(open => !open)}
+              style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+              <AppIcon name="moreVertical" size={20} color={palette.text} />
+            </Pressable>
+          ) : undefined}
           title={canEdit ? 'Edit Transaction' : 'Transaction Details'}
           onClose={onClose}
           closeLabel="Close edit form"
         />
-
+        {canEdit && actionsOpen ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Delete transaction"
+            disabled={deletingTx || savingEdit} onPress={() => { setActionsOpen(false); onRequestDelete(tx); }}
+            style={[editTransactionStyles.footerButton, editTransactionStyles.deleteButton, { borderColor: palette.neg }]}>
+            <Text style={[editTransactionStyles.footerButtonText, { color: palette.neg }]}>
+              {deletingTx ? 'Deleting…' : 'Delete transaction'}
+            </Text>
+          </Pressable>
+        ) : null}
         {!canEdit ? (
           <View style={{ backgroundColor: palette.tint, borderColor: palette.border, borderWidth: 1, borderRadius: 10, padding: 10 }}>
             <Text style={ui.small}>View-only access: only household members or owners can edit or delete transactions.</Text>
@@ -4127,22 +4134,27 @@ const EditTransactionModal = memo(function EditTransactionModal({
             </View>
           </View>
 
-          <View style={[rowStyle, rowBorderStyle]}>
-            <Text style={[ui.text, { color: palette.muted }]}>Date *</Text>
+          <View style={[rowStyle, rowBorderStyle, { flexWrap: 'wrap' }]}>
+            <Text style={[ui.text, { color: palette.muted }]}>{isPaymentLike ? 'Payment date *' : 'Date *'}</Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Transaction date: ${formatHistoryDate(editDate)}`}
               accessibilityHint="Required"
               disabled={!canEdit}
               onPress={() => setShowEditDatePicker(true)}
-              style={{ flex: 1, minWidth: 110, minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 7 }}
+              style={{ flexGrow: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 7 }}
             >
               <AppIcon name="calendar" size={16} color={canEdit ? palette.brand : palette.muted} />
               <Text style={{ color: canEdit ? palette.text : palette.muted, fontSize: 15, fontWeight: '600' }}>{formatHistoryDate(editDate)}</Text>
               {canEdit ? <AppIcon name="chevronDown" size={14} color={palette.muted} /> : null}
             </Pressable>
           </View>
-
+          {cycleDate ? (
+            <View style={[rowStyle, rowBorderStyle, { flexWrap: 'wrap' }]}>
+              <Text style={[ui.text, { color: palette.muted }]}>Due cycle</Text>
+              <Text style={[ui.text, { fontWeight: '600' }]}>{formatHistoryDate(cycleDate)}</Text>
+            </View>
+          ) : null}
 
           <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 6 }}>
             <Text style={[ui.text, { color: palette.muted }]}>Note (Optional)</Text>
@@ -4279,23 +4291,14 @@ const EditTransactionModal = memo(function EditTransactionModal({
           </View>
         ) : null}
 
-        {cycleDate ? <View style={groupedCardStyle}>
-          {cycleDate ? (
-            <View style={[rowStyle, { minHeight: 42 }]}>
-              <Text style={[ui.text, { color: palette.muted }]}>Due cycle</Text>
-              <Text style={[ui.text, { color: palette.text, fontWeight: '600' }]}>
-                {`Applied to ${cycleDate} Due`}
-              </Text>
-            </View>
-          ) : null}
-        </View> : null}
-
         <View style={[ui.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: palette.tint }]}>
           <View>
             <Text style={[ui.small, { fontWeight: '700', color: appearanceColor('#76DCB9', isLight) }]}>BALANCE PREVIEW</Text>
             <Text style={[ui.text, { fontWeight: '600' }]}>{targetEditDebt ? targetEditDebt.name : 'Checking / Cashflow'}</Text>
           </View>
-          {targetEditDebt ? (
+          {targetEditDebt && editCurrentBal === editAfterBal ? (
+            <AmountText style={[ui.value, { fontSize: 15 }]} value={formatCurrency(editCurrentBal, currencySymbol)} />
+          ) : targetEditDebt ? (
             <Text style={[ui.value, { fontSize: 15 }]}>
               {formatCurrency(editCurrentBal, currencySymbol)} →{' '}
               <Text style={{ color: editAfterBal <= editCurrentBal ? appearanceColor('#76DCB9', isLight) : appearanceColor('#F08B78', isLight) }}>
@@ -4303,7 +4306,7 @@ const EditTransactionModal = memo(function EditTransactionModal({
               </Text>
             </Text>
           ) : (
-            <Text style={ui.small}>$0 debt impact</Text>
+            <Text style={ui.small}>No debt impact</Text>
           )}
         </View>
       </View>
@@ -4399,8 +4402,8 @@ const EditTransactionModal = memo(function EditTransactionModal({
           </TouchableWithoutFeedback>
         </AdaptiveModal>
       ) : null}
-      <CalendarDatePickerModal
-        visible={showEditDatePicker}
+      {showEditDatePicker ? <CalendarDatePickerModal
+        visible
         value={editDate}
         defaultDate={tx.date}
         title="Transaction date"
@@ -4409,7 +4412,7 @@ const EditTransactionModal = memo(function EditTransactionModal({
           setShowEditDatePicker(false);
         }}
         onClose={() => setShowEditDatePicker(false)}
-      />
+      /> : null}
     </SheetModal>
   );
 });

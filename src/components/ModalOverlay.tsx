@@ -4,11 +4,13 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { Animated, Dimensions, KeyboardAvoidingView, Modal, PanResponder, Platform, StyleSheet, type ModalProps } from 'react-native';
+import { Animated, BackHandler, Dimensions, KeyboardAvoidingView, Modal, PanResponder, Platform, StyleSheet, type ModalProps } from 'react-native';
 import { View } from './NativeAppearance';
 
 type OverlayEntry = {
@@ -65,6 +67,37 @@ function createOverlayStore(): OverlayStore {
 }
 
 const ModalOverlayContext = createContext<OverlayStore | null>(null);
+
+export function ModalOverlayHost({ children }: { children: ReactNode }) {
+  const [store] = useState(createOverlayStore);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => store.handleTopClose());
+    return () => subscription.remove();
+  }, [store]);
+  return (
+    <ModalOverlayContext.Provider value={store}>
+      <View style={{ flex: 1 }}>
+        {children}
+        <RootOverlayOutlet store={store} />
+      </View>
+    </ModalOverlayContext.Provider>
+  );
+}
+
+function RootOverlayOutlet({ store }: { store: OverlayStore }) {
+  const overlays = useSyncExternalStore(store.subscribe, store.getOverlays, store.getOverlays);
+  if (overlays.length === 0) return null;
+  return (
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={[StyleSheet.absoluteFill, { zIndex: 9999 }]} pointerEvents="box-none">
+      {overlays.map((entry, index) => (
+        <View key={entry.id} accessibilityViewIsModal style={[StyleSheet.absoluteFill, { zIndex: 100 + index }]} pointerEvents="box-none">
+          {entry.node}
+        </View>
+      ))}
+    </KeyboardAvoidingView>
+  );
+}
 
 function OverlayOutlet({ store }: { store: OverlayStore }) {
   const [, setVersion] = useState(0);
@@ -175,7 +208,7 @@ export function AdaptiveModal({
     </Animated.View>
   ) : children, [children, panResponder.panHandlers, shouldSwipeToDismiss, swipeOpacity, translateY]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!parentStore) return;
     if (visible) {
       parentStore.setOverlay(overlayId, swipeContent, stableClose);
