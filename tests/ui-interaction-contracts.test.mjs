@@ -194,9 +194,8 @@ test('T-312: BudgetScreen implements swipeable Budget and Expense segments with 
   assert.match(budget, /renderSegment=/);
   assert.match(budget, /summarizeMonthlyExpenses/);
   assert.match(budget, /Spent so far/);
-  assert.match(budget, /DEBT TUG-OF-WAR/);
-  assert.match(budget, /Paid to Debt/);
-  assert.match(budget, /New Card Charges/);
+  assert.match(budget, /Debt activity[\s\S]*Payments[\s\S]*New card charges[\s\S]*Balance change/);
+  assert.match(budget, /expandedExpenseCategory === 'charges'/);
   assert.match(budget, /cashBreakdown[\s\S]*categoryKey !== 'charges'/);
   assert.match(budget, /accessibilityLabel="Previous expense month"/);
   assert.match(budget, /accessibilityLabel="Next expense month"/);
@@ -239,8 +238,8 @@ test('T-329B: Pull-to-refresh settles cleanly with bounded timeouts, search sync
   assert.match(debt, /export const DebtScreen = memo\(/);
   assert.doesNotMatch(debt, /AccountQuickTransactionModal|More details/);
   assert.match(debt, /renderAccountAddTransaction\?\.\(selected, closeAccountTxModal\)/);
-  assert.match(debt, /bottom=\{bottomInsetPadding\(Math\.max\(insets\.bottom, 24\), 32\)\}\s+right=\{16\}/);
-  assert.match(debt, /Math\.max\(insets\.bottom, 24\) \+ \(section === 'Transactions' && canEdit && onAddTransaction \? 120 : 16\)/);
+  assert.match(debt, /section === 'Transactions' && canEdit && onAddTransaction && !showAccountTxModal[\s\S]*?<HeaderAddButton[^>]+openAccountTxModal/);
+  assert.match(debt, /paddingBottom: Math\.max\(insets\.bottom, 24\) \+ 16/);
   assert.match(debt, /searchDirty/);
   assert.match(debt, /clearSearch/);
 
@@ -296,7 +295,8 @@ test('T-345: BudgetScreen and TransactionsScreen render cross-month For due-date
 
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   assert.match(tx, /const cycleDate = getTransactionCycleDate\(tx\)/);
-  assert.match(tx, /cycleDate && cycleDate\.slice\(0, 7\) !== tx\.date\.slice\(0, 7\)/);
+  assert.match(tx, /const appliesTag = cycleDate \? /);
+  assert.match(tx, /isPaymentLikePayee \? accountLabel/);
   assert.match(tx, /· For \$\{formatShortMonthDay\(cycleDate\)\}/);
 });
 
@@ -435,6 +435,10 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.doesNotMatch(homeSrc, /Safe Extra:/);
   assert.doesNotMatch(homeSrc, /Boost #1/);
   assert.doesNotMatch(homeSrc, /Monthly budget surplus/);
+  assert.match(progressSrc, /onPress=\{\(\) => showTarget\(item\.title, item\.description\)\}/);
+  assert.match(progressSrc, /Original balance[\s\S]*?formatCurrency\(debt\.originalBalance, currencySymbol\)/);
+  assert.match(txSrc, /onPress=\{\(\) => onSelectDate\(nextDue\.dueDate\)\}/);
+  assert.match(txSrc, /onPress=\{\(\) => onOpenSplit\(row\)\}/);
 
   assert.match(txSrc, /label:\s*'Bulk Add'/);
   assert.doesNotMatch(txSrc, /accessibilityLabel="Import CSV"/);
@@ -468,6 +472,8 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   const debtSrc = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
   assert.match(forecastSrc, /Projected in minus out/);
   assert.match(forecastSrc, /Due before next payday/);
+  assert.match(forecastSrc, /canExpandSources && sourcesExpanded \? \([\s\S]*?<IncomeSources window=\{window\}/);
+  assert.doesNotMatch(forecastSrc, /window\.sources\.map[^\n]*\.join\(/);
   assert.doesNotMatch(forecastSrc, /Lowest Dip|Add Checking|Tight/);
   assert.match(homeSrc, /navigate\('budget', 'Forecast'\)/);
   assert.doesNotMatch(txSrc, /segments=\{\['History', 'Scheduled', 'Forecast'\]\}/);
@@ -475,6 +481,7 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.match(recapSrc, /Extra paid/);
   assert.match(recapSrc, /Paid down/);
   assert.match(recapSrc, /\{healthStrip\.label\}/);
+  assert.match(recapSrc, /goalPercent >= 100 \? \([\s\S]*?name="check"[\s\S]*?Next milestone/);
   assert.doesNotMatch(recapSrc, /Ending debt balance|\{positive\(endingDebtBalance\)\}/);
   assert.match(recapSrc, /\$\{monthShort\} Transactions[\s\S]*?accountRows\.map/);
   assert.match(recapSrc, /\{account\.paymentLabel\}/);
@@ -539,7 +546,9 @@ test('T-447: Add/Edit transaction forms keep details inline and preserve eligibl
   assert.doesNotMatch(edit, /<PurchaseTagPills|>Source</);
   assert.match(edit, /purchaseTag: editPurchaseTagEligible && editCatOption\.purchaseTag \? editCatOption\.purchaseTag : null/);
   assert.match(edit, /\.\.\.tx,/);
-  assert.match(edit, /\{cycleDate \? <View style=\{groupedCardStyle\}>/);
+  assert.match(edit, /formatHistoryDate\(editDate\)[\s\S]+Due cycle[\s\S]+formatHistoryDate\(cycleDate\)[\s\S]+Note \(Optional\)/);
+  assert.match(edit, /accessibilityLabel="Transaction actions"[\s\S]*onRequestDelete\(tx\)/);
+  assert.match(edit, /accessibilityLabel="Save Changes"\s+disabled=\{saveDisabled\}/);
 });
 
 test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account picker in Add/Edit', () => {
@@ -589,7 +598,7 @@ test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account 
   assert.match(edit, /isPurchaseTag\(tx\.purchaseTag\)/);
   assert.match(edit, /tx\.accountId \? `debt:\$\{tx\.accountId\}` : tx\.cashAccountId \? `cash:\$\{tx\.cashAccountId\}` : 'cash:'/);
   assert.match(edit, /isEditPurchaseTagCategory[\s\S]*?>Account \*</);
-  assert.match(edit, /\$0 debt impact/);
+  assert.match(edit, /No debt impact/);
   assert.match(edit, /memo: editMemo\.trim\(\) \|\| undefined/);
   assert.doesNotMatch(edit, />Source</);
   assert.match(edit, /\.\.\.tx,/);
@@ -599,14 +608,28 @@ test('T-448: Groceries & Shopping sit at bottom of categories and reuse Account 
   assert.match(homeSrc, /<TransactionDetailsSheet[\s\S]*?cashAccounts=\{cashAccounts\}/);
 });
 
-test('T-454c / T-459b: History import lives in the History + speed-dial, keeps lazy modal guards, and fails closed for replay', () => {
+test('T-454c / T-459b / T-465: History header menu preserves every action and lazy import guards', () => {
   const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
   const modal = readFileSync(new URL('../src/components/StatementCatchUpModal.tsx', import.meta.url), 'utf8');
   assert.match(tx, /const canShowTransactionActions = canEdit && tab === 'History' && !showAddForm && !showBulkAdd && !showStatementImport;/);
-  const dial = tx.slice(tx.indexOf('fabMenuItems={canShowTransactionActions'), tx.indexOf('equalFabMenuItems', tx.indexOf('fabMenuItems={canShowTransactionActions')));
-  assert.match(dial, /label: 'Import Statement',\s*icon: 'layers',\s*onPress: \(\) => setShowStatementImport\(true\)/);
-  assert.match(dial, /label: 'Bulk Add'/);
-  assert.match(dial, /label: 'Add Transaction'/);
+  const financial = readFileSync(new URL('../src/components/FinancialScreen.tsx', import.meta.url), 'utf8');
+  const debt = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  const budget = readFileSync(new URL('../src/screens/BudgetScreen.tsx', import.meta.url), 'utf8');
+  const header = financial.slice(financial.indexOf('[ui.header,'), financial.indexOf('{segments && segments.length > 1'));
+  assert.match(header, /<HeaderAddButton label=\{addLabel\} expanded=\{menuOpen\}/);
+  assert.match(header, /<HeaderAddButton label=\{addLabel\} onPress=\{onAdd\}/);
+  assert.match(header, /accessibilityLabel="Open settings"/);
+  assert.doesNotMatch(financial + debt + budget + tx, /FloatingAddButton|useScrollFadeOpacity/);
+  assert.match(financial, /closeMenu\(\); item\.onPress\(\)/);
+  assert.match(debt, /handlePressAddAccount : undefined/);
+  assert.match(debt, /<HeaderAddButton label=\{.Add transaction for .*onPress=\{openAccountTxModal\}/);
+  assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'.*setBudgetAddPage\('categories'\)/);
+  assert.match(budget, /label: 'Savings Goal'.*available: Boolean\(showBudgetGoals\)/);
+  assert.doesNotMatch(budget + tx, /<AppIcon name="plus"|\+ Add another item/);
+  const options = tx.slice(tx.indexOf('addMenuItems={canShowTransactionActions'), tx.indexOf('addLabel="Add transaction options"'));
+  assert.match(options, /label: 'Import Statement',\s*icon: 'layers',\s*onPress: \(\) => setShowStatementImport\(true\)/);
+  assert.match(options, /label: 'Bulk Add',.*onPress: openBulkAdd/);
+  assert.match(options, /label: 'Add Transaction',.*onPress: openAddTransaction/);
   const history = tx.slice(tx.indexOf('renderSegment={segment =>'), tx.indexOf('showAssetsHistoryTiles ? (', tx.indexOf('renderSegment={segment =>')));
   assert.doesNotMatch(history, /accessibilityLabel="Import"/);
   assert.doesNotMatch(tx, /accessibilityLabel="Import"/);
@@ -643,10 +666,10 @@ test('T-460a: NativeAppearance, SheetModal, FiveTabShell, and HistoryTransaction
   assert.match(appearance, /const MONTSERRAT_BOLD =/);
   assert.match(appearance, /scaledTypographyCache\.get\(cacheKey\)/);
 
-  // SheetModal uses animationType="none" + 130ms native-driver GPU slide-up from 120 -> 0
+  // SheetModal uses animationType="none" + 110ms native-driver GPU slide-up from 90 -> 0
   assert.match(sheet, /<AdaptiveModal[^>]*animationType="none"/);
-  assert.match(sheet, /translateY\.setValue\(120\)/);
-  assert.match(sheet, /duration:\s*130,\s*useNativeDriver:\s*true/);
+  assert.match(sheet, /translateY\.setValue\(90\)/);
+  assert.match(sheet, /duration:\s*110,\s*useNativeDriver:\s*true/);
   assert.match(sheet, /const styles = StyleSheet\.create\(/);
 
   // FiveTabShell avoids calling resetTabSection inside setSelectedTab updater and guards default resets
@@ -664,4 +687,60 @@ test('T-460a: NativeAppearance, SheetModal, FiveTabShell, and HistoryTransaction
   // DebtAccountTransactionsPanel memoizes individual rows with StyleSheet.create
   assert.match(debtPanel, /const DebtAccountTransactionRow = memo\(function DebtAccountTransactionRow\(/);
   assert.match(debtPanel, /const rowStyles = StyleSheet\.create\(/);
+});
+
+test('T-462a: root overlay host and transaction editor keep closed paths light', () => {
+  const overlay = readFileSync(new URL('../src/components/ModalOverlay.tsx', import.meta.url), 'utf8');
+  const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
+  const sheet = readFileSync(new URL('../src/components/SheetModal.tsx', import.meta.url), 'utf8');
+  const tx = readFileSync(new URL('../src/screens/TransactionsScreen.tsx', import.meta.url), 'utf8');
+  assert.match(shell, /<ModalOverlayHost>\s*<ThemedSafeArea[\s\S]*?showSettings[\s\S]*?<\/ThemedSafeArea>\s*<\/ModalOverlayHost>/);
+  assert.match(overlay, /BackHandler\.addEventListener\('hardwareBackPress', \(\) => store\.handleTopClose\(\)\)/);
+  assert.match(overlay, /useLayoutEffect\(\(\) => \{\s*if \(!parentStore\) return;\s*if \(visible\) \{\s*parentStore\.setOverlay/);
+  assert.match(overlay, /useSyncExternalStore\(store\.subscribe, store\.getOverlays/);
+  assert.match(sheet, /scrollStateRef\.current\.scrolled !== scrolled/);
+  assert.match(tx, /<TransactionDetailsSheet\s+key=\{editingTx\.id\}\s+editorOptions=\{editorOptions\}/);
+  assert.match(tx, /provided\?\.categoryDropdownOptions \?\?/);
+  assert.match(tx, /editPicker !== null \? \(\s*<AdaptiveModal/);
+  assert.match(tx, /showEditDatePicker \? <CalendarDatePickerModal/);
+  assert.match(tx, /const searchIndexByTxId = useMemo/);
+  assert.match(tx, /searchIndexByTxId\.get\(tx\.id\)\?\.includes\(trimmedSearch\)/);
+  assert.match(tx, /const editTransactionStyles = StyleSheet\.create/);
+});
+
+test('T-461: Hidden tabs freeze when inactive, Strategy toggles paint on frame 1 with cached minimums, and notification/milestone effects ignore strategy changes', () => {
+  const shell = readFileSync(new URL('../src/FiveTabShell.tsx', import.meta.url), 'utf8');
+  const root = readFileSync(new URL('../src/OnboardingAndHome.tsx', import.meta.url), 'utf8');
+  const debt = readFileSync(new URL('../src/screens/DebtScreen.tsx', import.meta.url), 'utf8');
+  const home = readFileSync(new URL('../src/screens/HomeScreen.tsx', import.meta.url), 'utf8');
+
+  // FiveTabShell freezes hidden tabs via memo comparator
+  assert.match(shell, /const FrozenTabPane = memo\(/);
+  assert.match(shell, /\(!prev\.active && !next\.active\)/);
+  assert.match(shell, /<FrozenTabPane key=\{tab\} active=\{active\} scrollResetKey=\{tabScrollResetKeys\[tab\]\}>/);
+
+  // OnboardingAndHome notification & milestone effects depend on granular fields, not whole onboardingData
+  const notifStart = root.indexOf('void syncManagedNotifications(');
+  assert.ok(notifStart > 0);
+  const notifTail = root.slice(notifStart, notifStart + 500);
+  assert.doesNotMatch(notifTail, /\bonboardingData\b/);
+  assert.match(notifTail, /\bodDebts\b/);
+  assert.match(notifTail, /\bodNotifications\b/);
+
+  const milestoneStart = root.indexOf('calculateMilestones({ debts: debtsSnapshot');
+  assert.ok(milestoneStart > 0);
+  const milestoneEnd = root.indexOf(']);', milestoneStart);
+  assert.ok(milestoneEnd > milestoneStart);
+  const milestoneTail = root.slice(milestoneStart, milestoneEnd + 3);
+  assert.doesNotMatch(milestoneTail, /\bonboardingData\b/);
+  assert.match(milestoneTail, /\bodMilestonesNotificationsEnabled\b/);
+
+  // DebtScreen instant first-frame strategy toggle + per-strategy minimums cache + guarded Keyboard.dismiss
+  assert.match(debt, /const \[pendingStrategy, setPendingStrategy\] = useState/);
+  assert.match(debt, /const snowballMinimumsPlan = useMemo/);
+  assert.match(debt, /const avalancheMinimumsPlan = useMemo/);
+  assert.match(debt, /const dismissStrategyKeyboardIfFocused = useCallback/);
+
+  // HomeScreen wraps strategy propagation in startTransition
+  assert.match(home, /startTransition\(\(\) => \{\s*onUpdateOnboardingData\(optimistic\);\s*\}\)/);
 });

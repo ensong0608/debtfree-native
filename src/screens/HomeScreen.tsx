@@ -1,6 +1,6 @@
 import { settingsFailureSnapshot } from '../settings-contract';
 import { BitLessMark } from '../components/BitLessMark';
-import React, { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type ComponentRef } from 'react';
+import React, { memo, startTransition, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type ComponentRef } from 'react';
 import {
   AppState,
   Keyboard,
@@ -1149,19 +1149,20 @@ export const HomeScreen = memo(function HomeScreen({
     })[0];
   }, [savingsGoals, todayKey]);
   const pairingReviewCount = pairingAudit.divergentLinks.length + pairingAudit.invalidLinks.length;
-  const hasWelcomeAttention = displayOverdueItems.length > 0 || displaySortedUpcomingItems.length > 0 || displayPendingTxCount > 0 || (trackingMode !== 'assets' && pairingReviewCount > 0);
+  const needsAttention = displayOverdueItems.length > 0 || displayPendingTxCount > 0 || (trackingMode !== 'assets' && pairingReviewCount > 0);
+  const hasWelcomeAttention = needsAttention || displaySortedUpcomingItems.length > 0;
 
   useEffect(() => {
     if (!financeRecordsVerified || welcomeShownRef.current) return;
     const id = setTimeout(() => {
       if (welcomeShownRef.current) return;
       welcomeShownRef.current = true;
-      if (hasWelcomeAttention) {
+      if (needsAttention) {
         setWelcomePending(true);
       }
     }, 0);
     return () => clearTimeout(id);
-  }, [financeRecordsVerified, hasWelcomeAttention]);
+  }, [financeRecordsVerified, needsAttention]);
 
   const clearErrors = useCallback(() => setLocalError(''), []);
 
@@ -1522,14 +1523,18 @@ export const HomeScreen = memo(function HomeScreen({
     const priorData = currentData;
     const optimistic = { ...priorData, strategy: nextStrategy };
     latestOnboardingRef.current = optimistic;
-    // Optimistic update for responsive, instant UI feedback
-    onUpdateOnboardingData(optimistic);
+    // Defer top-level state propagation as a transition so DebtScreen's first-frame pill flip is never blocked.
+    startTransition(() => {
+      onUpdateOnboardingData(optimistic);
+    });
     clearErrors();
     savingRef.current = true;
     try {
       const updated = await saveUserOnboardingSettingsPatch(priorData, { strategy: nextStrategy }, session);
       latestOnboardingRef.current = updated;
-      onUpdateOnboardingData(updated);
+      startTransition(() => {
+        onUpdateOnboardingData(updated);
+      });
     } catch (err) {
       // Revert optimistic update on failure
       const outcome = settingsFailureSnapshot(err, priorData);
@@ -2288,7 +2293,6 @@ export const HomeScreen = memo(function HomeScreen({
       const payColors = payActionColors(palette, isLight);
       const inspireStrategyRows = isLight ? INSPIRE_STRATEGY_ROWS_LIGHT : INSPIRE_STRATEGY_ROWS_DARK;
       const criticalColor = palette.neg;
-      const criticalBg = isLight ? 'rgba(217, 68, 54, 0.10)' : 'rgba(240, 139, 120, 0.14)';
       return (
         <View style={[styles.root, { backgroundColor: isInspire ? 'transparent' : palette.canvas }]}>
           <HomeTabScrollResetEffect scrollRef={homeScrollRef} />
@@ -2343,14 +2347,23 @@ export const HomeScreen = memo(function HomeScreen({
               <Text style={[styles.logoText, { color: palette.text, fontSize: 16, fontWeight: '700' }]}>BitLess</Text>
             </View>
             <View style={styles.homeHeaderActions}>
+              {hasWelcomeAttention && financeRecordsVerified ? (
+                <Pressable accessibilityRole="button" accessibilityLabel="View reminders" onPress={() => setWelcomePending(true)}
+                  style={{ height: 48, width: 48, alignItems: 'center', justifyContent: 'center' }}>
+                  <AppIcon name="bell" size={21} color={palette.accentInk} />
+                  <View style={{ position: 'absolute', right: 10, top: 10, borderRadius: 5, width: 9, height: 9,
+                    backgroundColor: needsAttention ? palette.neg : palette.brand, borderWidth: 1, borderColor: palette.canvas }} />
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Open settings"
-                hitSlop={6}
-                style={[ui.iconButton, { backgroundColor: palette.surface, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1, width: 32, height: 32, borderRadius: 16 }]}
+                style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}
                 onPress={openSettings}
               >
-                <AppIcon name="settings" size={18} color={isInspire ? palette.accentInk : palette.muted} />
+                <View style={{ backgroundColor: palette.surface, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}>
+                  <AppIcon name="settings" size={18} color={isInspire ? palette.accentInk : palette.muted} />
+                </View>
               </Pressable>
             </View>
             </View>
@@ -2554,7 +2567,7 @@ export const HomeScreen = memo(function HomeScreen({
                         title: isZeroDebtVerified ? 'Debt-Free ($0 owed)' : 'Debt-Free Date',
                         canHide: false,
                         render: () => (
-                    <Card style={{ padding: 16, gap: 7, borderRadius: 20, overflow: 'hidden', backgroundColor: palette.hero, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.homeBorder }}>
+                    <Card style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 5, borderRadius: 20, overflow: 'hidden', backgroundColor: palette.hero, borderWidth: isInspire ? 1.5 : 1, borderColor: palette.homeBorder }}>
                       {isInspire ? (
                         <InspireHorizonBackground borderRadius={20} />
                       ) : (
@@ -2602,31 +2615,19 @@ export const HomeScreen = memo(function HomeScreen({
                         </View>
                       </View>
 
-                      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', gap: 12 }]}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={{ color: palette.homeInk, fontSize: 31, fontWeight: '800', letterSpacing: -0.7 }} numberOfLines={2}>
+                      <View style={[ui.row, { flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }]}>
+                        <View style={{ flexGrow: 1, flexBasis: 142 }}>
+                          <Text style={{ color: palette.homeInk, fontSize: 29, fontWeight: '800', letterSpacing: -0.7 }} adjustsFontSizeToFit numberOfLines={2}>
                             {isZeroDebtVerified
                               ? (monthlyIncomeTotal > 0 && safeExtraAmount !== null ? formatCurrency(safeExtraAmount, currencySymbol) : 'Add income')
                               : displayEstimateDate}
                           </Text>
                         </View>
-                        <View style={{
-                          minWidth: 88,
-                          paddingHorizontal: 12,
-                          paddingVertical: 6,
-                          borderRadius: 12,
-                          backgroundColor: isInspire ? (isLight ? 'rgba(255,255,255,0.72)' : 'rgba(7,19,26,0.48)') : 'rgba(255,255,255,0.20)',
-                          borderWidth: isInspire ? 1.5 : 1,
-                          borderColor: palette.homeBorder,
-                          borderLeftWidth: isInspire ? 3 : 1,
-                          borderLeftColor: isInspire ? palette.brand : palette.homeBorder,
-                          alignItems: 'flex-start',
-                        }}>
-                          <Text style={{ color: palette.homeInk, fontSize: 23, fontWeight: '800', lineHeight: 25 }}>
-                            {isZeroDebtVerified ? (zeroDebtSavingsRate !== null ? `${zeroDebtSavingsRate}%` : '—') : (plan.monthsToPayoff ?? '—')}
-                          </Text>
-                          <Text style={{ color: palette.homeSecondary, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, lineHeight: 13, marginTop: 2 }}>
-                            {isZeroDebtVerified ? 'SAVINGS\nRATE' : 'MONTHS\nTO GO'}
+                        <View style={{ borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: palette.homePillBg }}>
+                          <Text style={{ color: palette.homeInk, fontSize: 13, fontWeight: '700' }}>
+                            {isZeroDebtVerified
+                              ? (zeroDebtSavingsRate !== null ? `${zeroDebtSavingsRate}% saved` : 'Savings rate —')
+                              : plan.monthsToPayoff == null ? 'No estimate' : `${plan.monthsToPayoff} mo. left`}
                           </Text>
                         </View>
                       </View>
@@ -2662,7 +2663,7 @@ export const HomeScreen = memo(function HomeScreen({
                           <InspireQuote slot="heroFooter" color={palette.homeQuote} style={{ flex: 1, fontSize: 12 }} />
                         ) : (
                           <Text style={[ui.small, { flex: 1, color: palette.homeSecondary, fontSize: 11.5 }]}>
-                            {isZeroDebtVerified ? 'Keep your monthly savings growing.' : 'Keep building your freedom.'}
+                            {isZeroDebtVerified ? 'Monthly savings' : 'Payoff strategy'}
                           </Text>
                         )}
                         <Pressable
@@ -2807,14 +2808,15 @@ export const HomeScreen = memo(function HomeScreen({
                         title: 'Upcoming',
                         render: () => (
                           <View onLayout={event => { upcomingSectionY.current = event.nativeEvent.layout.y; }}>
-                            <Card style={{ padding: 16, gap: 2, borderRadius: 18, overflow: 'hidden' }}>
+                            <Card style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, gap: 1, borderRadius: 18, overflow: 'hidden' }}>
                               {isInspire ? <InspireCornerArt kind="corner-ridge" borderRadius={18} /> : null}
-                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }]}>
+                              <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }]}>
                                 <Text accessibilityRole="header" style={ui.heading}>Upcoming</Text>
                                 <Pressable
                                   accessibilityRole="button"
                                   accessibilityLabel="Open Forecast in Budget"
-                                  style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4, backgroundColor: 'transparent', borderWidth: 0 }]}
+                                  hitSlop={8}
+                                  style={[ui.row, { gap: 4, alignItems: 'center', paddingVertical: 4 }]}
                                   onPress={() => navigate('budget', 'Forecast')}
                                 >
                                   <Text style={[ui.buttonText, { color: isInspire ? palette.accentInk : palette.brand, fontWeight: '700' }]}>
@@ -2840,29 +2842,24 @@ export const HomeScreen = memo(function HomeScreen({
                                     style={[
                                       idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
                                       ui.row,
-                                      { justifyContent: 'space-between', alignItems: 'center', paddingVertical: 11, gap: 10 },
+                                      { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', paddingVertical: 6, gap: 6 },
                                     ]}
                                   >
-                                    <View style={[ui.row, { flex: 1, minWidth: 0, alignItems: 'center', gap: 12 }]}>
-                                      <AccountMark name={item.name} category={item.category} size={38} />
+                                    <View style={[ui.row, { flexGrow: 1, flexBasis: 144, alignItems: 'center', gap: 7 }]}>
+                                      <AccountMark name={item.name} category={item.category} size={30} />
                                       <View style={{ flex: 1, minWidth: 0 }}>
-                                        <View style={[ui.row, { gap: 6, alignItems: 'center', flexWrap: 'wrap' }]}>
-                                          <Text style={[ui.heading, { fontSize: 15.5 }]} numberOfLines={1}>{item.name}</Text>
-                                          {item.isCritical ? (
-                                            <View style={[ui.badge, { backgroundColor: criticalBg, borderColor: criticalColor, borderWidth: 1, paddingVertical: 2, paddingHorizontal: 6 }]}>
-                                              <Text style={[ui.badgeText, { color: criticalColor, fontSize: 11.5 }]}>
-                                                {item.isPastDue ? 'Past Due' : 'Due Soon'}
-                                              </Text>
-                                            </View>
-                                          ) : null}
+                                        <View style={[ui.row, { flexWrap: 'wrap', alignItems: 'baseline', columnGap: 5 }]}>
+                                          <Text style={[ui.heading, { fontSize: 14.5 }]} numberOfLines={2}>{item.name}</Text>
+                                          {item.isCritical ? <Text style={{ color: criticalColor, fontSize: 11, fontWeight: '700' }}>{item.isPastDue ? 'Past due' : 'Due soon'}</Text> : null}
                                         </View>
-                                        <Text style={[ui.small, item.isCritical ? { color: criticalColor } : null]}>
-                                          {`${formatShortActivityDate(item.dueDate)}${item.installmentLabel ? ` · ${item.installmentLabel}` : ''} · `}
-                                          <Text style={statusLabel === 'Unpaid' ? { color: palette.neg } : undefined}>{statusLabel}</Text>
+                                        <Text style={[ui.small, { fontSize: 12 }]}>
+                                          {formatShortActivityDate(item.dueDate)}
+                                          {item.installmentLabel ? ` · ${item.installmentLabel}` : ''}
+                                          <Text style={statusLabel === 'Unpaid' ? { color: palette.neg } : undefined}>{` · ${statusLabel}`}</Text>
                                         </Text>
                                       </View>
                                     </View>
-                                    <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                                    <View style={{ alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginLeft: 'auto' }}>
                                       <View style={{ alignItems: 'flex-end' }}>
                                         <AmountText
                                           value={formatCurrency(item.amount, currencySymbol)}
@@ -2882,7 +2879,7 @@ export const HomeScreen = memo(function HomeScreen({
                                             backgroundColor: isPrimaryPay ? payColors.background : palette.tint,
                                             borderColor: isPrimaryPay ? (isInspire ? (isLight ? 'rgba(255,255,255,0.42)' : 'rgba(9,13,20,0.3)') : payColors.background) : item.isPendingConfirmation ? palette.cardBorder : palette.brand,
                                             borderWidth: isInspire ? 1.5 : 1,
-                                            minHeight: 34,
+                                            minHeight: 40,
                                             paddingHorizontal: 14,
                                             paddingVertical: 5,
                                             borderRadius: 999,
@@ -3182,6 +3179,8 @@ export const HomeScreen = memo(function HomeScreen({
     financeRecordsVerified,
     pairingReviewCount,
     displaySortedUpcomingItems.length,
+    hasWelcomeAttention,
+    needsAttention,
     closePaySheet,
     transactions,
     loanBillPairs,
@@ -3869,7 +3868,8 @@ const styles = StyleSheet.create({
   homeHeaderActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 0,
+    marginRight: -8,
   },
   headerActionPill: {
     flexDirection: 'row',

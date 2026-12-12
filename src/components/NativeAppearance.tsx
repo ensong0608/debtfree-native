@@ -285,8 +285,31 @@ function mapStyleDetails<T>(
   accentColor: AccentColor,
   isInspire: boolean,
   palette: AppearancePalette,
+  needsFlattened = true,
 ): { mapped: T; flattened: Record<string, unknown> | undefined } {
   if (!style) return { mapped: style, flattened: undefined };
+  if (Array.isArray(style) && style.every(item => item == null || item === false || typeof item === 'number' || (typeof item === 'object' && !Array.isArray(item)))) {
+    let mappedArray: unknown[] | undefined;
+    let flattened: Record<string, unknown> | undefined;
+    const keys = ['fontWeight', 'fontSize', 'lineHeight', 'fontFamily', 'borderColor'] as const;
+    for (let i = 0; i < style.length; i += 1) {
+      const item = style[i];
+      const entry = mapStyleDetails(item, isLight, accentColor, isInspire, palette, needsFlattened);
+      if (entry.mapped !== item) {
+        if (!mappedArray) mappedArray = style.slice();
+        mappedArray![i] = entry.mapped;
+      }
+      if (needsFlattened && entry.flattened) {
+        for (const key of keys) {
+          if (Object.prototype.hasOwnProperty.call(entry.flattened, key)) {
+            if (!flattened) flattened = {};
+            flattened[key] = entry.flattened[key];
+          }
+        }
+      }
+    }
+    return { mapped: (mappedArray ?? style) as T, flattened };
+  }
   if (typeof style === 'number') {
     const cache = getMappedStyleIdCache(isLight, isInspire, accentColor);
     const cached = cache.get(style);
@@ -304,7 +327,7 @@ function mapStyle<T>(
   isInspire: boolean,
   palette: AppearancePalette,
 ): T {
-  return mapStyleDetails(style, isLight, accentColor, isInspire, palette).mapped;
+  return mapStyleDetails(style, isLight, accentColor, isInspire, palette, false).mapped;
 }
 export const View = forwardRef<React.ComponentRef<typeof NativeView>, ViewProps>(({ style, ...props }, ref) => { const { isLight, isInspire, accentColor, palette } = useNativeAppearance(); return <NativeView ref={ref} {...props} style={mapStyle(style, isLight, accentColor, isInspire, palette)} />; });
 View.displayName = 'NativeAppearanceView';

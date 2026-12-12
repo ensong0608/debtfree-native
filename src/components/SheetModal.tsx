@@ -7,7 +7,8 @@ import { AdaptiveModal } from './ModalOverlay';
 import { bottomInsetPadding } from './bottom-inset';
 
 /** Shared title and accessible close affordance for editable sheets and forms. */
-export function SheetFormHeader({ title, subtitle, centered = false, onClose, closeLabel = 'Close form' }: {
+export function SheetFormHeader({ title, subtitle, centered = false, leading, onClose, closeLabel = 'Close form' }: {
+  leading?: ReactNode;
   title: string;
   subtitle?: string;
   centered?: boolean;
@@ -17,7 +18,7 @@ export function SheetFormHeader({ title, subtitle, centered = false, onClose, cl
   const { palette } = useNativeAppearance();
   return (
     <View style={styles.headerRow}>
-      {centered ? <View style={styles.headerSpacer} accessible={false} /> : null}
+      {leading ?? (centered ? <View style={styles.headerSpacer} accessible={false} /> : null)}
       <View style={centered ? styles.headerTextWrapCenter : styles.headerTextWrapLeft}>
         <Text accessibilityRole="header" style={[styles.headerTitle, centered && styles.headerTitleCentered, { color: palette.text }]}>{title}</Text>
         {subtitle ? <Text style={[styles.headerSubtitle, centered && styles.headerSubtitleCentered, { color: palette.muted }]}>{subtitle}</Text> : null}
@@ -55,6 +56,7 @@ export function SheetModal({
   const insets = useSafeAreaInsets();
   const translateY = useMemo(() => new Animated.Value(0), []);
   const [scrolledContentKey, setScrolledContentKey] = useState<string | undefined | null>(null);
+  const scrollStateRef = useRef<{ key: string | undefined; scrolled: boolean }>({ key: contentKey, scrolled: false });
   const atScrollTop = scrolledContentKey !== contentKey;
   const backdropOpacity = translateY.interpolate({
     inputRange: [0, 260],
@@ -107,13 +109,14 @@ export function SheetModal({
 
   const wasVisibleRef = useRef(false);
   useEffect(() => {
+    if (!visible) scrollStateRef.current = { key: contentKey, scrolled: false };
     translateY.stopAnimation();
     if (visible && !wasVisibleRef.current) {
       wasVisibleRef.current = true;
-      translateY.setValue(120);
+      translateY.setValue(90);
       Animated.timing(translateY, {
         toValue: 0,
-        duration: 130,
+        duration: 110,
         useNativeDriver: true,
       }).start();
       return;
@@ -143,7 +146,11 @@ export function SheetModal({
             key={contentKey}
             automaticallyAdjustKeyboardInsets
             onScroll={event => {
-              setScrolledContentKey(event.nativeEvent.contentOffset.y <= 2 ? null : contentKey);
+              const scrolled = event.nativeEvent.contentOffset.y > 2;
+              if (scrollStateRef.current.key !== contentKey || scrollStateRef.current.scrolled !== scrolled) {
+                scrollStateRef.current = { key: contentKey, scrolled };
+                setScrolledContentKey(scrolled ? contentKey : null);
+              }
             }}
             scrollEventThrottle={16}
             style={contentSized ? (footer ? styles.scrollGrowZeroShrink : styles.scrollGrowZero) : footer ? styles.scrollFlexOne : undefined}

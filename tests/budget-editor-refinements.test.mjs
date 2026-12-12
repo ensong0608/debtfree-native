@@ -64,7 +64,9 @@ test('Budget + opens budget categories with Housing and Transportation submenus'
   const housing = budget.slice(housingStart, transportationStart);
   const transportation = budget.slice(transportationStart, rowsEnd);
 
-  assert.deepEqual(labels(categories), ['Housing', 'Transportation', 'Utilities', 'Subscription', 'Insurance', 'Other', 'Income']);
+  assert.deepEqual(labels(categories), ['Housing', 'Transportation', 'Utilities', 'Subscription', 'Insurance', 'Other', 'Income', 'Savings Goal']);
+  assert.match(categories, /label: 'Savings Goal'.*kind: 'goal'.*available: Boolean\(showBudgetGoals\)/);
+  assert.match(budget, /case 'goal':\s*setBudgetAddPage\(null\);\s*return setGoalAddRequest/);
   assert.deepEqual(labels(housing), ['Mortgage Loan', 'HOA', 'Rent']);
   assert.deepEqual(labels(transportation), ['Auto Loan', 'Gas / EV charging', 'Maintenance & repairs', 'Registration']);
   assert.match(budget, /onAdd=\{canEdit && budgetSection === 'Budget'[^\n]+setBudgetAddPage\('categories'\)/);

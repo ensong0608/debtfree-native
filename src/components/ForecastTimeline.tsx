@@ -46,6 +46,11 @@ function BillRail({ window, currencySymbol, isLight, palette, negInk }: {
   palette: ReturnType<typeof useNativeAppearance>['palette'];
   negInk: string;
 }) {
+  const [onlyCards, setOnlyCards] = useState(false);
+  const onCard = window.bills.filter(bill => !bill.affectsCashOut);
+  const canFilter = onCard.length > 0 && onCard.length < window.bills.length;
+  const filtered = onlyCards && canFilter;
+  const visibleBills = filtered ? onCard : window.bills;
   const hasOpen = window.bills.length > 0;
   const hasPaid = window.coveredPaidBills.length > 0;
   if (!hasOpen && !hasPaid) {
@@ -58,14 +63,27 @@ function BillRail({ window, currencySymbol, isLight, palette, negInk }: {
   const overdueBg = isLight ? 'rgba(185,28,28,0.10)' : 'rgba(252,165,165,0.16)';
   return (
     <View style={{ paddingTop: 10, paddingBottom: 10 }}>
-      {window.bills.map((bill, index) => {
+      {canFilter ? (
+        <View style={{ flexDirection: 'row', gap: 6, marginBottom: 4 }}>
+          {[false, true].map(cards => (
+            <Pressable key={String(cards)} accessibilityRole="button" accessibilityState={{ selected: filtered === cards }}
+              onPress={() => setOnlyCards(cards)} style={{ paddingHorizontal: 12, minHeight: 44, justifyContent: 'center',
+                borderRadius: 12, backgroundColor: filtered === cards ? palette.selection : palette.surface }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: filtered === cards ? palette.selectionInk : palette.muted }}>
+                {cards ? `On card (${onCard.length})` : `All (${window.bills.length})`}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {visibleBills.map((bill, index) => {
         const overdue = bill.status === 'overdue';
         return (
           <View key={`${bill.id}:${bill.date}:${bill.kind}`} style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Text style={{ width: 46, color: overdue ? negInk : palette.muted, fontSize: 11, fontWeight: overdue ? '800' : '600' }}>{formatShortDate(bill.date)}</Text>
             <View style={{ width: 16, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' }}>
               {index > 0 ? <View style={{ position: 'absolute', top: 0, bottom: '50%', width: 1.5, backgroundColor: palette.border }} /> : null}
-              {index < window.bills.length - 1 ? <View style={{ position: 'absolute', top: '50%', bottom: 0, width: 1.5, backgroundColor: palette.border }} /> : null}
+              {index < visibleBills.length - 1 ? <View style={{ position: 'absolute', top: '50%', bottom: 0, width: 1.5, backgroundColor: palette.border }} /> : null}
               <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: overdue ? negInk : (isLight ? '#87919C' : '#84909D'), borderWidth: 1, borderColor: isLight ? '#F7F9F8' : '#111823' }} />
             </View>
             <View style={{ flex: 1, minWidth: 0, paddingVertical: 7 }}>
@@ -90,7 +108,7 @@ function BillRail({ window, currencySymbol, isLight, palette, negInk }: {
           </View>
         );
       })}
-      {hasPaid ? (
+      {hasPaid && !filtered ? (
         <View style={{ marginTop: hasOpen ? 6 : 0, paddingTop: hasOpen ? 8 : 0, borderTopWidth: hasOpen ? 1 : 0, borderTopColor: palette.border, gap: 4 }}>
           <Text style={{ color: palette.muted, fontSize: 10.5, fontWeight: '800', letterSpacing: 0.3 }}>COVERED · PAID</Text>
           {window.coveredPaidBills.map(bill => (
@@ -115,6 +133,22 @@ function BillRail({ window, currencySymbol, isLight, palette, negInk }: {
   );
 }
 
+function IncomeSources({ window, currencySymbol }: { window: ForecastPaydayWindow; currencySymbol: string }) {
+  const { palette } = useNativeAppearance();
+  return (
+    <View style={{ gap: 8 }}>
+      {window.sources.map((source, index) => (
+        <View key={index} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: 10 }}>
+          <Text style={{ flexGrow: 1, flexBasis: 105, color: palette.muted, fontSize: 13, fontWeight: '600' }}>{source.name}</Text>
+          <Text style={{ marginLeft: 'auto', color: palette.text, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] }}>
+            {formatCurrency(source.amount, currencySymbol)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcomingPayday, onOpenBudgetMonth }: {
   window: ForecastPaydayWindow;
   currencySymbol: string;
@@ -127,6 +161,8 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
   const payday = window.kind === 'payday';
   const previous = window.kind === 'previous_payday';
   const [prevExpanded, setPrevExpanded] = useState(false);
+  const [sourcesExpanded, setSourcesExpanded] = useState(true);
+  const canExpandSources = payday && window.sources.length > 0;
   const neutralBanner = isLight ? 'rgba(127,141,156,0.08)' : 'rgba(127,141,156,0.12)';
   const billMinor = window.billsTotal;
   const netColor = window.windowNet >= 0 ? palette.posInk : negInk;
@@ -167,16 +203,22 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
         </Pressable>
         {prevExpanded ? (
           <>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 4 }}>
-              <Text numberOfLines={1} style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '600' }}>
-                {window.sources.map(source => `${source.name} ${formatCurrency(source.amount, currencySymbol)}`).join(' · ')}
-              </Text>
+            <View style={{ paddingHorizontal: 14, paddingTop: 12, gap: 9 }}>
+              {window.sources.length > 0 ? (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 }}>
+                    <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>Payday total</Text>
+                    <Text style={{ color: palette.posInk, fontSize: 14, fontWeight: '800' }}>{formatSigned(window.incomeTotal, currencySymbol)}</Text>
+                  </View>
+                  <IncomeSources window={window} currencySymbol={currencySymbol} />
+                </>
+              ) : null}
               {window.budgetMonth && onOpenBudgetMonth ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Open ${formatMonthShort(window.budgetMonth)} budget`}
                   onPress={() => onOpenBudgetMonth(window.budgetMonth!)}
-                  style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
+                  style={{ alignSelf: 'flex-end', paddingHorizontal: 10, minHeight: 44, justifyContent: 'center', borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}
                 >
                   <Text style={{ color: palette.text, fontSize: 10.5, fontWeight: '800' }}>{formatMonthShort(window.budgetMonth)} budget →</Text>
                 </Pressable>
@@ -203,33 +245,33 @@ function WindowCard({ window, currencySymbol, isLight, palette, negInk, hasUpcom
 
   return (
     <View style={{ overflow: 'hidden', borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 13, backgroundColor: payday ? palette.selection : neutralBanner, borderBottomWidth: 1, borderBottomColor: payday ? palette.cardBorder : palette.border }}>
-        {payday ? (
-          <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.brand }}>
-            <Text style={{ color: palette.onBrand, fontSize: 18, fontWeight: '800', lineHeight: 21 }}>↓</Text>
-          </View>
-        ) : null}
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
+      <Pressable accessibilityRole={canExpandSources ? 'button' : undefined}
+        accessibilityState={canExpandSources ? { expanded: sourcesExpanded } : undefined}
+        disabled={!canExpandSources} onPress={() => setSourcesExpanded(shown => !shown)}
+        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4, minHeight: 52, paddingHorizontal: 14, paddingVertical: 12, backgroundColor: payday ? palette.selection : neutralBanner, borderBottomWidth: 1, borderBottomColor: payday ? palette.cardBorder : palette.border }}>
+        <View style={{ flexGrow: 1, flexBasis: 140 }}>
+          <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
             {payday ? `Payday · ${formatPayday(window.paydayDate!)}` : (hasUpcomingPayday ? 'Due before next payday' : 'Open bills')}
           </Text>
-          {payday ? (
-            <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11, fontWeight: '600', marginTop: 3 }}>
-              {window.sources.map(source => `${source.name} ${formatCurrency(source.amount, currencySymbol)}`).join(' · ')}
-            </Text>
-          ) : <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600', marginTop: 3 }}>{dateRange(window.bills)}</Text>}
+          {!payday ? <Text style={{ color: palette.muted, fontSize: 11, marginTop: 3 }}>{dateRange(window.bills)}</Text> : null}
         </View>
-        {payday ? (
-          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: palette.posInk, fontSize: 15, fontWeight: '900', textAlign: 'right' }}>{formatSigned(window.incomeTotal, currencySymbol)}</Text>
-        ) : (
-          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: negInk, fontSize: 15, fontWeight: '900', textAlign: 'right' }}>-{formatCurrency(window.billsTotal, currencySymbol)}</Text>
-        )}
-      </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginLeft: 'auto', gap: 5, maxWidth: '100%' }}>
+          <Text adjustsFontSizeToFit numberOfLines={1} style={{ flexShrink: 1, color: payday ? palette.posInk : negInk, fontSize: 15, fontWeight: '900' }}>
+            {payday ? formatSigned(window.incomeTotal, currencySymbol) : '-' + formatCurrency(window.billsTotal, currencySymbol)}
+          </Text>
+          {canExpandSources ? <AppIcon name={sourcesExpanded ? 'chevronDown' : 'chevronRight'} size={16} color={palette.accentInk} /> : null}
+        </View>
+      </Pressable>
+      {canExpandSources && sourcesExpanded ? (
+        <View style={{ paddingHorizontal: 14, paddingVertical: 12, borderBottomColor: palette.border, borderBottomWidth: 1 }}>
+          <IncomeSources window={window} currencySymbol={currencySymbol} />
+        </View>
+      ) : null}
       <View style={{ paddingHorizontal: 14 }}>
         <BillRail window={window} currencySymbol={currencySymbol} isLight={isLight} palette={palette} negInk={negInk} />
       </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: isLight ? 'rgba(20,31,42,0.035)' : 'rgba(255,255,255,0.045)', borderTopWidth: 1, borderTopColor: palette.border }}>
-        <Text numberOfLines={1} style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: neutralBanner, borderTopWidth: 1, borderTopColor: palette.border }}>
+        <Text style={{ flexGrow: 1, flexBasis: 145, color: palette.muted, fontSize: 11, fontWeight: '700' }}>
           {window.bills.length} {window.bills.length === 1 ? 'bill' : 'bills'}{payday && billMinor > 0 ? ` · -${formatCurrency(billMinor, currencySymbol)}` : ''}{window.cardChargesTotal > 0 ? ` · ${formatCurrency(window.cardChargesTotal, currencySymbol)} card` : ''}
         </Text>
         {payday ? (
@@ -274,12 +316,15 @@ export const ForecastTimeline = memo(function ForecastTimeline({
     <View style={{ gap: 12, paddingBottom: 84 }}>
       <View style={{ borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface, padding: 15, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <Text style={{ flex: 1, color: palette.muted, fontSize: 11, fontWeight: '800' }}>Projected in minus out</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: palette.muted, fontSize: 12, fontWeight: '700' }}>Projected in minus out</Text>
+            <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>Next {forecast.horizonDays} days</Text>
+          </View>
           <View style={{ flexDirection: 'row', gap: 4 }}>
             {HORIZONS.map(horizon => {
               const selected = forecast.horizonDays === horizon;
               return (
-                <Pressable key={horizon} accessibilityRole="button" accessibilityLabel={`${horizon} day forecast`} accessibilityState={{ selected }} onPress={() => onChangeHorizon(horizon)} style={{ minWidth: 37, paddingHorizontal: 8, paddingVertical: 6, alignItems: 'center', borderRadius: 10, backgroundColor: selected ? palette.selection : neutralFill, borderWidth: 1, borderColor: selected ? palette.brand : 'transparent' }}>
+                <Pressable key={horizon} accessibilityRole="button" accessibilityLabel={`${horizon} day forecast`} accessibilityState={{ selected }} onPress={() => onChangeHorizon(horizon)} style={{ minWidth: 44, minHeight: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: selected ? palette.selection : neutralFill, borderWidth: 1, borderColor: selected ? palette.brand : 'transparent' }}>
                   <Text style={{ color: selected ? palette.text : palette.muted, fontSize: 11, fontWeight: selected ? '800' : '600' }}>{horizon}d</Text>
                 </Pressable>
               );
@@ -292,9 +337,8 @@ export const ForecastTimeline = memo(function ForecastTimeline({
           <View style={{ width: `${outWidth}%`, backgroundColor: palette.neg, opacity: 0.78 }} />
         </View>
         <View style={{ flexDirection: 'row', gap: 7 }}>
-          <StatChip label="Paydays In" value={formatSigned(forecast.totalIn, currencySymbol)} color={palette.text} background={palette.selection} />
+          <StatChip label={`${forecast.paydayCount} ${forecast.paydayCount === 1 ? 'payday' : 'paydays'} in`} value={formatSigned(forecast.totalIn, currencySymbol)} color={palette.text} background={palette.selection} />
           <StatChip label="Bills Out" value={`-${formatCurrency(forecast.totalOut, currencySymbol)}`} color={negInk} background={neutralFill} />
-          <StatChip label="Paydays" value={`${forecast.paydayCount} ${forecast.paydayCount === 1 ? 'payday' : 'paydays'}`} color={palette.text} background={neutralFill} />
         </View>
       </View>
       {safeExtraAmount != null && onOpenPaydaySimulate ? (

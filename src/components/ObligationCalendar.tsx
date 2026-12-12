@@ -160,13 +160,13 @@ export function ObligationCalendar({
             justifyContent: 'center',
             borderRadius: 10,
             backgroundColor: selected ? palette.selection : hasActivity ? palette.raised : 'transparent',
-            borderWidth: selected ? 1.5 : (hasActivity && isInspire) ? 1 : 0,
-            borderColor: selected ? palette.brand : (hasActivity && isInspire) ? palette.cardBorder : 'transparent',
+            borderWidth: selected ? 2 : unpaid || (hasActivity && isInspire) ? 1 : 0,
+            borderColor: selected ? palette.accentInk : unpaid ? palette.neg : (hasActivity && isInspire) ? palette.cardBorder : 'transparent',
           }}>
           <Text style={[ui.text, { fontSize: 13.5, lineHeight: 17, color: selected ? palette.accentInk : hasActivity ? palette.text : palette.muted, fontWeight: selected || hasActivity ? '700' : '500' }]}>{day}</Text>
           <View style={{ flexDirection: 'row', gap: 3, minHeight: 7, alignItems: 'center' }}>
             {paid > 0 ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: palette.pos }} /> : null}
-            {unpaid > 0 ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: palette.neg }} /> : null}
+            {unpaid > 0 ? <View style={{ width: 8, height: 6, borderRadius: 1, backgroundColor: palette.neg }} /> : null}
             {pending > 0 ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: pendingDotColor }} /> : null}
             {hasPlan ? <View accessibilityLabel="Planned installment" style={{ width: 6, height: 6, borderRadius: 1, backgroundColor: '#38BDF8', transform: [{ rotate: '45deg' }] }} /> : null}
             {annualFeeCount > 0 ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: palette.neg }} /> : null}
@@ -177,14 +177,14 @@ export function ObligationCalendar({
     <View style={[ui.row, { justifyContent: 'center', columnGap: 14, rowGap: 6, marginTop: 6, paddingTop: 10, borderTopWidth: 1, borderTopColor: palette.border, flexWrap: 'wrap' }]}>
       {[['Paid', palette.pos], ['Unpaid', palette.neg], ['Pending', pendingDotColor]].map(([label, color]) => (
         <View key={label} style={[ui.row, { gap: 5, alignItems: 'center' }]}>
-          <View style={{ width: 6.5, height: 6.5, borderRadius: 3.25, backgroundColor: color }} />
+          <View style={{ width: label === 'Unpaid' ? 8 : 6, height: 6, borderRadius: label === 'Unpaid' ? 1 : 3, backgroundColor: color }} />
           <Text style={[ui.small, { fontSize: 11, fontWeight: '500', color: label === 'Unpaid' ? palette.neg : palette.muted }]}>{label}</Text>
         </View>
       ))}
       <View style={[ui.row, { gap: 5, alignItems: 'center' }]}><View accessibilityLabel="Planned installment marker" style={{ width: 6, height: 6, borderRadius: 1, backgroundColor: '#38BDF8', transform: [{ rotate: '45deg' }] }} /><Text style={[ui.small, { fontSize: 11, fontWeight: '500' }]}>Planned</Text></View>
       {annualFeeDates.length ? <View style={[ui.row, { gap: 5, alignItems: 'center' }]}><View style={{ width: 6.5, height: 6.5, borderRadius: 3.25, backgroundColor: palette.neg }} /><Text style={[ui.small, { fontSize: 11, fontWeight: '500' }]}>Annual fee</Text></View> : null}
       {selectedDate ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Show all dates this month" onPress={() => onSelect(null)} style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.brand }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Show all dates this month" onPress={() => onSelect(null)} style={{ paddingHorizontal: 12, minHeight: 44, justifyContent: 'center', borderRadius: 14, backgroundColor: palette.selection, borderWidth: 1, borderColor: palette.accentInk }}>
           <Text style={{ color: palette.accentInk, fontSize: 11, fontWeight: '700' }}>All dates</Text>
         </Pressable>
       ) : null}
