@@ -1,3 +1,11 @@
+---
+name: supabase-rls-migrations
+description: >-
+  Database migrations, PostgreSQL RPC, and Row-Level Security (RLS) standards
+  for the debtfree-native Supabase backend. Use when creating, modifying, or
+  querying database schema, migrations, or stored procedures.
+---
+
 # Supabase & RLS Migrations Skill
 
 ## Description

@@ -1,3 +1,11 @@
+---
+name: tracker-agent-protocol
+description: >-
+  Operational protocol for multi-model Manager and Worker agents collaborating
+  on debtfree-native. Use when maintaining TRACKER.md, delegating tasks, or
+  applying role badges and scope containment rules.
+---
+
 # Tracker Agent Protocol Skill
 
 ## Description

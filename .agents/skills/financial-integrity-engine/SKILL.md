@@ -1,3 +1,11 @@
+---
+name: financial-integrity-engine
+description: >-
+  Core mathematical, ledger, and domain specifications for debtfree-native.
+  Use when modifying balances, amortization schedules, payment allocations,
+  payoff strategies, or transaction accounting.
+---
+
 # Financial Integrity Engine Skill
 
 ## Description

@@ -1,3 +1,11 @@
+---
+name: expo-mobile-patterns
+description: >-
+  Design, interaction, and mobile architecture patterns for debtfree-native
+  using Expo 58, React Native 0.88, and React 19. Use when building or modifying
+  screens, modals, cards, or mobile UI flows.
+---
+
 # Expo Mobile Patterns Skill
 
 ## Description

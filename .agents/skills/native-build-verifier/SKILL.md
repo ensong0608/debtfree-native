@@ -1,3 +1,11 @@
+---
+name: native-build-verifier
+description: >-
+  Targeted verification matrix, type-checking, linting, and Android/Expo build
+  troubleshooting procedures for debtfree-native. Use when verifying changes or
+  debugging native builds.
+---
+
 # Native Build & Verifier Skill
 
 ## Description
