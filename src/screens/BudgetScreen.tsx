@@ -5,7 +5,6 @@ import { AmountText } from '../components/AmountText';
 import { Alert, Keyboard, StyleSheet, Switch, TouchableWithoutFeedback, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Pressable, ScrollView, Text, View, appearanceColor, useNativeAppearance } from '../components/NativeAppearance';
-import { getAppearancePalette } from '../components/appearance-theme';
 import * as Crypto from 'expo-crypto';
 import { AppIcon, type AppIconName } from '../components/AppIcon';
 import { Card, FinancialScreen, MultiBar, ui } from '../components/FinancialScreen';
@@ -319,7 +318,7 @@ function BudgetScreenInner({
   canEdit?: boolean;
 }) {
   const insets = useSafeAreaInsets();
-  const { isLight, isInspire, themeStyle, accentColor, palette, ctaBg, ctaFg, trackingMode } = useNativeAppearance();
+  const { isLight, isInspire, accentColor, palette, ctaBg, ctaFg, trackingMode } = useNativeAppearance();
   const ownerKey = cardLayoutOwnerKey ?? 'local:default';
   const [incomeExplicitZero, setIncomeExplicitZero] = useState(false);
   useEffect(() => {
@@ -1186,36 +1185,9 @@ function BudgetScreenInner({
       ? { categoryKey: 'charges', subtitle: `${chargeItems.length} transactions`, items: chargeItems }
       : null;
 
-    const expenseAccents = [
-      getAppearancePalette(themeStyle, 'green', isLight).brand,
-      getAppearancePalette(themeStyle, 'cobalt', isLight).brand,
-      getAppearancePalette(themeStyle, 'amber', isLight).brand,
-      getAppearancePalette(themeStyle, 'teal', isLight).brand,
-      getAppearancePalette(themeStyle, 'cyan', isLight).brand,
-      getAppearancePalette(themeStyle, 'indigo', isLight).brand,
-      getAppearancePalette(themeStyle, 'violet', isLight).brand,
-      getAppearancePalette(themeStyle, 'berry', isLight).brand,
-      getAppearancePalette(themeStyle, 'coral', isLight).brand,
-    ];
-    const preferredAccentByCategory: Readonly<Record<string, string>> = {
-      debt: expenseAccents[0],
-      housing: expenseAccents[1],
-      transportation: expenseAccents[2],
-      utilities: expenseAccents[3],
-      subscription: expenseAccents[6],
-      insurance: expenseAccents[7],
-      other_spending: expenseAccents[4],
-      other_bill: expenseAccents[5],
-    };
-    const usedExpenseAccents = new Set<string>();
     const expenseColorByCategory = new Map<string, string>();
-    for (const item of [...cashCategories].sort((a, b) => a.categoryKey.localeCompare(b.categoryKey))) {
-      const preferred = preferredAccentByCategory[budgetCategoryKey(item.categoryKey)];
-      const color = (preferred && !usedExpenseAccents.has(preferred) ? preferred : undefined)
-        ?? expenseAccents.find(candidate => !usedExpenseAccents.has(candidate))
-        ?? expenseAccents[usedExpenseAccents.size % expenseAccents.length];
-      expenseColorByCategory.set(item.categoryKey, color);
-      usedExpenseAccents.add(color);
+    for (const item of cashCategories) {
+      expenseColorByCategory.set(item.categoryKey, appearanceColor(budgetCategoryColor(item.categoryKey), isLight, accentColor, isInspire));
     }
 
     const resolveExpenseTxDisplay = (tx: LedgerTransaction, accountOnly = false) => {
@@ -1458,9 +1430,9 @@ function BudgetScreenInner({
           </View>
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border, marginHorizontal: 16, marginTop: 2, marginBottom: 2 }} />
           <View style={[ui.row, { paddingHorizontal: 16, paddingVertical: 10, gap: 8 }]}>
-            <View style={{ flex: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
-              <Text style={[ui.small, { color: palette.text, fontWeight: '700' }]}>Planned</Text>
-              <AmountText style={[ui.value, { color: palette.text, marginTop: 2 }]} value={formatCurrency(plannedMonthlyTotal, currencySymbol)} />
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: palette.raised, borderWidth: 1, borderColor: palette.border }}>
+              <Text style={[ui.small, { color: palette.muted, fontWeight: '700' }]}>Planned</Text>
+              <AmountText style={[ui.value, { color: palette.text, fontSize: 15.5 }]} value={formatCurrency(plannedMonthlyTotal, currencySymbol)} />
             </View>
           </View>
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border, marginHorizontal: 16, marginTop: 2, marginBottom: 2 }} />
@@ -1481,7 +1453,7 @@ function BudgetScreenInner({
                     <View style={styles.rowGap9Flex1MinW0}>
                       <View style={[styles.expDot, { backgroundColor: color }]} />
                       <View style={styles.flex1MinW0}>
-                        <Text style={styles.catTitleText} numberOfLines={1}>{category?.label ?? item.label}</Text>
+                        <Text style={styles.catTitleText} numberOfLines={1}>{budgetCategoryKey(item.categoryKey) === 'housing' ? 'Housing' : (category?.label ?? item.label)}</Text>
                         <Text numberOfLines={1} style={styles.expSubtitle}>{category?.subtitle ?? 'Recorded transactions'}</Text>
                       </View>
                     </View>
@@ -1779,14 +1751,16 @@ function BudgetScreenInner({
               accessibilityHint={incomeExpanded ? 'Hide income sources' : 'Show income sources'}
               onPress={() => setIncomeExpanded(value => !value)} style={styles.incomeCardPress}>
               <View style={styles.incomeHeaderRow}>
-                <View style={styles.flexShrink1}>
-                  <View style={styles.incomeLabelWrap}>
-                    <Text style={styles.cardTitleSmall}>{incomeExpanded || !incomeConfigured ? 'Planned income' : 'Income sources'}</Text>
-                    {incomeHasEstimatedPaydays ? (
-                      <View style={[styles.estimatedBadge, { backgroundColor: isLight ? 'rgba(245,197,99,0.22)' : 'rgba(245,197,99,0.16)' }]}>
-                        <Text style={[styles.estimatedBadgeText, { color: isLight ? '#8A5600' : '#F5C563' }]}>Estimated</Text>
-                      </View>
-                    ) : null}
+                <View style={[styles.flexShrink1, { flex: 1 }]}>
+                  <View style={[styles.incomeLabelWrap, { justifyContent: 'space-between' }]}>
+                    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexShrink: 1 }}>
+                      <Text style={styles.cardTitleSmall}>{incomeExpanded || !incomeConfigured ? 'Planned income' : 'Income sources'}</Text>
+                      {incomeHasEstimatedPaydays ? (
+                        <View style={[styles.estimatedBadge, { backgroundColor: isLight ? 'rgba(245,197,99,0.22)' : 'rgba(245,197,99,0.16)' }]}>
+                          <Text style={[styles.estimatedBadgeText, { color: isLight ? '#8A5600' : '#F5C563' }]}>Estimated</Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <View style={styles.incomeActionChip}>
                       <AppIcon name={incomeExpanded ? 'chevronDown' : canEdit ? 'edit' : 'chevronRight'} size={12} color={palette.text} />
                       <Text style={styles.incomeActionChipText}>

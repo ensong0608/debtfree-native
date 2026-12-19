@@ -492,7 +492,7 @@ test('T-419..T-422: Home hero, Bulk add, category order, Available labels, payda
   assert.match(recapSrc, /<AppIcon name="chevronRight"/);
   assert.match(recapSrc, /\$\{monthShort\} Transactions/);
   assert.match(recapSrc, /onPress=\{\(\) => handleOpenAccount\(account\.accountId\)\}/);
-  assert.match(recapSrc, /account\.netReduction > 0\s*\? `-\$\{money\(account\.netReduction\)\}`\s*:\s*account\.netReduction < 0\s*\? `\+\$\{money\(account\.netReduction\)\}`[\s\S]*?\{deltaText\}/);
+  assert.match(recapSrc, /account\.netReduction > 0\s*\? `(?:-|−|\\u2212)\$\{money\(account\.netReduction\)\}`\s*:\s*account\.netReduction < 0\s*\? `\+\$\{money\(account\.netReduction\)\}`[\s\S]*?\{deltaText\}/);
   assert.doesNotMatch(recapSrc, /Loan split missing|Mortgage escrow/);
   assert.doesNotMatch(debtSrc, /MonthlyRecapView/);
   assert.doesNotMatch(debtSrc, /Compare 0% transfer \/ consolidation/);

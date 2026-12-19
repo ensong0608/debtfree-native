@@ -35,7 +35,7 @@ export function PaydaySimulateSheet({ visible, onClose, debts, strategy, customP
   const neg = isLight ? '#B91C1C' : '#FCA5A5';
   const row = (label: string, value: string, color: string, bold = false) => <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}><Text style={{ color: palette.text, flex: 1, fontSize: 13, fontWeight: bold ? '700' : '400' }}>{label}</Text><Text style={{ color, fontSize: 13, fontWeight: '700' }}>{value}</Text></View>;
   const formatChipAmount = (value: number) => formatCurrency(value, currencySymbol).replace(/\.00$/, '');
-  const choices = [{ label: formatChipAmount(100), value: 100 }, { label: `Safe · ${formatCurrency(safeExtraAmount, currencySymbol)}`, value: safeExtraAmount }, { label: formatChipAmount(500), value: 500 }, { label: formatChipAmount(1000), value: 1000 }];
+  const choices = [{ label: formatChipAmount(100), value: 100 }, { label: formatChipAmount(500), value: 500 }, { label: formatChipAmount(1000), value: 1000 }, { label: `Safe · ${formatCurrency(safeExtraAmount, currencySymbol)}`, value: safeExtraAmount }];
   const nextTargetName = scenario?.projected.firstTarget?.name;
   return <>
     <SheetModal visible={visible} onClose={onClose} contentSized>

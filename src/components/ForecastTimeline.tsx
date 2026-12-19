@@ -1,5 +1,6 @@
 import { memo, useState } from 'react';
 import { AppIcon } from './AppIcon';
+import { AmountText } from './AmountText';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
 import { formatCurrency } from '../onboarding-domain';
 import type { ForecastPaydayWindows, ForecastPaydayWindow } from '../finance/forecast';
@@ -7,7 +8,7 @@ import type { ForecastPaydayWindows, ForecastPaydayWindow } from '../finance/for
 const HORIZONS = [30, 60, 90] as const;
 
 function formatSigned(value: number, currencySymbol: string): string {
-  return `${value >= 0 ? '+' : '-'}${formatCurrency(Math.abs(value), currencySymbol)}`;
+  return `${value >= 0 ? '+' : '\u2212'}${formatCurrency(Math.abs(value), currencySymbol)}`;
 }
 
 function formatShortDate(value: string): string {
@@ -34,7 +35,7 @@ function StatChip({ label, value, color, background }: { label: string; value: s
   return (
     <View style={{ flex: 1, minWidth: 0, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 9, backgroundColor: background, gap: 4 }}>
       <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={{ color, fontSize: 10.5, fontWeight: '700' }}>{label}</Text>
-      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color, fontSize: 12, fontWeight: '800' }}>{value}</Text>
+      <AmountText style={{ color, fontSize: 12.5, fontWeight: '800' }} value={value} />
     </View>
   );
 }
@@ -299,7 +300,7 @@ export const ForecastTimeline = memo(function ForecastTimeline({
   onChangeHorizon: (horizon: 30 | 60 | 90) => void;
   onOpenBudgetMonth?: (month: string) => void;
 }) {
-  const { isLight, palette } = useNativeAppearance();
+  const { isLight, palette, ctaBg, ctaFg } = useNativeAppearance();
   const negInk = isLight ? '#B91C1C' : '#FCA5A5';
   const amountColor = forecast.projectedInMinusOut >= 0 ? palette.posInk : negInk;
   const neutralFill = isLight ? 'rgba(127,141,156,0.10)' : 'rgba(127,141,156,0.13)';
@@ -320,31 +321,31 @@ export const ForecastTimeline = memo(function ForecastTimeline({
             <Text style={{ color: palette.muted, fontSize: 12, fontWeight: '700' }}>Projected in minus out</Text>
             <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>Next {forecast.horizonDays} days</Text>
           </View>
-          <View style={{ flexDirection: 'row', gap: 4 }}>
+          <View style={{ flexDirection: 'row', gap: 3, padding: 3, borderRadius: 12, backgroundColor: neutralFill }}>
             {HORIZONS.map(horizon => {
               const selected = forecast.horizonDays === horizon;
               return (
-                <Pressable key={horizon} accessibilityRole="button" accessibilityLabel={`${horizon} day forecast`} accessibilityState={{ selected }} onPress={() => onChangeHorizon(horizon)} style={{ minWidth: 44, minHeight: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: selected ? palette.selection : neutralFill, borderWidth: 1, borderColor: selected ? palette.brand : 'transparent' }}>
-                  <Text style={{ color: selected ? palette.text : palette.muted, fontSize: 11, fontWeight: selected ? '800' : '600' }}>{horizon}d</Text>
+                <Pressable key={horizon} accessibilityRole="button" accessibilityLabel={`${horizon} day forecast`} accessibilityState={{ selected }} onPress={() => onChangeHorizon(horizon)} style={{ minWidth: 44, minHeight: 34, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: selected ? ctaBg : 'transparent' }}>
+                  <Text style={{ color: selected ? ctaFg : palette.muted, fontSize: 11.5, fontWeight: selected ? '800' : '600' }}>{horizon}d</Text>
                 </Pressable>
               );
             })}
           </View>
         </View>
-        <Text adjustsFontSizeToFit minimumFontScale={0.8} numberOfLines={1} style={{ color: amountColor, fontSize: 31, fontWeight: '900', letterSpacing: -0.8 }}>{formatSigned(forecast.projectedInMinusOut, currencySymbol)}</Text>
+        <AmountText style={{ color: amountColor, fontSize: 31, fontWeight: '900', letterSpacing: -0.8 }} value={formatSigned(forecast.projectedInMinusOut, currencySymbol)} />
         <View style={{ height: 7, overflow: 'hidden', flexDirection: 'row', borderRadius: 5, backgroundColor: neutralFill }}>
           <View style={{ width: `${incomeWidth}%`, backgroundColor: palette.brand }} />
           <View style={{ width: `${outWidth}%`, backgroundColor: palette.neg, opacity: 0.78 }} />
         </View>
         <View style={{ flexDirection: 'row', gap: 7 }}>
           <StatChip label={`${forecast.paydayCount} ${forecast.paydayCount === 1 ? 'payday' : 'paydays'} in`} value={formatSigned(forecast.totalIn, currencySymbol)} color={palette.text} background={palette.selection} />
-          <StatChip label="Bills Out" value={`-${formatCurrency(forecast.totalOut, currencySymbol)}`} color={negInk} background={neutralFill} />
+          <StatChip label="Bills out" value={`\u2212${formatCurrency(forecast.totalOut, currencySymbol)}`} color={negInk} background={neutralFill} />
         </View>
       </View>
       {safeExtraAmount != null && onOpenPaydaySimulate ? (
         <View style={{ borderRadius: 18, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface, padding: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <View style={{ flex: 1 }}><Text style={{ color: palette.muted, fontSize: 11, fontWeight: '700' }}>Est. safe extra today</Text><Text style={{ color: palette.posInk, fontSize: 20, fontWeight: '800' }}>{formatCurrency(safeExtraAmount, currencySymbol)}</Text></View>
-          <Pressable accessibilityRole="button" accessibilityLabel="See math and simulate extra payment" onPress={onOpenPaydaySimulate} style={{ backgroundColor: palette.brand, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 9 }}><Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>See math & simulate →</Text></Pressable>
+          <View style={{ flex: 1 }}><Text style={{ color: palette.muted, fontSize: 11, fontWeight: '700' }}>Est. safe extra today</Text><AmountText style={{ color: palette.posInk, fontSize: 20, fontWeight: '800' }} value={formatCurrency(safeExtraAmount, currencySymbol)} /></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="See math and simulate extra payment" onPress={onOpenPaydaySimulate} style={{ backgroundColor: ctaBg, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 9 }}><Text style={{ color: ctaFg, fontSize: 12, fontWeight: '800' }}>See math & simulate →</Text></Pressable>
         </View>
       ) : null}
       {forecast.windows.map(window => (

@@ -56,8 +56,8 @@ export function HeaderAddButton({ onPress, label, expanded }: {
 
 const headerStyles = StyleSheet.create({
   target: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  add: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  settings: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  add: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  settings: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   menuItem: { flexDirection: 'row', alignItems: 'center', minHeight: 52, gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14 },
 });
 
