@@ -2350,8 +2350,10 @@ export const HomeScreen = memo(function HomeScreen({
               {hasWelcomeAttention && financeRecordsVerified ? (
                 <Pressable accessibilityRole="button" accessibilityLabel="View reminders" onPress={() => setWelcomePending(true)}
                   style={{ height: 48, width: 48, alignItems: 'center', justifyContent: 'center' }}>
-                  <AppIcon name="bell" size={21} color={palette.accentInk} />
-                  <View style={{ position: 'absolute', right: 10, top: 10, borderRadius: 5, width: 9, height: 9,
+                  <View style={{ backgroundColor: palette.surface, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' }}>
+                    <AppIcon name="bell" size={18} color={palette.accentInk} />
+                  </View>
+                  <View style={{ position: 'absolute', right: 8, top: 8, borderRadius: 5, width: 9, height: 9,
                     backgroundColor: needsAttention ? palette.neg : palette.brand, borderWidth: 1, borderColor: palette.canvas }} />
                 </Pressable>
               ) : null}
@@ -2361,7 +2363,7 @@ export const HomeScreen = memo(function HomeScreen({
                 style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}
                 onPress={openSettings}
               >
-                <View style={{ backgroundColor: palette.surface, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ backgroundColor: palette.surface, borderColor: palette.cardBorder, borderWidth: isInspire ? 1.5 : 1, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' }}>
                   <AppIcon name="settings" size={18} color={isInspire ? palette.accentInk : palette.muted} />
                 </View>
               </Pressable>
@@ -3071,11 +3073,29 @@ export const HomeScreen = memo(function HomeScreen({
                                     : isBalanceAdj
                                       ? 'Balance Adjustment'
                                       : (tx.payee || (isPayment ? 'Payment' : 'Charge'));
-                                const subtitleLabel = rawAccountLabel || (isCashOnly
-                                  ? (tx.category === 'goal_contribution' || tx.category === 'goal_withdrawal' ? 'Savings Goal' : 'Cash')
-                                  : (isPayment ? 'Payment' : 'Charge'));
+                                const isDebitBill = isCashOnly && tx.category === 'debit_bill';
+                                const txCategoryTag = isCashOnly
+                                  ? (tx.category === 'debit_bill' ? 'Bill Payment' : tx.category === 'debit_spending' ? 'Debit' : cashFallbackTitle)
+                                  : isPayment
+                                    ? 'Payment'
+                                    : tx.category === 'purchase'
+                                      ? 'Purchase'
+                                      : tx.category === 'refund'
+                                        ? 'Refund'
+                                        : tx.category === 'fee'
+                                          ? 'Fee'
+                                          : tx.category === 'interest'
+                                            ? 'Interest'
+                                            : isBalanceAdj
+                                              ? 'Adjustment'
+                                              : 'Charge';
+                                const subtitleLabel = rawAccountLabel
+                                  ? `${rawAccountLabel} · ${txCategoryTag}`
+                                  : (isCashOnly
+                                    ? (tx.category === 'goal_contribution' || tx.category === 'goal_withdrawal' ? 'Savings Goal' : isDebitBill ? 'Debit · Bill Payment' : 'Cash')
+                                    : txCategoryTag);
                                 const isPositiveTone = isCashOnly ? isCashInflow : isPayment;
-                                const amountColor = isCashOnly && isCashTransfer
+                                const amountColor = (isCashOnly && (isCashTransfer || isDebitBill))
                                   ? palette.text
                                   : isPositiveTone
                                     ? palette.posInk
@@ -3083,7 +3103,7 @@ export const HomeScreen = memo(function HomeScreen({
                                 const amountDisplay = isCashOnly
                                   ? (isCashInflow
                                     ? `+${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`
-                                    : isCashTransfer
+                                    : (isCashTransfer || isDebitBill)
                                       ? formatCurrency(moneyToMajor(tx.amount), currencySymbol)
                                       : `−${formatCurrency(moneyToMajor(tx.amount), currencySymbol)}`)
                                   : (isPayment

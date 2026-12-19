@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Card } from './FinancialScreen';
+import { AmountText } from './AmountText';
 import { AccountMark } from './AccountMark';
 import { AppIcon } from './AppIcon';
 import { Pressable, Text, View, useNativeAppearance } from './NativeAppearance';
@@ -197,10 +198,11 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
   const positive = (amount: number) => formatCurrency(amount, currencySymbol);
   const money = (amount: number) => formatCurrency(Math.abs(amount), currencySymbol);
   const negInk = isLight ? '#B91C1C' : '#FCA5A5';
-  const progressAccentInk = palette.accentInk;
-  const progressAccentFill = palette.brand;
-  const goalAccent = isLight ? '#C27803' : '#F5B84B';
-  const goalDivider = isLight ? 'rgba(194, 120, 3, 0.18)' : 'rgba(245, 184, 75, 0.16)';
+  const navAccentInk = palette.accentInk;
+  const progressAccentInk = palette.posInk;
+  const progressAccentFill = palette.pos;
+  const goalAccent = palette.posInk;
+  const goalDivider = withHexAlpha(palette.posInk, isLight ? 0.18 : 0.22);
   const mutedBarColor = isLight ? 'rgba(15, 23, 42, 0.12)' : '#1E2E44';
   const activeMonthBorder = withHexAlpha(palette.brand, isLight ? 0.36 : 0.30);
   const heroBorderColor = !isLight && !isInspire ? '#2B3E59' : palette.cardBorder;
@@ -434,39 +436,37 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
           <AppIcon name="chevronLeft" size={15} color={palette.text} />
         </Pressable>
 
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minWidth: 0 }}>
           {hasPrevMonth ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={formatMonth(prevMonth, { month: 'long', year: 'numeric' })}
               onPress={() => setSelectedMonth(prevMonth)}
-              style={{ flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center' }}
+              style={{ minWidth: 48, minHeight: 42, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' }}
             >
               <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 13, fontWeight: '600' }}>
                 {formatMonth(prevMonth, { month: 'short' })}
               </Text>
             </Pressable>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          ) : null}
 
           <View
             accessible
             accessibilityRole="header"
             accessibilityLabel={monthLong}
             style={{
-              flex: 1,
+              minWidth: 72,
               minHeight: 34,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 10,
+              paddingHorizontal: 14,
               borderRadius: 999,
               backgroundColor: palette.selection,
               borderWidth: 1,
               borderColor: activeMonthBorder,
             }}
           >
-            <Text numberOfLines={1} style={{ color: progressAccentInk, fontSize: 13.5, fontWeight: '800' }}>
+            <Text numberOfLines={1} style={{ color: navAccentInk, fontSize: 13.5, fontWeight: '800' }}>
               {monthShort}
             </Text>
           </View>
@@ -476,15 +476,13 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
               accessibilityRole="button"
               accessibilityLabel={formatMonth(nextMonth, { month: 'long', year: 'numeric' })}
               onPress={() => setSelectedMonth(nextMonth)}
-              style={{ flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center' }}
+              style={{ minWidth: 48, minHeight: 42, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' }}
             >
               <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 13, fontWeight: '600' }}>
                 {formatMonth(nextMonth, { month: 'short' })}
               </Text>
             </Pressable>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          ) : null}
         </View>
 
         <Pressable
@@ -509,7 +507,7 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
               <Pressable key={scope} accessibilityRole="radio" accessibilityState={{ checked: selected }}
                 accessibilityLabel={SNAPSHOT_PAID_DOWN_SCOPE_LABELS[scope]} onPress={() => setPaidDownScope(scope)}
                 style={{ flex: 1, minHeight: 48, paddingHorizontal: 4, paddingVertical: 6, justifyContent: 'center', alignItems: 'center',
-                  borderWidth: 1, borderRadius: 13, borderColor: selected ? progressAccentInk : palette.cardBorder,
+                  borderWidth: 1, borderRadius: 13, borderColor: selected ? navAccentInk : palette.cardBorder,
                   backgroundColor: selected ? palette.selection : palette.surface }}>
                 <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: selected ? '800' : '600', color: selected ? palette.selectionInk : palette.muted }}>
                   {SNAPSHOT_PAID_DOWN_SCOPE_LABELS[scope]}
@@ -584,9 +582,17 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
                 {heroAmountParts.number}
               </Text>
             </View>
-            <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 11, fontWeight: '700', color: palette.muted, marginTop: 5 }}>
-              {formatCurrency(heroStartingBalance, currencySymbol, getCurrency(currencyCode).scale)}{' \u2192 '}<Text style={{ color: progressAccentInk }}>{formatCurrency(heroEndingBalance, currencySymbol, getCurrency(currencyCode).scale)}</Text>
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 5 }}>
+              <AmountText
+                style={{ fontSize: 11.5, fontWeight: '700', color: palette.muted }}
+                value={formatCurrency(heroStartingBalance, currencySymbol, getCurrency(currencyCode).scale)}
+              />
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: palette.muted }}>{' \u2192 '}</Text>
+              <AmountText
+                style={{ fontSize: 11.5, fontWeight: '700', color: progressAccentInk }}
+                value={formatCurrency(heroEndingBalance, currencySymbol, getCurrency(currencyCode).scale)}
+              />
+            </View>
           </View>
 
           {goalPercent !== null ? (
@@ -648,20 +654,15 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
               <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: '700', color: palette.muted }}>
                 Extra paid
               </Text>
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.75}
+              <AmountText
                 style={{
                   fontSize: 20,
                   fontWeight: '900',
                   color: recap.extraPaid > 0 ? progressAccentInk : palette.text,
                   marginTop: 2,
-                  fontVariant: ['tabular-nums'],
                 }}
-              >
-                {recap.extraPaid > 0 ? `+${positive(recap.extraPaid)}` : positive(0)}
-              </Text>
+                value={recap.extraPaid > 0 ? `+${positive(recap.extraPaid)}` : positive(0)}
+              />
             </View>
 
             <View style={recapStyles.extraChart}>
@@ -741,8 +742,8 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
             ) : null}
           </View>
           {onOpenScheduled ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-            <Text style={{ color: progressAccentInk, fontSize: 13, fontWeight: '700' }}>Schedule</Text>
-            <AppIcon name="chevronRight" size={16} color={progressAccentInk} />
+            <Text style={{ color: navAccentInk, fontSize: 13, fontWeight: '700' }}>Schedule</Text>
+            <AppIcon name="chevronRight" size={16} color={navAccentInk} />
           </View> : null}
         </Card>
       </Pressable>
@@ -767,10 +768,10 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
             hitSlop={6}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 36, justifyContent: 'center' }}
           >
-            <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '800', color: progressAccentInk }}>
+            <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '800', color: navAccentInk }}>
               {`${monthShort} Transactions`}
             </Text>
-            <AppIcon name="chevronRight" size={13} color={progressAccentInk} />
+            <AppIcon name="chevronRight" size={13} color={navAccentInk} />
           </Pressable>
         </View>
 
@@ -781,7 +782,7 @@ export const MonthlyRecapView = memo(function MonthlyRecapView({
                 ? Math.max(8, Math.min(100, Math.round((account.netReduction / totalPositivePaydown) * 100)))
                 : 0;
               const deltaText = account.netReduction > 0
-                ? `-${money(account.netReduction)}`
+                ? `\u2212${money(account.netReduction)}`
                 : account.netReduction < 0
                   ? `+${money(account.netReduction)}`
                   : positive(0);

@@ -1935,7 +1935,7 @@ export const DebtScreen = memo(function DebtScreen({
                 >
                   {isInspire ? <InspireCornerArt kind={value === 'snowball' ? 'corner-wave' : 'corner-ridge'} borderRadius={15} /> : null}
                   <View style={[ui.row, { gap: 4, alignItems: 'center' }]}>
-                    <AppIcon name={value === 'snowball' ? 'bolt' : 'progress'} size={14} color={palette.accentInk} />
+                    <AppIcon name={value === 'snowball' ? 'bolt' : value === 'avalanche' ? 'progress' : 'sort'} size={14} color={palette.accentInk} />
                     <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={[ui.buttonText, { color: palette.text, fontSize: 13.5, textAlign: 'left', flexShrink: 1 }]}>
                       {value === 'snowball' ? 'Snowball' : value === 'avalanche' ? 'Avalanche' : 'Custom'}
                     </Text>
@@ -2182,9 +2182,9 @@ export const DebtScreen = memo(function DebtScreen({
             const monthsDiff = strategyComparison.avalancheMonthsSavedVsSnowball;
             const collapsedBadge = hasMethodComparison && interestDiff !== null
               ? interestDiff > 0
-                ? `Av. ${formatCurrency(interestDiff, currencySymbol)}`
+                ? `Avalanche ${formatCurrency(interestDiff, currencySymbol)}`
                 : interestDiff < 0
-                  ? `Snow. ${formatCurrency(Math.abs(interestDiff), currencySymbol)}`
+                  ? `Snowball ${formatCurrency(Math.abs(interestDiff), currencySymbol)}`
                   : 'Equal'
               : null;
             const comparisonTakeaway = hasMethodComparison
@@ -2216,7 +2216,7 @@ export const DebtScreen = memo(function DebtScreen({
                   <Text numberOfLines={1} style={[ui.heading, { fontSize: 14.5, letterSpacing: -0.25, flex: 1, minWidth: 0 }]}>Snowball vs. Avalanche</Text>
                   <View style={[ui.row, { alignItems: 'center', gap: 6, flexShrink: 1, maxWidth: '38%' }]}>
                     {!comparisonExpanded && collapsedBadge ? (
-                      <Text numberOfLines={1} style={[ui.small, { maxWidth: 90, flexShrink: 1, textAlign: 'right', fontSize: 11, color: interestDiff && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: '700' }]}>
+                      <Text numberOfLines={1} style={[ui.small, { maxWidth: 120, flexShrink: 1, textAlign: 'right', fontSize: 11, color: interestDiff && interestDiff !== 0 ? palette.posInk : palette.muted, fontWeight: '700' }]}>
                         {collapsedBadge}
                       </Text>
                     ) : null}

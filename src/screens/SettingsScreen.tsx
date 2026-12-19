@@ -1544,8 +1544,8 @@ export function SettingsScreen({
                   {group.rows.map((row, index) => (
                     <Pressable key={row.label} accessibilityRole="button" accessibilityState={{ disabled: !row.page }} accessibilityLabel={`${row.label}${row.detail ? `, ${row.detail}` : ''}`} disabled={!row.page} onPress={() => row.page && setActiveSettingsPage(row.page)} style={[styles.menuRow, index > 0 && ui.divider, !row.page && styles.disabledMenuRow]}>
                       <AppIcon name={SETTING_ROW_ICONS[row.label] ?? 'info'} size={18} color={palette.muted} />
-                      <View style={[styles.flex1, { gap: 3 }]}><Text style={styles.menuRowTitle}>{row.label}</Text>{row.detail && row.detail.length > 16 ? <Text style={[styles.menuRowDetail, { fontSize: 12 }]}>{row.detail}</Text> : null}</View>
-                      {row.detail && row.detail.length <= 16 ? <Text style={styles.menuRowDetail}>{row.detail}</Text> : null}
+                      <View style={styles.flex1}><Text style={styles.menuRowTitle}>{row.label}</Text></View>
+                      {row.detail ? <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.menuRowDetail, { flexShrink: 1, maxWidth: '52%', textAlign: 'right' }]}>{row.detail}</Text> : null}
                       <AppIcon name="chevronRight" size={18} color={palette.muted} />
                     </Pressable>
                   ))}

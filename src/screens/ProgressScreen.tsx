@@ -1911,11 +1911,13 @@ export const ProgressScreen = memo(function ProgressScreen({
           </Card>
 
           <View style={[ui.row, { gap: 10, alignItems: 'stretch' }]}>
-            <Card style={{ flex: 1, padding: 14, borderRadius: 16, gap: 6 }}>
-              <InspireCornerArt kind="corner-wave" />
-              <Text style={[ui.small, { fontSize: 13 }]}>Missing credit limits</Text>
-              <Text style={[ui.heading, { fontSize: 19 }]}>{creditCards.length - utilization.trackedCardsCount}</Text>
-            </Card>
+            {creditCards.length - utilization.trackedCardsCount > 0 ? (
+              <Card style={{ flex: 1, padding: 14, borderRadius: 16, gap: 6 }}>
+                <InspireCornerArt kind="corner-wave" />
+                <Text style={[ui.small, { fontSize: 13 }]}>Missing credit limits</Text>
+                <Text style={[ui.heading, { fontSize: 19 }]}>{creditCards.length - utilization.trackedCardsCount}</Text>
+              </Card>
+            ) : null}
             <Card style={{ flex: 1, padding: 14, borderRadius: 16, gap: 6 }}>
               <InspireCornerArt kind="corner-ridge" />
               <Text style={[ui.small, { fontSize: 13 }]}>Cards tracked</Text>

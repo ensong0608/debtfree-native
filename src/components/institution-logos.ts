@@ -23,9 +23,8 @@ export const accountMarkArtwork = {
   </svg>`,
   discover: `<svg viewBox="0 0 40 40">
     <rect width="40" height="40" rx="11" fill="#141821"/>
-    <path d="M5 32 Q24 28 37 16 L40 29 Q40 40 29 40 H11 Q5 40 5 34 Z" fill="#FF6000" opacity=".92"/>
-    <circle cx="27.8" cy="18.2" r="5.2" fill="#FF6000"/>
-    <text x="13" y="23" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="13" font-weight="800">D</text>
+    <circle cx="20" cy="20" r="10.5" fill="#FF6000"/>
+    <text x="20" y="25" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="14" font-weight="800">D</text>
   </svg>`,
   wellsfargo: `<svg viewBox="0 0 40 40">
     <rect width="40" height="40" rx="11" fill="#D71E28"/>
